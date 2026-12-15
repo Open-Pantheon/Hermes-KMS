@@ -13,6 +13,7 @@
  *   devices       two sessions on two cards
  *   descriptors   descriptors sharing one open file, and a second open file
  *   revoked-fds   what a revoked consumer keeps, and what it can no longer get
+ *   consumer-tokens  one token per consumer, and revoking one consumer alone
  *   replacement   a consumer of an ended session against the next session
  *   shared-buffer the counter for a buffer two sessions scan out
  *   controller    which opener may claim an output, by uid
@@ -375,6 +376,68 @@ static int unbind(int fd)
 	return session_op(fd, HERMES_KMS_SESSION_ACCESS_UNBIND, NULL);
 }
 
+/* --- Consumer tokens (uapi >= 16) --- */
+
+/* SESSION_ACCESS with only an operation and a token ID: the owner's calls. */
+static int token_op(int fd, uint32_t operation, uint64_t token_id,
+		    struct drm_hermes_kms_session_access *out)
+{
+	struct drm_hermes_kms_session_access request = {
+		.operation = operation,
+		.token_id = token_id,
+	};
+	int ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_SESSION_ACCESS, &request);
+	int err = errno;
+
+	if (out)
+		*out = request;
+	errno = err;
+	return ret;
+}
+
+static int issue(int fd, struct token *t, uint64_t *id)
+{
+	struct drm_hermes_kms_session_access request;
+
+	memset(t, 0, sizeof(*t));
+	*id = 0;
+	if (token_op(fd, HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN, 0, &request))
+		return -1;
+	t->value[0] = request.token[0];
+	t->value[1] = request.token[1];
+	t->session_id = request.session_id;
+	t->output_index = request.output_index;
+	*id = request.token_id;
+	return 0;
+}
+
+/* How many descriptors are bound with token @id, or UINT64_MAX. */
+static uint64_t query(int fd, uint64_t id)
+{
+	struct drm_hermes_kms_session_access request;
+
+	if (token_op(fd, HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN, id, &request))
+		return UINT64_MAX;
+	return request.bound_count;
+}
+
+/* BIND, and the ID of the token it says the binding was made with. */
+static int bind_id(int fd, const struct token *t, uint64_t *id)
+{
+	struct drm_hermes_kms_session_access request = bind_request(t);
+
+	*id = UINT64_MAX;
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_SESSION_ACCESS, &request))
+		return -1;
+	*id = request.token_id;
+	return 0;
+}
+
+static bool same_token(const uint64_t a[2], const uint64_t b[2])
+{
+	return a[0] == b[0] && a[1] == b[1];
+}
+
 static int get_status(int fd, struct drm_hermes_kms_status *status)
 {
 	memset(status, 0, sizeof(*status));
@@ -659,6 +722,7 @@ struct waiter {
 	int ret;
 	int err;
 	uint64_t end_ms;
+	atomic_bool done;
 };
 
 static void *waiter_main(void *arg)
@@ -670,6 +734,7 @@ static void *waiter_main(void *arg)
 			     wait_frame(w->fd, NEVER, 10000);
 	w->err = errno;
 	w->end_ms = now_ms();
+	atomic_store(&w->done, true);
 	return NULL;
 }
 
@@ -680,6 +745,7 @@ static int waiter_start(struct waiter *w, int fd, bool update)
 	w->fd = fd;
 	w->update = update;
 	atomic_init(&w->started, false);
+	atomic_init(&w->done, false);
 	if (pthread_create(&w->thread, NULL, waiter_main, w))
 		return -1;
 	while (!atomic_load(&w->started))
@@ -703,6 +769,12 @@ static bool waiter_ended(struct waiter *w, int err, uint64_t since)
 			w->ret, w->ret ? strerror(w->err) : "a frame",
 			(int64_t)(w->end_ms - since));
 	return w->ret < 0 && w->err == err && in_time;
+}
+
+/* Is the wait still blocked? For waits that nothing so far should end. */
+static bool waiter_waiting(struct waiter *w)
+{
+	return !atomic_load(&w->done);
 }
 
 /* --- Phases ------------------------------------------------------------ */
@@ -796,13 +868,21 @@ static void phase_forgery(void)
 	EXPECT_ERR(access_raw(consumer, request), EINVAL,
 		   "so is a result flag passed in");
 	request = bind_request(&t);
-	request.reserved[3] = 1;
+	request.reserved[1] = 1;
 	EXPECT_ERR(access_raw(consumer, request), EINVAL,
-		   "so is a reserved word");
+		   "so is its last reserved word");
+	request = bind_request(&t);
+	request.bound_count = 1;
+	EXPECT_ERR(access_raw(consumer, request), EINVAL,
+		   "so is a bound_count passed in, which is only an output");
+	request = bind_request(&t);
+	request.token_id = 1;
+	EXPECT_ERR(access_raw(consumer, request), EINVAL,
+		   "so is a token ID: BIND finds the token by its value");
 	request = bind_request(&t);
 	request.operation = 0;
 	EXPECT_ERR(access_raw(consumer, request), EINVAL, "so is operation 0");
-	request.operation = HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS + 1;
+	request.operation = HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN + 1;
 	EXPECT_ERR(access_raw(consumer, request), EINVAL,
 		   "so is an operation past the last");
 	request = bind_request(&t);
@@ -1275,6 +1355,260 @@ out:
 	close(owner);
 }
 
+#define MAX_TOKENS HERMES_KMS_MAX_CONSUMER_TOKENS
+
+/*
+ * One token per consumer: issuing up to the limit, counting each token's
+ * bindings, and revoking one consumer while every other one, the owner and
+ * the session carry on. Then what ROTATE_TOKEN, REVOKE_BINDINGS and a new
+ * session do to the consumer tokens.
+ */
+static void phase_consumer_tokens(void)
+{
+	struct card *card = &cards[0];
+	struct drm_hermes_kms_session_access request, result;
+	struct drm_hermes_kms_metrics before, after;
+	struct drm_hermes_kms_version version;
+	struct drm_hermes_kms_caps caps;
+	struct token s, rotated, replacement, other, forged, extra;
+	struct token ct[MAX_TOKENS];
+	struct waiter w1, w2, ws, wo;
+	uint64_t id[MAX_TOKENS], extra_id = 0, got = 0, since;
+	int owner = open_ro(card), owner1 = open_ro(card), probe = open_ro(card);
+	int c1 = open_ro(card), c2 = open_ro(card), c3 = open_ro(card);
+	int cs = open_ro(card);
+	bool ordered = true, distinct = true, retired = true;
+	unsigned int n;
+
+	memset(&version, 0, sizeof(version));
+	memset(&caps, 0, sizeof(caps));
+	ioctl(probe, DRM_IOCTL_HERMES_KMS_GET_VERSION, &version);
+	ioctl(probe, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps);
+	CHECK(version.uapi_version >= 16 &&
+		      (caps.flags & HERMES_KMS_CAP_CONSUMER_TOKENS),
+	      "the driver offers consumer tokens (uapi %u)", version.uapi_version);
+
+	if (claim(owner, 0, NULL) || get_token(owner, &s) ||
+	    claim(owner1, 1, NULL) || get_token(owner1, &other) ||
+	    pipe_light(card, 0) || pipe_flip(card, 0)) {
+		CHECK(false, "set up two sessions, one with a frame: %s",
+		      strerror(errno));
+		goto out;
+	}
+	get_metrics(owner, &before);
+
+	/* Only the owner issues, and at most MAX_TOKENS at once. */
+	EXPECT_ERR(token_op(probe, HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN, 0, NULL),
+		   EACCES, "an unbound descriptor cannot issue a token");
+	EXPECT_OK(bind(cs, &s), "a consumer binds with the session token");
+	EXPECT_ERR(token_op(cs, HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN, 0, NULL),
+		   EACCES, "nor can a bound consumer");
+	EXPECT_ERR(token_op(owner, HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN, 1, NULL),
+		   EINVAL, "ISSUE_TOKEN takes no token ID");
+	for (n = 0; n < MAX_TOKENS; n++) {
+		if (issue(owner, &ct[n], &id[n]))
+			break;
+		ordered = ordered && id[n] == n + 1;
+		distinct = distinct && !same_token(ct[n].value, s.value) &&
+			   ct[n].session_id == s.session_id &&
+			   ct[n].output_index == 0;
+		for (unsigned int m = 0; m < n; m++)
+			distinct = distinct && !same_token(ct[n].value, ct[m].value);
+	}
+	CHECK(n == MAX_TOKENS, "the owner issues %d consumer tokens (%u)",
+	      MAX_TOKENS, n);
+	if (n != MAX_TOKENS)
+		goto out;
+	CHECK(ordered, "numbered from 1, in order");
+	CHECK(distinct,
+	      "each one its own, for this session and output, and none the session token");
+	EXPECT_ERR(issue(owner, &extra, &extra_id), ENOSPC,
+		   "one more is refused while %d are live", MAX_TOKENS);
+
+	/* Each binding counts against the token it was made with. */
+	EXPECT_OK(bind_id(c1, &ct[0], &got), "a consumer binds with token 1");
+	CHECK(got == id[0], "and BIND names token 1 (%" PRIu64 ")", got);
+	EXPECT_OK(bind(c2, &ct[0]), "a second consumer binds with the same token");
+	EXPECT_OK(bind_id(c3, &ct[1], &got), "a third binds with token 2");
+	CHECK(got == id[1], "and BIND names token 2 (%" PRIu64 ")", got);
+	EXPECT_OK(bind_id(cs, &s, &got), "the session token's consumer binds again");
+	CHECK(got == 0, "and BIND names token 0, the session token (%" PRIu64 ")", got);
+	CHECK(bound_count(owner) == 4, "four descriptors are bound");
+	CHECK(query(owner, id[0]) == 2 && query(owner, id[1]) == 1 &&
+		      query(owner, 0) == 1 && query(owner, id[2]) == 0,
+	      "QUERY_TOKEN counts 2 on token 1, 1 on token 2, 1 on the session token and 0 on token 3");
+	EXPECT_OK(bind_id(owner, &ct[0], &got), "the owner may bind with a consumer token");
+	CHECK(query(owner, id[0]) == 2 && bound_count(owner) == 4,
+	      "which counts the owner nowhere");
+	EXPECT_ERR(token_op(c1, HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN, id[0], NULL),
+		   EACCES, "a consumer cannot query a token");
+	EXPECT_ERR(token_op(c1, HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN, id[1], NULL),
+		   EACCES, "nor revoke one, not even another consumer's");
+	EXPECT_ERR(token_op(probe, HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN, 0, NULL),
+		   EACCES, "nor can an unbound descriptor");
+	CHECK(query(owner, id[1]) == 1, "token 2 keeps its binding");
+	request = (struct drm_hermes_kms_session_access){
+		.operation = HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN,
+		.token_id = id[0],
+		.session_id = s.session_id,
+	};
+	EXPECT_ERR(access_raw(owner, request), EINVAL,
+		   "QUERY_TOKEN with a session ID is malformed");
+	request.operation = HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN;
+	EXPECT_ERR(access_raw(owner, request), EINVAL, "so is REVOKE_TOKEN");
+	CHECK(query(owner, id[0]) == 2, "and the malformed revoke dropped nothing");
+	EXPECT_ERR(token_op(owner, HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN, 9999, NULL),
+		   ENOENT, "a token never issued is unknown");
+	forged = ct[0];
+	forged.output_index = 1;
+	forged.session_id = other.session_id;
+	EXPECT_ERR(bind(probe, &forged), EACCES,
+		   "output 0's consumer token does not bind output 1");
+	EXPECT_ERR(token_op(owner1, HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN, id[0], NULL),
+		   ENOENT, "and output 1's owner does not know it");
+
+	/* A binding moves with its descriptor. */
+	EXPECT_OK(bind(c2, &ct[2]), "the second consumer rebinds with token 3");
+	CHECK(query(owner, id[0]) == 1 && query(owner, id[2]) == 1,
+	      "its binding moves from token 1 to token 3");
+	EXPECT_OK(unbind(c2), "it unbinds");
+	CHECK(query(owner, id[2]) == 0 && bound_count(owner) == 3,
+	      "and token 3's count follows");
+	EXPECT_OK(bind(c2, &ct[0]), "it binds with token 1 again");
+
+	/* Revoking token 1 cuts off its two consumers and nobody else. */
+	if (waiter_start(&w1, c1, false) || waiter_start(&w2, c3, true) ||
+	    waiter_start(&ws, cs, false) || waiter_start(&wo, owner, false)) {
+		CHECK(false, "start the waits");
+		goto out;
+	}
+	EXPECT_OK(token_op(owner, HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN, id[0],
+			   &result),
+		  "the owner revokes token 1");
+	since = now_ms();
+	CHECK(result.result_flags == HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED &&
+		      result.bound_count == 2 && result.token_id == id[0] &&
+		      !result.token[0] && !result.token[1] &&
+		      result.session_id == s.session_id,
+	      "REVOKE_TOKEN reports the 2 bindings it dropped, and hands out no token");
+	CHECK(waiter_ended(&w1, EACCES, since),
+	      "token 1's blocked WAIT_FRAME ends with EACCES");
+	sleep_ms(300);
+	CHECK(waiter_waiting(&w2) && waiter_waiting(&ws) && waiter_waiting(&wo),
+	      "the waits on token 2, on the session token and of the owner go on");
+	EXPECT_ERR(try_acquire(c1), EACCES, "token 1's consumer cannot acquire");
+	EXPECT_ERR(try_acquire(c2), EACCES, "nor can the other one it was given to");
+	EXPECT_ERR(status_ok(c2), EACCES, "nor read status");
+	EXPECT_OK(try_acquire(c3), "token 2's consumer still acquires");
+	EXPECT_OK(try_acquire(cs), "so does the session token's");
+	EXPECT_OK(try_acquire(owner), "and the owner");
+	CHECK(bound_count(owner) == 2, "two descriptors are still bound");
+	EXPECT_ERR(token_op(owner, HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN, id[0], NULL),
+		   ENOENT, "the revoked token is gone");
+	EXPECT_ERR(token_op(owner, HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN, id[0], NULL),
+		   ENOENT, "and cannot be revoked twice");
+	EXPECT_ERR(bind(c1, &ct[0]), EACCES, "nor bind again");
+	EXPECT_OK(issue(owner, &extra, &extra_id), "its slot takes a new token");
+	CHECK(extra_id == MAX_TOKENS + 1 && !same_token(extra.value, ct[0].value),
+	      "under a new ID, %" PRIu64 ": IDs are not reused", extra_id);
+	EXPECT_ERR(issue(owner, &forged, &got), ENOSPC,
+		   "and the session is full again");
+	EXPECT_OK(bind(c1, &extra), "the new token binds");
+
+	/* Rotating replaces the session token alone. */
+	EXPECT_OK(session_op(owner, HERMES_KMS_SESSION_ACCESS_ROTATE_TOKEN, &rotated),
+		  "the owner rotates the session token");
+	sleep_ms(100);
+	CHECK(waiter_waiting(&w2) && waiter_waiting(&ws) && waiter_waiting(&wo),
+	      "which ends no wait");
+	EXPECT_ERR(bind(probe, &s), EACCES, "the old session token binds nobody new");
+	EXPECT_OK(bind(c2, &ct[3]), "the consumer tokens still bind");
+	CHECK(query(owner, id[1]) == 1 && query(owner, 0) == 1 &&
+		      query(owner, id[3]) == 1,
+	      "and every binding, the session token's too, survives");
+
+	/* Revoking the session token is revoking token 0. */
+	EXPECT_OK(token_op(owner, HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN, 0, &result),
+		  "the owner revokes the session token");
+	since = now_ms();
+	replacement = rotated;
+	replacement.value[0] = result.token[0];
+	replacement.value[1] = result.token[1];
+	CHECK(result.result_flags == (HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED |
+				      HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID) &&
+		      result.bound_count == 1 && result.token_id == 0 &&
+		      (result.token[0] || result.token[1]) &&
+		      !same_token(replacement.value, rotated.value),
+	      "it drops the session token's one binding and returns a replacement");
+	CHECK(waiter_ended(&ws, EACCES, since),
+	      "the session token's blocked wait ends with EACCES");
+	sleep_ms(300);
+	CHECK(waiter_waiting(&w2) && waiter_waiting(&wo),
+	      "token 2's and the owner's go on");
+	EXPECT_ERR(try_acquire(cs), EACCES, "its consumer cannot acquire");
+	EXPECT_OK(try_acquire(c3), "token 2's consumer still can");
+	EXPECT_ERR(bind(cs, &rotated), EACCES, "the revoked session token does not bind");
+	EXPECT_OK(bind(cs, &replacement), "its replacement does");
+	CHECK(query(owner, 0) == 1 && query(owner, extra_id) == 1,
+	      "and counts on token 0, beside token %" PRIu64 "'s binding", extra_id);
+
+	/* REVOKE_BINDINGS takes every consumer token with it. */
+	EXPECT_OK(session_op(owner, HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS, NULL),
+		  "the owner revokes every binding");
+	since = now_ms();
+	CHECK(waiter_ended(&w2, EACCES, since), "token 2's blocked WAIT_UPDATE ends");
+	CHECK(waiter_ended(&wo, EACCES, since),
+	      "and so does the owner's own wait, which it reissues");
+	CHECK(bound_count(owner) == 0, "nothing is bound");
+	for (n = 1; n < MAX_TOKENS; n++)
+		retired = retired &&
+			  token_op(owner, HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN,
+				   id[n], NULL) && errno == ENOENT;
+	retired = retired &&
+		  token_op(owner, HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN, extra_id,
+			   NULL) && errno == ENOENT;
+	CHECK(retired, "every consumer token is retired");
+	EXPECT_ERR(bind(c3, &ct[1]), EACCES, "token 2 binds nobody");
+	EXPECT_OK(issue(owner, &extra, &extra_id), "a token issued afterwards");
+	CHECK(extra_id == MAX_TOKENS + 2, "continues the numbering (%" PRIu64 ")",
+	      extra_id);
+	EXPECT_OK(bind(c3, &extra), "and binds");
+
+	get_metrics(owner, &after);
+	CHECK(after.consumer_token_issue_count - before.consumer_token_issue_count ==
+			      MAX_TOKENS + 2 &&
+		      after.consumer_token_revoke_count -
+				      before.consumer_token_revoke_count == 2 &&
+		      after.binding_revoke_count - before.binding_revoke_count == 1,
+	      "the metrics count %d tokens issued, 2 revoked one by one and 1 REVOKE_BINDINGS",
+	      MAX_TOKENS + 2);
+
+	/* A new session starts with no consumer tokens and numbers from 1. */
+	EXPECT_OK(release(owner), "the owner ends its session");
+	EXPECT_ERR(try_acquire(c3), EACCES, "which ends every binding");
+	EXPECT_OK(claim(owner, 0, NULL), "and claims the output again");
+	EXPECT_ERR(token_op(owner, HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN, extra_id,
+			    NULL),
+		   ENOENT, "the old session's tokens are unknown to the new one");
+	forged = extra;
+	forged.session_id = session_of(owner);
+	EXPECT_ERR(bind(c3, &forged), EACCES,
+		   "and do not bind it, not even under its session ID");
+	EXPECT_OK(issue(owner, &extra, &extra_id), "the new session issues a token");
+	CHECK(extra_id == 1, "numbered 1 again (%" PRIu64 ")", extra_id);
+	EXPECT_OK(bind_id(c3, &extra, &got), "which binds");
+	CHECK(got == 1 && query(owner, 1) == 1, "and counts");
+out:
+	pipe_dark(card, 0);
+	close(c1);
+	close(c2);
+	close(c3);
+	close(cs);
+	close(probe);
+	close(owner1);
+	close(owner);
+}
+
 /* End a session by @how, then check that nothing carries over to the next. */
 static void replace_once(const char *how)
 {
@@ -1488,8 +1822,12 @@ struct stress {
 	pthread_mutex_t lock;
 	struct token token[2];
 	int owner[2];
+	/* Output 0's consumer tokens; an ID of 0 is a free slot. */
+	struct token consumer[MAX_TOKENS];
+	uint64_t consumer_id[MAX_TOKENS];
 	/* What the driver's counters must have moved by, per output. */
 	atomic_ulong binds[2], rejects[2], unbinds[2], revokes[2];
+	atomic_ulong issues, token_revokes;
 	atomic_ulong acquired, refused, waits, churns, flips;
 	atomic_ulong longest_wait_ms;
 	atomic_int unexpected;
@@ -1505,14 +1843,66 @@ static void stress_unexpected(struct stress *s, const char *what, int err)
 	}
 }
 
-static struct token stress_token(struct stress *s, unsigned int output)
+/* Output 1's session token; for output 0, often one of its consumer tokens. */
+static struct token stress_token(struct stress *s, unsigned int output,
+				 unsigned int *seed)
 {
+	unsigned int slot = (unsigned int)rand_r(seed) % (2 * MAX_TOKENS);
 	struct token t;
 
 	pthread_mutex_lock(&s->lock);
-	t = s->token[output];
+	if (!output && slot < MAX_TOKENS && s->consumer_id[slot])
+		t = s->consumer[slot];
+	else
+		t = s->token[output];
 	pthread_mutex_unlock(&s->lock);
 	return t;
+}
+
+/*
+ * Issue a token into a free slot, or revoke the one a slot holds; the admin
+ * is the only thread that does either, so the slots match the driver's.
+ */
+static int stress_token_op(struct stress *s, unsigned int slot)
+{
+	struct drm_hermes_kms_session_access result;
+	struct token t;
+	uint64_t id;
+
+	pthread_mutex_lock(&s->lock);
+	id = s->consumer_id[slot];
+	pthread_mutex_unlock(&s->lock);
+	if (!id) {
+		if (issue(s->owner[0], &t, &id)) {
+			stress_unexpected(s, "ISSUE_TOKEN", errno);
+			return -1;
+		}
+		pthread_mutex_lock(&s->lock);
+		s->consumer[slot] = t;
+		s->consumer_id[slot] = id;
+		pthread_mutex_unlock(&s->lock);
+		atomic_fetch_add(&s->issues, 1);
+		return 0;
+	}
+	/* Retire it before the driver does, so nobody picks it up afterwards. */
+	pthread_mutex_lock(&s->lock);
+	s->consumer_id[slot] = 0;
+	pthread_mutex_unlock(&s->lock);
+	if (token_op(s->owner[0], HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN, id,
+		     &result)) {
+		stress_unexpected(s, "REVOKE_TOKEN", errno);
+		return -1;
+	}
+	atomic_fetch_add(&s->token_revokes, 1);
+	return 0;
+}
+
+/* REVOKE_BINDINGS on output 0 retired every consumer token. */
+static void stress_forget_consumer_tokens(struct stress *s)
+{
+	pthread_mutex_lock(&s->lock);
+	memset(s->consumer_id, 0, sizeof(s->consumer_id));
+	pthread_mutex_unlock(&s->lock);
 }
 
 static void stress_publish(struct stress *s, unsigned int output,
@@ -1537,7 +1927,10 @@ static void *stress_producer(void *arg)
 	return NULL;
 }
 
-/* Rotate and revoke both sessions, and end and restart output 1's. */
+/*
+ * Rotate and revoke both sessions, and end and restart output 1's; issue and
+ * revoke output 0's consumer tokens one by one, its session token among them.
+ */
 static void *stress_admin(void *arg)
 {
 	struct stress *s = arg;
@@ -1549,7 +1942,31 @@ static void *stress_admin(void *arg)
 		unsigned int r = (unsigned int)rand_r(&seed) % 100;
 		unsigned int output = r < 80 ? 0 : 1;
 		bool revoke = (r % 10) < 4;
+		struct drm_hermes_kms_session_access result;
 		struct token t;
+
+		if (r < 35) {
+			if (stress_token_op(s, (unsigned int)rand_r(&seed) % MAX_TOKENS))
+				break;
+			sleep_ms((unsigned int)rand_r(&seed) % 3);
+			continue;
+		}
+		if (r < 40) {
+			if (token_op(s->owner[0], HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN,
+				     0, &result)) {
+				stress_unexpected(s, "REVOKE_TOKEN 0", errno);
+				break;
+			}
+			pthread_mutex_lock(&s->lock);
+			t = s->token[0];
+			pthread_mutex_unlock(&s->lock);
+			t.value[0] = result.token[0];
+			t.value[1] = result.token[1];
+			stress_publish(s, 0, &t);
+			atomic_fetch_add(&s->token_revokes, 1);
+			sleep_ms((unsigned int)rand_r(&seed) % 3);
+			continue;
+		}
 
 		if (output == 1 && now_ms() - last_churn > 300) {
 			/* A session end and a new claim: two of the ten changes a second. */
@@ -1579,6 +1996,8 @@ static void *stress_admin(void *arg)
 		}
 		if (revoke)
 			atomic_fetch_add(&s->revokes[output], 1);
+		if (revoke && !output)
+			stress_forget_consumer_tokens(s);
 		stress_publish(s, output, &t);
 		sleep_ms((unsigned int)rand_r(&seed) % 3);
 	}
@@ -1619,7 +2038,7 @@ static void *stress_consumer(void *arg)
 
 		if (r < 30) {
 			unsigned int output = rand_r(&worker->seed) % 4 ? 0 : 1;
-			struct token t = stress_token(s, output);
+			struct token t = stress_token(s, output, &worker->seed);
 
 			if (!bind(fd, &t)) {
 				atomic_fetch_add(&s->binds[output], 1);
@@ -1699,7 +2118,7 @@ static void *stress_waiter(void *arg)
 	int fd = open_ro(s->card);
 
 	while (!atomic_load(&s->stop) && fd >= 0) {
-		struct token t = stress_token(s, 0);
+		struct token t = stress_token(s, 0, &worker->seed);
 		uint64_t start, elapsed;
 
 		if (bind(fd, &t)) {
@@ -1767,11 +2186,26 @@ static void phase_stress(void)
 	sleep_ms(stress_seconds * 1000);
 	atomic_store(&s->stop, true);
 	pthread_join(admin, NULL);
+	for (int i = 0; i < STRESS_CONSUMERS; i++)
+		pthread_join(workers[i].thread, NULL);
+
+	/*
+	 * Only the waiter can still be bound, blocked in its last wait, and
+	 * nothing changes the bindings any more: each one has to be counted
+	 * against exactly one live token.
+	 */
+	sleep_ms(100);
+	bound = query(s->owner[0], 0);
+	for (unsigned int k = 0; k < MAX_TOKENS; k++)
+		if (s->consumer_id[k])
+			bound += query(s->owner[0], s->consumer_id[k]);
+	CHECK(bound == bound_count(s->owner[0]) && bound <= 1,
+	      "the tokens' bindings add up to bound_fd_count (%" PRIu64 ")", bound);
+
 	/* A waiter can sit in its last wait until a revocation ends it. */
 	session_op(s->owner[0], HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS, NULL);
 	atomic_fetch_add(&s->revokes[0], 1);
-	for (int i = 0; i <= STRESS_CONSUMERS; i++)
-		pthread_join(workers[i].thread, NULL);
+	pthread_join(workers[STRESS_CONSUMERS].thread, NULL);
 	pthread_join(producer, NULL);
 	fds_after = count_fds();
 
@@ -1781,11 +2215,14 @@ static void phase_stress(void)
 	       atomic_load(&s->binds[0]) + atomic_load(&s->binds[1]),
 	       atomic_load(&s->revokes[0]) + atomic_load(&s->revokes[1]),
 	       atomic_load(&s->waits), atomic_load(&s->churns));
+	printf("   %lu consumer tokens issued, %lu tokens revoked one by one\n",
+	       atomic_load(&s->issues), atomic_load(&s->token_revokes));
 	CHECK(!atomic_load(&s->unexpected), "no call failed unexpectedly%s%s",
 	      s->why[0] ? ": " : "", s->why);
 	CHECK(atomic_load(&s->acquired) > 0 && atomic_load(&s->refused) > 0 &&
-		      atomic_load(&s->churns) > 0,
-	      "the run both acquired and was refused, across session restarts");
+		      atomic_load(&s->churns) > 0 && atomic_load(&s->issues) > 0 &&
+		      atomic_load(&s->token_revokes) > 0,
+	      "the run both acquired and was refused, across session restarts and token revocations");
 	CHECK(fds_after == fds_before,
 	      "no descriptor leaked (%d before, %d after)", fds_before, fds_after);
 	CHECK(atomic_load(&s->longest_wait_ms) < WAKE_LIMIT_MS,
@@ -1803,6 +2240,14 @@ static void phase_stress(void)
 			     atomic_load(&s->unbinds[o]) &&
 		     after[o].binding_revoke_count - before[o].binding_revoke_count ==
 			     atomic_load(&s->revokes[o]);
+		if (!o)
+			ok = ok &&
+			     after[0].consumer_token_issue_count -
+					     before[0].consumer_token_issue_count ==
+				     atomic_load(&s->issues) &&
+			     after[0].consumer_token_revoke_count -
+					     before[0].consumer_token_revoke_count ==
+				     atomic_load(&s->token_revokes);
 		CHECK(ok, "output %u's binding counters match what the threads did", o);
 		if (!ok)
 			fprintf(stderr,
@@ -1815,6 +2260,14 @@ static void phase_stress(void)
 				atomic_load(&s->unbinds[o]),
 				(uint64_t)(after[o].binding_revoke_count - before[o].binding_revoke_count),
 				atomic_load(&s->revokes[o]));
+		if (!ok && !o)
+			fprintf(stderr, "     issued %" PRIu64 "/%lu revoked %" PRIu64 "/%lu\n",
+				(uint64_t)(after[0].consumer_token_issue_count -
+					   before[0].consumer_token_issue_count),
+				atomic_load(&s->issues),
+				(uint64_t)(after[0].consumer_token_revoke_count -
+					   before[0].consumer_token_revoke_count),
+				atomic_load(&s->token_revokes));
 	}
 
 	CHECK(bound_count(s->owner[0]) == 0, "the final revocation left nothing bound");
@@ -2016,6 +2469,7 @@ static const struct {
 	{ "devices", phase_devices },
 	{ "descriptors", phase_descriptors },
 	{ "revoked-fds", phase_revoked_fds },
+	{ "consumer-tokens", phase_consumer_tokens },
 	{ "replacement", phase_replacement },
 	{ "shared-buffer", phase_shared_buffer },
 	{ "controller", phase_controller },

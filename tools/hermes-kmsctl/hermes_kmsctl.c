@@ -43,7 +43,13 @@ static void usage(const char *argv0)
 		"--control PATH creates a private FIFO that hold/enable read commands from:\n"
 		"  rotate  retire the current token, leaving running consumers bound,\n"
 		"          and republish --session-file with the new one\n"
-		"  revoke  drop every bound descriptor at once and remove --session-file\n",
+		"  revoke  drop every bound descriptor at once and remove --session-file\n"
+		"          and every token file 'issue' wrote\n"
+		"  issue PATH        give one consumer a token of its own, written to\n"
+		"                    PATH mode 0600, and print its token_id (uapi 16)\n"
+		"  query ID          print how many descriptors are bound with token ID\n"
+		"  revoke-token ID   drop only the descriptors bound with token ID and\n"
+		"                    remove its file; ID 0 is the --session-file token\n",
 		argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0,
 		argv0, argv0, argv0, argv0);
 }
@@ -260,6 +266,8 @@ static int print_caps(int fd)
 	       (caps.flags & HERMES_KMS_CAP_SYNC_FILE) ? "true" : "false");
 	printf("sdr_only_output=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_SDR_ONLY_OUTPUT) ? "true" : "false");
+	printf("consumer_tokens=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_CONSUMER_TOKENS) ? "true" : "false");
 	printf("dmabuf_export_planned=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED) ? "true" : "false");
 
@@ -722,6 +730,10 @@ static int print_diagnose(int fd)
 		       (unsigned long long)metrics.bind_reject_count);
 		printf("binding_revoke_count=%llu\n",
 		       (unsigned long long)metrics.binding_revoke_count);
+		printf("consumer_token_issue_count=%llu\n",
+		       (unsigned long long)metrics.consumer_token_issue_count);
+		printf("consumer_token_revoke_count=%llu\n",
+		       (unsigned long long)metrics.consumer_token_revoke_count);
 		printf("cross_session_buffer_export_count=%llu\n",
 		       (unsigned long long)metrics.cross_session_buffer_export_count);
 		printf("hotplug_event_count=%llu\n",
@@ -924,23 +936,45 @@ static int update_session_file(const char *session_file,
 	return 0;
 }
 
-static void run_control_command(int fd, const char *command,
-				const char *session_file)
+/*
+ * The token files "issue" wrote, so that revoking a token removes its file:
+ * a file left holding a retired credential would only make a consumer's
+ * failure to bind look like something other than a revocation.
+ */
+struct issued_token_file {
+	uint64_t token_id;
+	char *path;
+};
+
+static struct issued_token_file issued_token_files[HERMES_KMS_MAX_CONSUMER_TOKENS];
+
+static void remove_issued_token_file(struct issued_token_file *entry)
+{
+	if (!entry->token_id)
+		return;
+	if (unlink(entry->path) < 0 && errno != ENOENT)
+		fprintf(stderr, "Could not remove token file %s: %s\n",
+			entry->path, strerror(errno));
+	else
+		printf("token_file_removed=%s\n", entry->path);
+	fflush(stdout);
+	free(entry->path);
+	entry->path = NULL;
+	entry->token_id = 0;
+}
+
+static void remove_issued_token_files(uint64_t token_id, bool all)
+{
+	size_t i;
+
+	for (i = 0; i < HERMES_KMS_MAX_CONSUMER_TOKENS; i++)
+		if (all || issued_token_files[i].token_id == token_id)
+			remove_issued_token_file(&issued_token_files[i]);
+}
+
+static void refresh_session_token(int fd, bool revoke, const char *session_file)
 {
 	struct hermes_session_credentials credentials;
-	bool revoke;
-
-	if (!*command)
-		return;
-	if (strcmp(command, "rotate") == 0) {
-		revoke = false;
-	} else if (strcmp(command, "revoke") == 0) {
-		revoke = true;
-	} else {
-		fprintf(stderr, "Unknown control command '%s'; expected rotate or revoke\n",
-			command);
-		return;
-	}
 
 	memset(&credentials, 0, sizeof(credentials));
 	if (hermes_session_refresh_owner_token(fd, revoke, &credentials) < 0) {
@@ -953,7 +987,149 @@ static void run_control_command(int fd, const char *command,
 	       (unsigned long long)credentials.session_id);
 	fflush(stdout);
 	update_session_file(session_file, &credentials, revoke);
+	/* REVOKE_BINDINGS retired every consumer token as well. */
+	if (revoke)
+		remove_issued_token_files(0, true);
 	hermes_session_forget(&credentials);
+}
+
+static void issue_token_file(int fd, const char *path)
+{
+	struct hermes_session_credentials credentials;
+	struct issued_token_file *entry = NULL;
+	uint64_t token_id = 0;
+	char *copy;
+	size_t i;
+
+	for (i = 0; i < HERMES_KMS_MAX_CONSUMER_TOKENS && !entry; i++)
+		if (!issued_token_files[i].token_id)
+			entry = &issued_token_files[i];
+	if (!entry) {
+		fprintf(stderr, "SESSION_ACCESS ISSUE_TOKEN: %s\n", strerror(ENOSPC));
+		return;
+	}
+	copy = strdup(path);
+	if (!copy) {
+		perror("strdup");
+		return;
+	}
+
+	memset(&credentials, 0, sizeof(credentials));
+	if (hermes_session_issue_token(fd, &credentials, &token_id) < 0) {
+		fprintf(stderr, "SESSION_ACCESS ISSUE_TOKEN: %s\n", strerror(errno));
+		free(copy);
+		return;
+	}
+	if (hermes_session_write_file(path, &credentials) < 0) {
+		fprintf(stderr, "Could not publish token file %s: %s\n", path,
+			strerror(errno));
+		/* Nobody was given it; don't leave it live in the session. */
+		if (hermes_session_revoke_token(fd, token_id, NULL, NULL) < 0)
+			fprintf(stderr, "SESSION_ACCESS REVOKE_TOKEN %llu: %s\n",
+				(unsigned long long)token_id, strerror(errno));
+		hermes_session_forget(&credentials);
+		free(copy);
+		return;
+	}
+	entry->token_id = token_id;
+	entry->path = copy;
+	printf("issued token_id=%llu session=%llu\n", (unsigned long long)token_id,
+	       (unsigned long long)credentials.session_id);
+	printf("token_file=%s\n", path);
+	fflush(stdout);
+	hermes_session_forget(&credentials);
+}
+
+static void query_token(int fd, uint64_t token_id)
+{
+	uint64_t bound_count = 0;
+
+	if (hermes_session_query_token(fd, token_id, &bound_count) < 0) {
+		fprintf(stderr, "SESSION_ACCESS QUERY_TOKEN %llu: %s\n",
+			(unsigned long long)token_id, strerror(errno));
+		return;
+	}
+	printf("token_id=%llu bound_count=%llu\n", (unsigned long long)token_id,
+	       (unsigned long long)bound_count);
+	fflush(stdout);
+}
+
+static void revoke_token(int fd, uint64_t token_id, const char *session_file)
+{
+	struct hermes_session_credentials credentials;
+	uint64_t dropped = 0;
+
+	memset(&credentials, 0, sizeof(credentials));
+	if (hermes_session_revoke_token(fd, token_id, &dropped, &credentials) < 0) {
+		fprintf(stderr, "SESSION_ACCESS REVOKE_TOKEN %llu: %s\n",
+			(unsigned long long)token_id, strerror(errno));
+		return;
+	}
+	printf("revoked token_id=%llu dropped=%llu\n",
+	       (unsigned long long)token_id, (unsigned long long)dropped);
+	fflush(stdout);
+	/*
+	 * Revoking the session token cuts off whoever read --session-file, so
+	 * the file goes, as after "revoke"; republishing the replacement there
+	 * would hand access straight back to them. A later rotate republishes.
+	 */
+	if (!token_id)
+		update_session_file(session_file, &credentials, true);
+	else
+		remove_issued_token_files(token_id, false);
+	hermes_session_forget(&credentials);
+}
+
+/* One control line: a command word and, for some commands, one argument. */
+static void run_control_command(int fd, char *line, const char *session_file)
+{
+	char *argument = strchr(line, ' ');
+	uint64_t token_id;
+	bool wants_argument;
+
+	if (argument) {
+		*argument++ = '\0';
+		while (*argument == ' ')
+			argument++;
+		if (!*argument)
+			argument = NULL;
+	}
+	if (!*line)
+		return;
+
+	wants_argument = strcmp(line, "issue") == 0 ||
+			 strcmp(line, "query") == 0 ||
+			 strcmp(line, "revoke-token") == 0;
+	if (strcmp(line, "rotate") != 0 && strcmp(line, "revoke") != 0 &&
+	    !wants_argument) {
+		fprintf(stderr,
+			"Unknown control command '%s'; expected rotate, revoke, issue, query or revoke-token\n",
+			line);
+		return;
+	}
+	if (wants_argument != !!argument) {
+		fprintf(stderr, wants_argument ? "%s requires an argument\n" :
+				"%s takes no argument\n", line);
+		return;
+	}
+
+	if (strcmp(line, "rotate") == 0 || strcmp(line, "revoke") == 0) {
+		refresh_session_token(fd, strcmp(line, "revoke") == 0,
+				      session_file);
+		return;
+	}
+	if (strcmp(line, "issue") == 0) {
+		issue_token_file(fd, argument);
+		return;
+	}
+	if (parse_u64(argument, &token_id) < 0) {
+		fprintf(stderr, "Invalid token ID '%s'\n", argument);
+		return;
+	}
+	if (strcmp(line, "query") == 0)
+		query_token(fd, token_id);
+	else
+		revoke_token(fd, token_id, session_file);
 }
 
 /*
@@ -1124,6 +1300,8 @@ static int hold_output(int fd, const char *mode, bool verbose,
 
 out_disable:
 	hermes_session_forget(&credentials);
+	/* The tokens die with the session; so do the files that carried them. */
+	remove_issued_token_files(0, true);
 	if (session_published && unlink(session_file) < 0 && errno != ENOENT) {
 		fprintf(stderr, "Could not remove session file %s: %s\n",
 			session_file, strerror(errno));

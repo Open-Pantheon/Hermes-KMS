@@ -20,6 +20,8 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KO="$REPO/kernel/hermes-kms/hermes_kms.ko"
+UAPI_VERSION="$(awk '/^#define HERMES_KMS_UAPI_VERSION/ { print $3 }' \
+	"$REPO/include/uapi/drm/hermes_kms_drm.h")"
 CTL="$REPO/tools/hermes-kmsctl/hermes-kmsctl"
 TEST_TMP="$(mktemp -d /tmp/hermes-sdr.XXXXXX)"
 FAIL=0
@@ -125,7 +127,7 @@ CONN="$(hermes_connector_dir)" || {
 }
 printf 'connector: %s\n' "$CONN"
 
-check "uapi version" "15" \
+check "uapi version" "$UAPI_VERSION" \
 	"$("$CTL" version 2>/dev/null | sed -n 's/^uapi_version=//p' | head -n1)"
 check "SDR-only capability" "true" \
 	"$("$CTL" caps 2>/dev/null | sed -n 's/^sdr_only_output=//p' | head -n1)"

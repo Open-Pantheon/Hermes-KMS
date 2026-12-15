@@ -70,6 +70,12 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   and card, nothing carried from an ended session into the next, forged-token
   accounting, controller uids, configfs removal under a running capture, and
   an eight-thread stress of every session operation on the sanitizer kernel.
+- UAPI v16 per-consumer tokens. `SESSION_ACCESS(ISSUE_TOKEN)` gives each
+  consumer a token of its own, `QUERY_TOKEN` counts the descriptors bound with
+  one, and `REVOKE_TOKEN` cuts off that token's consumers alone while the
+  others, the owner and the stream carry on. Before these, an owner that handed
+  its token to several workers had to revoke all of them to cut off the one
+  that leaked it.
 - HDR *advertisement* enabled by default on eligible mode ranges, with
   automatic ten-bit depth: a CTA-861 EDID
   extension carrying HDR Static Metadata (PQ) and BT2020 Colorimetry data
@@ -124,10 +130,6 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   swapchain buffer before the compositor may draw into it again.
   [buffer-lifetime.md](buffer-lifetime.md) measures the window and proposes an
   opt-in, bounded hold.
-- Revoking one consumer. `REVOKE_BINDINGS` drops every binding of a session,
-  so an owner that handed its token to several workers cannot cut off just the
-  one that leaked it; it has to revoke all of them and hand the new token to
-  the rest.
 
 ## Separate experiments
 

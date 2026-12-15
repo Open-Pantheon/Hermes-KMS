@@ -123,6 +123,10 @@ or your own tool — can use it by talking the same UAPI, with no fork required:
    `SESSION_ACCESS(ROTATE_TOKEN)` — which retires the token while every bound
    consumer keeps running — or `SESSION_ACCESS(REVOKE_BINDINGS)`, which also
    drops every binding at once; both need `HERMES_KMS_CAP_SESSION_LIFECYCLE`.
+   To cut off one consumer and keep the rest, the owner gives each consumer a
+   token of its own with `SESSION_ACCESS(ISSUE_TOKEN)` and later revokes just
+   that one with `SESSION_ACCESS(REVOKE_TOKEN)`
+   (`HERMES_KMS_CAP_CONSUMER_TOKENS`, UAPI v16).
    Disabling the output or closing the owner fd still revokes everything and
    ends the session.
 
@@ -223,11 +227,14 @@ an independently developed consumer separate from the Hermes application; see
 - token rotation and one-shot revocation of every binding, so an owner can cut
   off a consumer without tearing down its stream, plus live binding counts and
   bind/reject/revoke metrics;
+- per-consumer tokens (UAPI v16): up to 16 tokens per session, each counted and
+  revocable on its own, so one consumer can be cut off while the rest run on;
 - fixed-layout DRM ioctls for frame acquisition, damage, synchronization and
   metrics, including vblank and late-vblank counters;
 - debugfs telemetry at `/sys/kernel/debug/dri/<n>/hermes_kms_stats`;
 - debug/control tool: `tools/hermes-kmsctl/hermes-kmsctl`, whose `hold` accepts
-  `--control PATH` to rotate or revoke the session capability while it runs;
+  `--control PATH` to rotate or revoke the session capability, and to issue,
+  count and revoke consumer tokens, while it runs;
 - configurable mode envelope, 640x480 through 7680x4320 at up to 240 Hz by
   default with 1920x1080 preferred, reported through `GET_CAPS` and reflected in
   the synthetic EDID's range limits;
@@ -850,6 +857,21 @@ the stream.
 session, excluding the owner; `GET_METRICS` adds `bind_count`,
 `bind_reject_count`, `unbind_count` and `binding_revoke_count`. A broker that
 handed its capability to one worker and sees two is looking at a leak.
+
+UAPI v16 adds `HERMES_KMS_CAP_CONSUMER_TOKENS`, so that one consumer can be cut
+off without the others. `SESSION_ACCESS(ISSUE_TOKEN)` gives the owner a further
+token, with a `token_id` (never 0, not reused within the session), to hand to a
+single consumer; up to 16 can be live at once. `BIND` accepts it like the
+session token and returns the `token_id` it bound with.
+`SESSION_ACCESS(QUERY_TOKEN)` returns in `bound_count` how many descriptors are
+bound with one token, which tells the owner which token leaked, and
+`SESSION_ACCESS(REVOKE_TOKEN)` drops only that token's bindings: their waits end
+with `EACCES` while every other consumer, the owner and the stream carry on.
+`token_id` 0 is the session token, which `REVOKE_TOKEN` replaces.
+`REVOKE_BINDINGS` retires every consumer token as well; `ROTATE_TOKEN` leaves
+them alone. `tools/hermes_session.h` wraps all three, and
+`hermes-kmsctl hold --control` accepts `issue PATH`, `query ID` and
+`revoke-token ID`.
 
 Token transport and policy belong to userspace. The kernel does not key access
 to Hermes, Steam, an executable name, UID or process relationship; any project

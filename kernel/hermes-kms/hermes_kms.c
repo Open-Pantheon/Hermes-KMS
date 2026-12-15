@@ -153,6 +153,8 @@
 #define HERMES_KMS_MAX_SESSION_DEVICES 8
 #define HERMES_KMS_MAX_REGISTERED_DEVICES \
 	(1 + HERMES_KMS_MAX_SESSION_DEVICES)
+/* The session token, then the consumer tokens an owner may issue. */
+#define HERMES_KMS_TOKEN_SLOTS (1 + HERMES_KMS_MAX_CONSUMER_TOKENS)
 
 #define HERMES_KMS_DEFAULT_MIN_WIDTH 640
 #define HERMES_KMS_DEFAULT_MIN_HEIGHT 480
@@ -383,6 +385,24 @@ struct hermes_kms_export_cache {
 	u64 clock;
 };
 
+/*
+ * A token that grants BIND to a session. Protected by the output's state_lock,
+ * except generation, which waiters read without it.
+ */
+struct hermes_kms_token {
+	u64 value[2];
+	/* 0 for the session token; consumer tokens count from 1 per session. */
+	u64 id;
+	/* Live bindings made with this token. */
+	u32 bound_count;
+	/*
+	 * Moves whenever the bindings made with this token are revoked, so a
+	 * binding recorded under an older value is stale. A freed slot keeps
+	 * its count, and the next token issued in it starts from there.
+	 */
+	atomic64_t generation;
+};
+
 struct hermes_kms_output {
 	struct hermes_kms_device *hdev;
 	unsigned int index;
@@ -427,13 +447,20 @@ struct hermes_kms_output {
 	struct mutex export_lock;
 	struct hermes_kms_export_cache frame_export_cache;
 	struct hermes_kms_export_cache cursor_export_cache;
-	u64 access_token[2];
+	/*
+	 * The tokens that grant BIND to the live session: slot 0 is the session
+	 * token (GET_TOKEN, ROTATE_TOKEN), the others consumer tokens the owner
+	 * issued, free while their value is zero.
+	 */
+	struct hermes_kms_token tokens[HERMES_KMS_TOKEN_SLOTS];
+	u64 next_token_id;
 	atomic64_t authorization_generation;
 	/*
-	 * Descriptors currently bound to the live session, excluding the owner.
-	 * Reset to zero whenever a session starts or its authorization is
-	 * revoked, so it always describes the session in session_id and a
-	 * binding left over from an older one can never decrement it.
+	 * Descriptors currently bound to the live session, excluding the owner,
+	 * with every token. Reset to zero whenever a session starts or its
+	 * authorization is revoked, so it always describes the session in
+	 * session_id and a binding left over from an older one can never
+	 * decrement it.
 	 */
 	u32 bound_count;
 	struct ratelimit_state output_change_ratelimit;
@@ -529,6 +556,8 @@ struct hermes_kms_output {
 	u64 bind_reject_count;
 	u64 unbind_count;
 	u64 binding_revoke_count;
+	u64 consumer_token_issue_count;
+	u64 consumer_token_revoke_count;
 	u64 cross_session_buffer_export_count;
 	bool cross_session_buffer_logged;
 	u64 last_acquire_ns;
@@ -566,6 +595,9 @@ struct hermes_kms_file {
 	struct hermes_kms_output *bound_output;
 	u64 bound_session_id;
 	u64 bound_authorization_generation;
+	/* The token slot the binding was made with, and its generation then. */
+	unsigned int bound_slot;
+	u64 bound_token_generation;
 	atomic64_t binding_generation;
 	struct hermes_kms_output *last_acquire_output;
 	u64 last_acquire_session_id;
@@ -656,6 +688,8 @@ struct hermes_kms_binding {
 	struct hermes_kms_output *output;
 	u64 session_id;
 	u64 authorization_generation;
+	unsigned int slot;
+	u64 token_generation;
 };
 
 static void hermes_kms_binding_none(struct hermes_kms_binding *binding)
@@ -663,6 +697,8 @@ static void hermes_kms_binding_none(struct hermes_kms_binding *binding)
 	binding->output = NULL;
 	binding->session_id = 0;
 	binding->authorization_generation = 0;
+	binding->slot = 0;
+	binding->token_generation = 0;
 }
 
 /* Caller holds context->lock. Clears the context's binding into @binding. */
@@ -673,9 +709,28 @@ static void hermes_kms_take_binding_locked(struct hermes_kms_file *context,
 	binding->session_id = context->bound_session_id;
 	binding->authorization_generation =
 		context->bound_authorization_generation;
+	binding->slot = context->bound_slot;
+	binding->token_generation = context->bound_token_generation;
 	context->bound_output = NULL;
 	context->bound_session_id = 0;
 	context->bound_authorization_generation = 0;
+	context->bound_slot = 0;
+	context->bound_token_generation = 0;
+}
+
+/* Caller holds output->state_lock. Is @binding one of the live session's? */
+static bool hermes_kms_binding_live_locked(struct hermes_kms_output *output,
+					   u64 session_id,
+					   u64 authorization_generation,
+					   unsigned int slot,
+					   u64 token_generation)
+{
+	return session_id && session_id == output->session_id &&
+	       authorization_generation ==
+		       atomic64_read(&output->authorization_generation) &&
+	       slot < HERMES_KMS_TOKEN_SLOTS &&
+	       token_generation ==
+		       atomic64_read(&output->tokens[slot].generation);
 }
 
 /* Caller holds no output state_lock. */
@@ -690,13 +745,18 @@ hermes_kms_release_binding(const struct hermes_kms_binding *binding)
 	mutex_lock(&output->state_lock);
 	/*
 	 * Only a binding that is still live is counted. A session change or a
-	 * revocation already zeroed bound_count, so decrementing for a stale
-	 * binding would wrap it.
+	 * revocation already took it out of bound_count, so decrementing for a
+	 * stale binding would wrap it.
 	 */
-	if (output->bound_count && binding->session_id == output->session_id &&
-	    binding->authorization_generation ==
-		atomic64_read(&output->authorization_generation))
+	if (hermes_kms_binding_live_locked(output, binding->session_id,
+					   binding->authorization_generation,
+					   binding->slot,
+					   binding->token_generation) &&
+	    !WARN_ON_ONCE(!output->bound_count ||
+			  !output->tokens[binding->slot].bound_count)) {
 		output->bound_count--;
+		output->tokens[binding->slot].bound_count--;
+	}
 	mutex_unlock(&output->state_lock);
 }
 
@@ -721,10 +781,54 @@ hermes_kms_file_has_access_locked(struct hermes_kms_output *output,
 		return true;
 
 	return output->owner_file && context->bound_output == output &&
-	       context->bound_session_id &&
-	       context->bound_session_id == output->session_id &&
-	       context->bound_authorization_generation ==
+	       hermes_kms_binding_live_locked(output, context->bound_session_id,
+					      context->bound_authorization_generation,
+					      context->bound_slot,
+					      context->bound_token_generation);
+}
+
+/*
+ * What an authorized call was authorized by, so that a later step can tell
+ * whether it still is: the output's authorization generation, which moves
+ * when the session ends or every binding is revoked, and for a descriptor
+ * that holds a binding, the generation of the token it bound with, which
+ * moves when that token alone is revoked. The owner's access depends on no
+ * token.
+ */
+struct hermes_kms_grant {
+	u64 authorization_generation;
+	atomic64_t *token_generation;
+	u64 token_generation_value;
+};
+
+/* Caller holds both locks and has checked access. */
+static void hermes_kms_grant_locked(struct hermes_kms_output *output,
+				    struct drm_file *file,
+				    struct hermes_kms_file *context,
+				    struct hermes_kms_grant *grant)
+{
+	grant->authorization_generation =
 		atomic64_read(&output->authorization_generation);
+	grant->token_generation = NULL;
+	grant->token_generation_value = 0;
+	if (output->owner_file != file && !insecure_legacy_unbound_access &&
+	    context->bound_output == output &&
+	    context->bound_slot < HERMES_KMS_TOKEN_SLOTS) {
+		grant->token_generation =
+			&output->tokens[context->bound_slot].generation;
+		grant->token_generation_value = context->bound_token_generation;
+	}
+}
+
+/* Lockless, for wait conditions; exports call it under state_lock. */
+static bool hermes_kms_grant_current(struct hermes_kms_output *output,
+				     const struct hermes_kms_grant *grant)
+{
+	return atomic64_read(&output->authorization_generation) ==
+		       grant->authorization_generation &&
+	       (!grant->token_generation ||
+		atomic64_read(grant->token_generation) ==
+			grant->token_generation_value);
 }
 
 /*
@@ -992,38 +1096,110 @@ hermes_kms_next_session_id_locked(struct hermes_kms_output *output)
 	return session_id;
 }
 
+/* Caller holds output->state_lock. Forget every token of the session. */
+static void hermes_kms_clear_tokens_locked(struct hermes_kms_output *output)
+{
+	unsigned int i;
+
+	for (i = 0; i < HERMES_KMS_TOKEN_SLOTS; i++) {
+		memzero_explicit(output->tokens[i].value,
+				 sizeof(output->tokens[i].value));
+		output->tokens[i].id = 0;
+		output->tokens[i].bound_count = 0;
+	}
+	output->bound_count = 0;
+}
+
 static void hermes_kms_clear_owner_locked(struct hermes_kms_output *output)
 {
 	bool had_authorization = output->owner_file || output->session_id ||
-				 output->access_token[0] || output->access_token[1];
+				 output->tokens[0].value[0] ||
+				 output->tokens[0].value[1];
 
 	output->owner_file = NULL;
 	output->owner_pid = 0;
 	output->session_id = 0;
-	output->bound_count = 0;
-	memzero_explicit(output->access_token, sizeof(output->access_token));
+	hermes_kms_clear_tokens_locked(output);
 	if (had_authorization) {
 		atomic64_inc(&output->authorization_generation);
 		wake_up_interruptible(&output->frame_wait);
 	}
 }
 
-/* Caller holds output->state_lock. An all-zero token would read as "unset". */
-static void hermes_kms_new_token_locked(struct hermes_kms_output *output)
+/* An all-zero token would read as a free slot. */
+static void hermes_kms_new_token_value(u64 value[2])
 {
 	do {
-		get_random_bytes(output->access_token,
-				 sizeof(output->access_token));
-	} while (!output->access_token[0] && !output->access_token[1]);
+		get_random_bytes(value, 2 * sizeof(*value));
+	} while (!value[0] && !value[1]);
+}
+
+/* Caller holds output->state_lock. */
+static void hermes_kms_new_token_locked(struct hermes_kms_output *output)
+{
+	hermes_kms_new_token_value(output->tokens[0].value);
+}
+
+/*
+ * Caller holds output->state_lock. Drop every binding made with the token in
+ * @slot, waking nobody yet, and say how many there were.
+ */
+static u32 hermes_kms_revoke_slot_locked(struct hermes_kms_output *output,
+					 unsigned int slot)
+{
+	struct hermes_kms_token *token = &output->tokens[slot];
+	u32 dropped = token->bound_count;
+
+	output->bound_count -= min(dropped, output->bound_count);
+	token->bound_count = 0;
+	atomic64_inc(&token->generation);
+	return dropped;
+}
+
+/* Caller holds output->state_lock. The slot of a live token, or -ENOENT. */
+static int hermes_kms_token_slot_locked(struct hermes_kms_output *output,
+					u64 token_id)
+{
+	unsigned int i;
+
+	if (!token_id)
+		return 0;
+	for (i = 1; i < HERMES_KMS_TOKEN_SLOTS; i++)
+		if (output->tokens[i].id == token_id &&
+		    (output->tokens[i].value[0] || output->tokens[i].value[1]))
+			return i;
+	return -ENOENT;
+}
+
+/*
+ * Caller holds output->state_lock. The slot whose token is @value, or -1.
+ * Every live slot is compared, in constant time each.
+ */
+static int hermes_kms_match_token_locked(struct hermes_kms_output *output,
+					 const u64 value[2])
+{
+	int found = -1;
+	unsigned int i;
+
+	for (i = 0; i < HERMES_KMS_TOKEN_SLOTS; i++) {
+		const struct hermes_kms_token *token = &output->tokens[i];
+
+		if (!token->value[0] && !token->value[1])
+			continue;
+		if (!crypto_memneq(value, token->value, sizeof(token->value)))
+			found = i;
+	}
+	return found;
 }
 
 /* Caller holds output->state_lock. */
 static void hermes_kms_start_session_locked(struct hermes_kms_output *output,
 					    struct drm_file *file)
 {
+	hermes_kms_clear_tokens_locked(output);
 	hermes_kms_new_token_locked(output);
+	output->next_token_id = 1;
 
-	output->bound_count = 0;
 	output->owner_file = file;
 	output->owner_pid = task_tgid_nr(current);
 	output->session_id = hermes_kms_next_session_id_locked(output);
@@ -2216,6 +2392,7 @@ static int hermes_kms_ioctl_get_caps(struct drm_device *drm, void *data,
 			      HERMES_KMS_CAP_MULTI_OUTPUT |
 			      HERMES_KMS_CAP_SESSION_TOKEN |
 			      HERMES_KMS_CAP_SESSION_LIFECYCLE |
+			      HERMES_KMS_CAP_CONSUMER_TOKENS |
 			      HERMES_KMS_CAP_FRAME_COLOR |
 			      HERMES_KMS_CAP_SDR_ONLY_OUTPUT |
 			      HERMES_KMS_CAP_CURSOR_CAPTURE |
@@ -2447,6 +2624,9 @@ static int hermes_kms_ioctl_get_metrics(struct drm_device *drm, void *data,
 	metrics->bind_reject_count = output->bind_reject_count;
 	metrics->unbind_count = output->unbind_count;
 	metrics->binding_revoke_count = output->binding_revoke_count;
+	metrics->consumer_token_issue_count = output->consumer_token_issue_count;
+	metrics->consumer_token_revoke_count =
+		output->consumer_token_revoke_count;
 	metrics->cross_session_buffer_export_count =
 		output->cross_session_buffer_export_count;
 	metrics->last_update_ns = output->last_update_ns;
@@ -2538,7 +2718,7 @@ static void hermes_kms_fill_wait_frame_locked(struct hermes_kms_output *output,
 static int hermes_kms_finish_wait_timeout(
 	struct hermes_kms_device *hdev, struct drm_file *file,
 	struct hermes_kms_output *expected_output, u64 binding_generation,
-	u64 authorization_generation, u64 start_ns, int timeout_error)
+	const struct hermes_kms_grant *grant, u64 start_ns, int timeout_error)
 {
 	struct hermes_kms_file *context;
 	struct hermes_kms_output *selected;
@@ -2552,8 +2732,7 @@ static int hermes_kms_finish_wait_timeout(
 		return ret;
 	if (selected != expected_output ||
 	    atomic64_read(&context->binding_generation) != binding_generation ||
-	    atomic64_read(&expected_output->authorization_generation) !=
-		authorization_generation) {
+	    !hermes_kms_grant_current(expected_output, grant)) {
 		hermes_kms_unlock_scoped_output(context, selected);
 		return -EACCES;
 	}
@@ -2574,8 +2753,8 @@ static int hermes_kms_ioctl_wait_frame(struct drm_device *drm, void *data,
 	struct hermes_kms_output *selected;
 	struct drm_hermes_kms_wait_frame *wait = data;
 	u64 after_sequence = wait->after_sequence;
+	struct hermes_kms_grant grant;
 	u64 binding_generation;
-	u64 authorization_generation;
 	u32 timeout_ms = wait->timeout_ms;
 	u64 start_ns = ktime_get_ns();
 	u64 end_ns;
@@ -2593,23 +2772,21 @@ static int hermes_kms_ioctl_wait_frame(struct drm_device *drm, void *data,
 	output->wait_count++;
 	output->last_wait_start_ns = start_ns;
 	binding_generation = atomic64_read(&context->binding_generation);
-	authorization_generation =
-		atomic64_read(&output->authorization_generation);
+	hermes_kms_grant_locked(output, file, context, &grant);
 	hermes_kms_unlock_scoped_output(context, output);
 
 	if (atomic64_read(&output->frame_sequence) <= after_sequence) {
 		if (!timeout_ms)
 			return hermes_kms_finish_wait_timeout(
 				hdev, file, output, binding_generation,
-				authorization_generation, start_ns, -EAGAIN);
+				&grant, start_ns, -EAGAIN);
 
 		timeout = wait_event_interruptible_timeout(
 			output->frame_wait,
 			atomic64_read(&output->frame_sequence) > after_sequence ||
 			atomic64_read(&context->binding_generation) !=
 				binding_generation ||
-			atomic64_read(&output->authorization_generation) !=
-				authorization_generation,
+			!hermes_kms_grant_current(output, &grant),
 			msecs_to_jiffies(timeout_ms));
 		if (timeout < 0) {
 			mutex_lock(&output->state_lock);
@@ -2623,7 +2800,7 @@ static int hermes_kms_ioctl_wait_frame(struct drm_device *drm, void *data,
 		if (!timeout)
 			return hermes_kms_finish_wait_timeout(
 				hdev, file, output, binding_generation,
-				authorization_generation, start_ns, -ETIMEDOUT);
+				&grant, start_ns, -ETIMEDOUT);
 	}
 
 	end_ns = ktime_get_ns();
@@ -2633,8 +2810,7 @@ static int hermes_kms_ioctl_wait_frame(struct drm_device *drm, void *data,
 		return ret;
 	if (selected != output ||
 	    atomic64_read(&context->binding_generation) != binding_generation ||
-	    atomic64_read(&output->authorization_generation) !=
-		authorization_generation) {
+	    !hermes_kms_grant_current(output, &grant)) {
 		hermes_kms_unlock_scoped_output(context, selected);
 		return -EACCES;
 	}
@@ -2675,8 +2851,8 @@ static int hermes_kms_ioctl_wait_update(struct drm_device *drm, void *data,
 	struct drm_hermes_kms_wait_update *wait = data;
 	u64 after_frame_sequence = wait->after_frame_sequence;
 	u64 after_cursor_sequence = wait->after_cursor_sequence;
+	struct hermes_kms_grant grant;
 	u64 binding_generation;
-	u64 authorization_generation;
 	u32 timeout_ms = wait->timeout_ms;
 	u64 start_ns = ktime_get_ns();
 	u64 end_ns;
@@ -2695,8 +2871,7 @@ static int hermes_kms_ioctl_wait_update(struct drm_device *drm, void *data,
 	output->cursor_wait_count++;
 	output->last_wait_start_ns = start_ns;
 	binding_generation = atomic64_read(&context->binding_generation);
-	authorization_generation =
-		atomic64_read(&output->authorization_generation);
+	hermes_kms_grant_locked(output, file, context, &grant);
 	hermes_kms_unlock_scoped_output(context, output);
 
 	if (atomic64_read(&output->frame_sequence) <= after_frame_sequence &&
@@ -2704,7 +2879,7 @@ static int hermes_kms_ioctl_wait_update(struct drm_device *drm, void *data,
 		if (!timeout_ms)
 			return hermes_kms_finish_wait_timeout(
 				hdev, file, output, binding_generation,
-				authorization_generation, start_ns, -EAGAIN);
+				&grant, start_ns, -EAGAIN);
 
 		timeout = wait_event_interruptible_timeout(
 			output->frame_wait,
@@ -2714,8 +2889,7 @@ static int hermes_kms_ioctl_wait_update(struct drm_device *drm, void *data,
 				after_cursor_sequence ||
 			atomic64_read(&context->binding_generation) !=
 				binding_generation ||
-			atomic64_read(&output->authorization_generation) !=
-				authorization_generation,
+			!hermes_kms_grant_current(output, &grant),
 			msecs_to_jiffies(timeout_ms));
 		if (timeout < 0) {
 			mutex_lock(&output->state_lock);
@@ -2729,7 +2903,7 @@ static int hermes_kms_ioctl_wait_update(struct drm_device *drm, void *data,
 		if (!timeout)
 			return hermes_kms_finish_wait_timeout(
 				hdev, file, output, binding_generation,
-				authorization_generation, start_ns, -ETIMEDOUT);
+				&grant, start_ns, -ETIMEDOUT);
 	}
 
 	end_ns = ktime_get_ns();
@@ -2739,8 +2913,7 @@ static int hermes_kms_ioctl_wait_update(struct drm_device *drm, void *data,
 		return ret;
 	if (selected != output ||
 	    atomic64_read(&context->binding_generation) != binding_generation ||
-	    atomic64_read(&output->authorization_generation) !=
-		authorization_generation) {
+	    !hermes_kms_grant_current(output, &grant)) {
 		hermes_kms_unlock_scoped_output(context, selected);
 		return -EACCES;
 	}
@@ -2963,7 +3136,7 @@ hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
 static int hermes_kms_export_frame_dmabufs(struct hermes_kms_output *output,
 					   struct drm_framebuffer *fb,
 					   u64 framebuffer_generation,
-					   u64 authorization_generation,
+					   const struct hermes_kms_grant *grant,
 					   u64 frame_sequence,
 					   struct drm_hermes_kms_acquire_frame *frame,
 					   struct hermes_kms_fd_batch *batch)
@@ -2978,8 +3151,7 @@ static int hermes_kms_export_frame_dmabufs(struct hermes_kms_output *output,
 	 * same framebuffer pointer is presented again by a later commit.
 	 */
 	mutex_lock(&output->state_lock);
-	if (atomic64_read(&output->authorization_generation) !=
-	    authorization_generation) {
+	if (!hermes_kms_grant_current(output, grant)) {
 		mutex_unlock(&output->state_lock);
 		return -EACCES;
 	}
@@ -3101,7 +3273,7 @@ idle:
 static int hermes_kms_export_sync_file(struct hermes_kms_output *output,
 				       struct drm_framebuffer *fb,
 				       u64 buffer_generation,
-				       u64 authorization_generation,
+				       const struct hermes_kms_grant *grant,
 				       bool cursor_buffer,
 				       u64 sequence,
 				       u64 image_sequence,
@@ -3119,8 +3291,7 @@ static int hermes_kms_export_sync_file(struct hermes_kms_output *output,
 	 * its session, and still receive a new sync_file for the old buffer.
 	 */
 	mutex_lock(&output->state_lock);
-	if (atomic64_read(&output->authorization_generation) !=
-	    authorization_generation) {
+	if (!hermes_kms_grant_current(output, grant)) {
 		ret = -EACCES;
 		goto out_unlock;
 	}
@@ -3226,8 +3397,8 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	struct drm_hermes_kms_acquire_frame *frame = data;
 	struct drm_framebuffer *fb;
 	u64 requested_flags = frame->flags;
+	struct hermes_kms_grant grant;
 	u64 framebuffer_generation;
-	u64 authorization_generation;
 	u64 sequence;
 	u64 session_id;
 	struct drm_file *owner_file;
@@ -3279,8 +3450,7 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	fb = output->framebuffer;
 	drm_framebuffer_get(fb);
 	framebuffer_generation = output->framebuffer_generation;
-	authorization_generation =
-		atomic64_read(&output->authorization_generation);
+	hermes_kms_grant_locked(output, file, context, &grant);
 	sequence = atomic64_read(&output->frame_sequence);
 	session_id = output->session_id;
 	owner_file = output->owner_file;
@@ -3342,7 +3512,7 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	if (requested_flags & HERMES_KMS_FRAME_REQUEST_DMABUF) {
 		ret = hermes_kms_export_frame_dmabufs(output, fb,
 						     framebuffer_generation,
-						     authorization_generation,
+						     &grant,
 						     sequence,
 						     frame, batch);
 		mutex_lock(&output->state_lock);
@@ -3363,7 +3533,7 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	if (requested_flags & HERMES_KMS_FRAME_REQUEST_SYNC_FILE) {
 		ret = hermes_kms_export_sync_file(
 			output, fb, framebuffer_generation,
-			authorization_generation, false, sequence, 0,
+			&grant, false, sequence, 0,
 			frame->timestamp_ns,
 			&frame->sync_file_fd, batch);
 		mutex_lock(&output->state_lock);
@@ -3439,7 +3609,7 @@ static void hermes_kms_init_invalid_cursor_fds(
 
 static int hermes_kms_export_cursor_dmabufs(
 	struct hermes_kms_output *output, struct drm_framebuffer *fb,
-	u64 cursor_generation, u64 authorization_generation,
+	u64 cursor_generation, const struct hermes_kms_grant *grant,
 	u64 cursor_sequence, u64 cursor_image_sequence,
 	struct drm_hermes_kms_acquire_cursor *cursor,
 	struct hermes_kms_fd_batch *batch)
@@ -3448,8 +3618,7 @@ static int hermes_kms_export_cursor_dmabufs(
 	int ret = 0;
 
 	mutex_lock(&output->state_lock);
-	if (atomic64_read(&output->authorization_generation) !=
-	    authorization_generation) {
+	if (!hermes_kms_grant_current(output, grant)) {
 		mutex_unlock(&output->state_lock);
 		return -EACCES;
 	}
@@ -3498,8 +3667,8 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 	struct drm_hermes_kms_acquire_cursor *cursor = data;
 	struct drm_framebuffer *fb = NULL;
 	u64 requested_flags = cursor->flags;
+	struct hermes_kms_grant grant = { 0 };
 	u64 cursor_generation = 0;
-	u64 authorization_generation = 0;
 	int ret;
 
 	if (requested_flags & ~(HERMES_KMS_CURSOR_REQUEST_DMABUF |
@@ -3545,8 +3714,7 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 		fb = output->cursor_framebuffer;
 		drm_framebuffer_get(fb);
 		cursor_generation = output->cursor_generation;
-		authorization_generation =
-			atomic64_read(&output->authorization_generation);
+		hermes_kms_grant_locked(output, file, context, &grant);
 		cursor->flags |= HERMES_KMS_CURSOR_BUFFER_VALID;
 		cursor->modifier = output->cursor_modifier;
 		cursor->framebuffer_id = output->cursor_framebuffer_id;
@@ -3566,7 +3734,7 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 
 	if (requested_flags & HERMES_KMS_CURSOR_REQUEST_DMABUF) {
 		ret = hermes_kms_export_cursor_dmabufs(
-			output, fb, cursor_generation, authorization_generation,
+			output, fb, cursor_generation, &grant,
 			cursor->sequence, cursor->image_sequence,
 			cursor, batch);
 		mutex_lock(&output->state_lock);
@@ -3581,7 +3749,7 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 	}
 	if (requested_flags & HERMES_KMS_CURSOR_REQUEST_SYNC_FILE) {
 		ret = hermes_kms_export_sync_file(
-			output, fb, cursor_generation, authorization_generation,
+			output, fb, cursor_generation, &grant,
 			true, cursor->sequence, cursor->image_sequence,
 			cursor->timestamp_ns, &cursor->sync_file_fd, batch);
 		mutex_lock(&output->state_lock);
@@ -3879,6 +4047,137 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	return 0;
 }
 
+/*
+ * The owner-only operations: GET_TOKEN, ROTATE_TOKEN, REVOKE_BINDINGS,
+ * ISSUE_TOKEN, QUERY_TOKEN and REVOKE_TOKEN, each on the session the calling
+ * descriptor owns. The request's fields are already validated.
+ */
+static int hermes_kms_session_owner_op(struct hermes_kms_device *hdev,
+				       struct drm_file *file,
+				       struct hermes_kms_file *context,
+				       struct drm_hermes_kms_session_access *request)
+{
+	u32 operation = request->operation;
+	struct hermes_kms_output *output;
+	u64 token_id = request->token_id;
+	u64 token[2] = { 0, 0 };
+	u64 bound = 0;
+	u64 session_id = 0;
+	u32 output_index = 0;
+	u32 result = 0;
+	int slot = 0;
+	int ret = 0;
+
+	mutex_lock(&context->lock);
+	output = hermes_kms_output_for_context(hdev, context);
+	mutex_lock(&output->state_lock);
+	if (output->owner_file != file || !output->session_id) {
+		ret = -EACCES;
+		goto unlock;
+	}
+
+	switch (operation) {
+	case HERMES_KMS_SESSION_ACCESS_GET_TOKEN:
+		break;
+	case HERMES_KMS_SESSION_ACCESS_ROTATE_TOKEN:
+		/*
+		 * Rotating alone stops the old token from granting new binds
+		 * while the consumers already running keep their access.
+		 */
+		hermes_kms_new_token_locked(output);
+		break;
+	case HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS:
+		/*
+		 * Revoking has to replace every token as well: bumping the
+		 * generation and leaving a token usable would let its holder
+		 * bind again immediately, which is not a revocation at all. The
+		 * consumer tokens go, and the session token is replaced.
+		 */
+		hermes_kms_clear_tokens_locked(output);
+		hermes_kms_new_token_locked(output);
+		output->binding_revoke_count++;
+		atomic64_inc(&output->authorization_generation);
+		result = HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED;
+		break;
+	case HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN:
+		for (slot = 1; slot < HERMES_KMS_TOKEN_SLOTS; slot++)
+			if (!output->tokens[slot].value[0] &&
+			    !output->tokens[slot].value[1])
+				break;
+		if (slot == HERMES_KMS_TOKEN_SLOTS) {
+			ret = -ENOSPC;
+			goto unlock;
+		}
+		hermes_kms_new_token_value(output->tokens[slot].value);
+		output->tokens[slot].id = output->next_token_id++;
+		output->tokens[slot].bound_count = 0;
+		output->consumer_token_issue_count++;
+		token_id = output->tokens[slot].id;
+		break;
+	case HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN:
+		slot = hermes_kms_token_slot_locked(output, token_id);
+		if (slot < 0) {
+			ret = slot;
+			goto unlock;
+		}
+		bound = output->tokens[slot].bound_count;
+		break;
+	case HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN:
+		/*
+		 * Only this token's bindings go. Revoking the session token
+		 * replaces it, as REVOKE_BINDINGS would; a consumer token is
+		 * retired, and its slot can hold the next one issued.
+		 */
+		slot = hermes_kms_token_slot_locked(output, token_id);
+		if (slot < 0) {
+			ret = slot;
+			goto unlock;
+		}
+		bound = hermes_kms_revoke_slot_locked(output, slot);
+		if (!slot) {
+			hermes_kms_new_token_locked(output);
+		} else {
+			memzero_explicit(output->tokens[slot].value,
+					 sizeof(output->tokens[slot].value));
+			output->tokens[slot].id = 0;
+		}
+		output->consumer_token_revoke_count++;
+		result = HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED;
+		break;
+	}
+
+	/* The operations that hand out a token: which one, and what it is. */
+	if (operation != HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN &&
+	    !(operation == HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN && slot)) {
+		token[0] = output->tokens[slot].value[0];
+		token[1] = output->tokens[slot].value[1];
+		result |= HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID;
+	}
+	session_id = output->session_id;
+	output_index = output->index;
+unlock:
+	mutex_unlock(&output->state_lock);
+	mutex_unlock(&context->lock);
+	if (ret)
+		return ret;
+
+	/* Blocked waiters revalidate, and the revoked ones fail with EACCES. */
+	if (result & HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED)
+		wake_up_interruptible(&output->frame_wait);
+
+	memset(request, 0, sizeof(*request));
+	request->token[0] = token[0];
+	request->token[1] = token[1];
+	request->session_id = session_id;
+	request->operation = operation;
+	request->output_index = output_index;
+	request->token_id = token_id;
+	request->bound_count = bound;
+	request->result_flags = result;
+	memzero_explicit(token, sizeof(token));
+	return 0;
+}
+
 static int hermes_kms_ioctl_session_access(struct drm_device *drm, void *data,
 					   struct drm_file *file)
 {
@@ -3889,57 +4188,42 @@ static int hermes_kms_ioctl_session_access(struct drm_device *drm, void *data,
 	struct hermes_kms_output *old_bound = NULL;
 	struct hermes_kms_output *output;
 	struct hermes_kms_binding previous;
+	bool no_target = !request->token[0] && !request->token[1] &&
+			 !request->session_id && !request->output_index;
 	u64 token[2];
+	u64 token_id = 0;
 	u64 session_id;
 	u32 operation = request->operation;
 	u32 output_index = request->output_index;
-	bool revoked = false;
+	int slot;
 	int ret = 0;
 
 	hermes_kms_binding_none(&previous);
 
 	if (!context)
 		return -EINVAL;
-	if (request->flags || request->result_flags ||
+	/* bound_count is only ever an output. */
+	if (request->flags || request->result_flags || request->bound_count ||
 	    memchr_inv(request->reserved, 0, sizeof(request->reserved)))
 		return -EINVAL;
 
 	switch (operation) {
 	case HERMES_KMS_SESSION_ACCESS_GET_TOKEN:
-		if (request->token[0] || request->token[1] ||
-		    request->session_id || request->output_index)
+	case HERMES_KMS_SESSION_ACCESS_ROTATE_TOKEN:
+	case HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS:
+	case HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN:
+		if (!no_target || request->token_id)
 			return -EINVAL;
+		return hermes_kms_session_owner_op(hdev, file, context, request);
 
-		mutex_lock(&context->lock);
-		output = hermes_kms_output_for_context(hdev, context);
-		mutex_lock(&output->state_lock);
-		if (output->owner_file != file || !output->session_id) {
-			ret = -EACCES;
-			goto get_token_unlock;
-		}
-		token[0] = output->access_token[0];
-		token[1] = output->access_token[1];
-		session_id = output->session_id;
-		output_index = output->index;
-get_token_unlock:
-		mutex_unlock(&output->state_lock);
-		mutex_unlock(&context->lock);
-		if (ret)
-			return ret;
-
-		memset(request, 0, sizeof(*request));
-		request->token[0] = token[0];
-		request->token[1] = token[1];
-		request->session_id = session_id;
-		request->operation = operation;
-		request->output_index = output_index;
-		request->result_flags =
-			HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID;
-		memzero_explicit(token, sizeof(token));
-		return 0;
+	case HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN:
+	case HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN:
+		if (!no_target)
+			return -EINVAL;
+		return hermes_kms_session_owner_op(hdev, file, context, request);
 
 	case HERMES_KMS_SESSION_ACCESS_BIND:
-		if (!request->session_id ||
+		if (!request->session_id || request->token_id ||
 		    (!request->token[0] && !request->token[1]) ||
 		    output_index >= hdev->output_count)
 			return -EINVAL;
@@ -3961,13 +4245,16 @@ get_token_unlock:
 		}
 
 		mutex_lock(&output->state_lock);
-		if (!output->owner_file || !output->output_enabled ||
-		    output->session_id != session_id ||
-		    crypto_memneq(token, output->access_token, sizeof(token))) {
+		slot = -1;
+		if (output->owner_file && output->output_enabled &&
+		    output->session_id == session_id)
+			slot = hermes_kms_match_token_locked(output, token);
+		if (slot < 0) {
 			output->bind_reject_count++;
 			ret = -EACCES;
 			goto bind_unlock_output;
 		}
+		token_id = output->tokens[slot].id;
 		/*
 		 * The owner is authorized by owning the session. Recording a
 		 * binding as well would count it among the consumers in
@@ -3981,7 +4268,8 @@ get_token_unlock:
 		 * Publish selection and authorization while the verified session is
 		 * still locked. This is the BIND linearization point: revocation can
 		 * happen wholly before it (and fail) or after it (and invalidate the
-		 * recorded generation), never in between validation and publication.
+		 * recorded generations), never in between validation and
+		 * publication.
 		 *
 		 * The previous binding is only copied out here; releasing it needs
 		 * its own output's state_lock, which cannot be taken while this one
@@ -3994,7 +4282,11 @@ get_token_unlock:
 		context->bound_session_id = session_id;
 		context->bound_authorization_generation =
 			atomic64_read(&output->authorization_generation);
+		context->bound_slot = slot;
+		context->bound_token_generation =
+			atomic64_read(&output->tokens[slot].generation);
 		output->bound_count++;
+		output->tokens[slot].bound_count++;
 		output->bind_count++;
 		hermes_kms_reset_acquire_history_locked(context);
 		atomic64_inc(&context->binding_generation);
@@ -4002,10 +4294,9 @@ bind_unlock_output:
 		mutex_unlock(&output->state_lock);
 bind_unlock_context:
 		mutex_unlock(&context->lock);
-		if (ret) {
-			memzero_explicit(token, sizeof(token));
+		memzero_explicit(token, sizeof(token));
+		if (ret)
 			return ret;
-		}
 		hermes_kms_release_binding(&previous);
 		/* Wake owner/unbound waiters too; they may have no old_bound. */
 		wake_up_interruptible(&current_output->frame_wait);
@@ -4016,14 +4307,13 @@ bind_unlock_context:
 		request->session_id = session_id;
 		request->operation = operation;
 		request->output_index = output_index;
+		request->token_id = token_id;
 		request->result_flags =
 			HERMES_KMS_SESSION_ACCESS_RESULT_BOUND;
-		memzero_explicit(token, sizeof(token));
 		return 0;
 
 	case HERMES_KMS_SESSION_ACCESS_UNBIND:
-		if (request->token[0] || request->token[1] ||
-		    request->session_id || request->output_index)
+		if (!no_target || request->token_id)
 			return -EINVAL;
 
 		mutex_lock(&context->lock);
@@ -4050,61 +4340,6 @@ bind_unlock_context:
 		request->output_index = output_index;
 		return 0;
 
-	case HERMES_KMS_SESSION_ACCESS_ROTATE_TOKEN:
-	case HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS:
-		if (request->token[0] || request->token[1] ||
-		    request->session_id || request->output_index)
-			return -EINVAL;
-
-		mutex_lock(&context->lock);
-		output = hermes_kms_output_for_context(hdev, context);
-		mutex_lock(&output->state_lock);
-		if (output->owner_file != file || !output->session_id) {
-			ret = -EACCES;
-			goto rotate_unlock;
-		}
-
-		/*
-		 * Rotating alone stops the old token from granting new binds while
-		 * the consumers already running keep their access. Revoking has to
-		 * rotate as well: bumping the generation without replacing the token
-		 * would let the same holder bind again immediately, which is not a
-		 * revocation at all.
-		 */
-		hermes_kms_new_token_locked(output);
-		if (operation == HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS) {
-			output->bound_count = 0;
-			output->binding_revoke_count++;
-			atomic64_inc(&output->authorization_generation);
-			revoked = true;
-		}
-		token[0] = output->access_token[0];
-		token[1] = output->access_token[1];
-		session_id = output->session_id;
-		output_index = output->index;
-rotate_unlock:
-		mutex_unlock(&output->state_lock);
-		mutex_unlock(&context->lock);
-		if (ret)
-			return ret;
-
-		/* Blocked waiters revalidate and fail with EACCES. */
-		if (revoked)
-			wake_up_interruptible(&output->frame_wait);
-
-		memset(request, 0, sizeof(*request));
-		request->token[0] = token[0];
-		request->token[1] = token[1];
-		request->session_id = session_id;
-		request->operation = operation;
-		request->output_index = output_index;
-		request->result_flags =
-			HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID;
-		if (revoked)
-			request->result_flags |=
-				HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED;
-		memzero_explicit(token, sizeof(token));
-		return 0;
 	default:
 		return -EINVAL;
 	}
@@ -4434,6 +4669,10 @@ static int hermes_kms_stats_show(struct seq_file *m, void *data)
 			   output->unbind_count);
 		seq_printf(m, "binding_revoke_count:  %llu\n",
 			   output->binding_revoke_count);
+		seq_printf(m, "token_issue_count:     %llu\n",
+			   output->consumer_token_issue_count);
+		seq_printf(m, "token_revoke_count:    %llu\n",
+			   output->consumer_token_revoke_count);
 		seq_printf(m, "cross_session_buffers: %llu\n",
 			   output->cross_session_buffer_export_count);
 		seq_printf(m, "requested_mode:        %ux%u@%u\n",
@@ -5043,6 +5282,7 @@ static int hermes_kms_probe(struct platform_device *pdev)
 
 	for (i = 0; i < hdev->output_count; i++) {
 		struct hermes_kms_output *output = &hdev->outputs[i];
+		unsigned int j;
 		int identity;
 
 		output->hdev = hdev;
@@ -5082,6 +5322,8 @@ static int hermes_kms_probe(struct platform_device *pdev)
 		mutex_init(&output->export_lock);
 		init_waitqueue_head(&output->frame_wait);
 		atomic64_set(&output->authorization_generation, 1);
+		for (j = 0; j < HERMES_KMS_TOKEN_SLOTS; j++)
+			atomic64_set(&output->tokens[j].generation, 1);
 		atomic64_set(&output->frame_sequence, 0);
 		atomic64_set(&output->cursor_sequence, 0);
 		atomic64_set(&output->vblank_count, 0);

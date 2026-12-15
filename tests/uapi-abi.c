@@ -28,7 +28,7 @@
 	_Static_assert((unsigned long)(name) == (value), \
 		       "unexpected encoded ioctl value: " #name)
 
-_Static_assert(HERMES_KMS_UAPI_VERSION == 15,
+_Static_assert(HERMES_KMS_UAPI_VERSION == 16,
 	       "update the ABI test when intentionally changing the UAPI");
 
 /*
@@ -78,10 +78,28 @@ _Static_assert(HERMES_KMS_SESSION_ACCESS_BIND == 2,
 	       "BIND operation moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_UNBIND == 3,
 	       "UNBIND operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_ROTATE_TOKEN == 4,
+	       "ROTATE_TOKEN operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS == 5,
+	       "REVOKE_BINDINGS operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN == 6,
+	       "ISSUE_TOKEN operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN == 7,
+	       "QUERY_TOKEN operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN == 8,
+	       "REVOKE_TOKEN operation moved");
+_Static_assert(HERMES_KMS_MAX_CONSUMER_TOKENS == 16,
+	       "consumer token limit changed");
+_Static_assert(HERMES_KMS_CAP_SESSION_LIFECYCLE == (1ULL << 17),
+	       "session-lifecycle capability bit moved");
+_Static_assert(HERMES_KMS_CAP_CONSUMER_TOKENS == (1ULL << 20),
+	       "consumer-tokens capability bit moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_BOUND == (1U << 0),
 	       "BOUND result bit moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID == (1U << 1),
 	       "TOKEN_VALID result bit moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED == (1U << 2),
+	       "REVOKED result bit moved");
 
 ASSERT_SIZE(struct drm_hermes_kms_version, 48);
 ASSERT_OFFSET(struct drm_hermes_kms_version, driver_name, 16);
@@ -160,14 +178,20 @@ ASSERT_OFFSET(struct drm_hermes_kms_metrics, unbind_count, 216);
 ASSERT_OFFSET(struct drm_hermes_kms_metrics, binding_revoke_count, 224);
 ASSERT_OFFSET(struct drm_hermes_kms_metrics,
 	      cross_session_buffer_export_count, 232);
-ASSERT_OFFSET(struct drm_hermes_kms_metrics, reserved, 240);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, consumer_token_issue_count, 240);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, consumer_token_revoke_count, 248);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, reserved, 256);
 
 ASSERT_SIZE(struct drm_hermes_kms_session_access, 72);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, token, 0);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, session_id, 16);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, operation, 24);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, output_index, 28);
-ASSERT_OFFSET(struct drm_hermes_kms_session_access, reserved, 40);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, flags, 32);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, result_flags, 36);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, token_id, 40);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, bound_count, 48);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, reserved, 56);
 
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_GET_VERSION,
 	     DRM_HERMES_KMS_GET_VERSION, _IOC_READ, 48, 0x80306440UL);

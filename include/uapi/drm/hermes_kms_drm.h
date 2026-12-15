@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define HERMES_KMS_UAPI_VERSION 15
+#define HERMES_KMS_UAPI_VERSION 16
 
 #define HERMES_KMS_NAME_LEN 32
 
@@ -54,6 +54,12 @@ extern "C" {
 #define HERMES_KMS_CAP_FRAME_COLOR		(1ULL << 18)
 /* SET_OUTPUT accepts HERMES_KMS_SET_OUTPUT_SDR_ONLY (uapi >= 15). */
 #define HERMES_KMS_CAP_SDR_ONLY_OUTPUT		(1ULL << 19)
+/*
+ * SESSION_ACCESS accepts ISSUE_TOKEN, QUERY_TOKEN and REVOKE_TOKEN, so an
+ * owner can give each consumer its own token and revoke one consumer alone
+ * (uapi >= 16).
+ */
+#define HERMES_KMS_CAP_CONSUMER_TOKENS		(1ULL << 20)
 #define HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED	(1ULL << 32)
 #define HERMES_KMS_CAP_ZERO_COPY_TARGET		(1ULL << 33)
 #define HERMES_KMS_CAP_WRITEBACK_CONNECTOR	(1ULL << 34)
@@ -452,7 +458,14 @@ struct drm_hermes_kms_metrics {
 	 * each other, because a DMA-BUF fd cannot be recalled.
 	 */
 	__aligned_u64 cross_session_buffer_export_count;
-	__aligned_u64 reserved[9];
+	/*
+	 * ISSUE_TOKEN and REVOKE_TOKEN calls that succeeded (uapi >= 16). A
+	 * REVOKE_TOKEN of the session token counts as well; REVOKE_BINDINGS,
+	 * which retires every token at once, counts in binding_revoke_count.
+	 */
+	__aligned_u64 consumer_token_issue_count;
+	__aligned_u64 consumer_token_revoke_count;
+	__aligned_u64 reserved[7];
 };
 
 /*
@@ -483,6 +496,34 @@ struct drm_hermes_kms_metrics {
  * requires operation=UNBIND with all other input fields zero and clears the
  * fd's capture authorization.
  *
+ * Consumer tokens (uapi >= 16, HERMES_KMS_CAP_CONSUMER_TOKENS) let an owner
+ * give each consumer its own token, so that it can revoke one consumer and
+ * leave the others running. ISSUE_TOKEN takes the same input shape as
+ * GET_TOKEN, is owner-only and returns a new token, its token_id (never 0,
+ * not reused within the session), session_id, output_index and
+ * RESULT_TOKEN_VALID; up to HERMES_KMS_MAX_CONSUMER_TOKENS can be live at
+ * once, after which it fails with ENOSPC. BIND accepts a consumer token just
+ * like the session token and returns the token_id it bound with, 0 for the
+ * session token.
+ *
+ * QUERY_TOKEN and REVOKE_TOKEN take operation and token_id, with every other
+ * field zero, and are owner-only; an unknown or revoked token_id fails with
+ * ENOENT. QUERY_TOKEN returns the number of descriptors bound with that token
+ * in bound_count: an owner that gave a token to one consumer and sees two
+ * bindings knows which token leaked. REVOKE_TOKEN retires the token and drops
+ * every binding made with it, exactly as REVOKE_BINDINGS does for all of
+ * them: those descriptors fail protected ioctls with EACCES and their blocked
+ * waits end with EACCES, while every other binding, the session and the
+ * scanout survive. It returns RESULT_REVOKED and, in bound_count, how many
+ * bindings it dropped. token_id 0 names the session token: QUERY_TOKEN
+ * reports its bindings, and REVOKE_TOKEN drops them and replaces the session
+ * token, returning the new one with RESULT_TOKEN_VALID.
+ *
+ * ROTATE_TOKEN replaces only the session token. REVOKE_BINDINGS retires every
+ * consumer token as well, since their holders could otherwise bind again.
+ * bound_count and token_id are outputs except where an operation takes
+ * token_id as input; reserved must be zero.
+ *
  * The output owner passes the opaque token over an application-defined trusted
  * channel. Tokens are invalidated when the owner disables the output or closes
  * its fd. Revocation prevents later protected ioctls and later fd exports; it
@@ -498,6 +539,12 @@ struct drm_hermes_kms_metrics {
 #define HERMES_KMS_SESSION_ACCESS_UNBIND	3U
 #define HERMES_KMS_SESSION_ACCESS_ROTATE_TOKEN	4U
 #define HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS 5U
+#define HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN	6U
+#define HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN	7U
+#define HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN	8U
+
+/* Consumer tokens that can be live at once in one session (uapi >= 16). */
+#define HERMES_KMS_MAX_CONSUMER_TOKENS		16
 
 #define HERMES_KMS_SESSION_ACCESS_RESULT_BOUND	(1U << 0)
 #define HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID (1U << 1)
@@ -510,7 +557,10 @@ struct drm_hermes_kms_session_access {
 	__u32 output_index;
 	__u32 flags;
 	__u32 result_flags;
-	__aligned_u64 reserved[4];
+	/* uapi >= 16, from reserved words; the structure size is unchanged. */
+	__aligned_u64 token_id;
+	__aligned_u64 bound_count;
+	__aligned_u64 reserved[2];
 };
 
 #define DRM_HERMES_KMS_GET_VERSION	0x00

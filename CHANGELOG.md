@@ -76,6 +76,22 @@ subject to change between minor releases.
   and removing a card through configfs while it is captured.
   Its stress phase runs binds, acquires, waits, rotations, revocations and
   session restarts from eight threads at once.
+- Per-consumer tokens (uapi 16, capability `HERMES_KMS_CAP_CONSUMER_TOKENS`),
+  so an owner can revoke one consumer and leave the others running.
+  `SESSION_ACCESS(ISSUE_TOKEN)` gives the owner a further token to hand to one
+  consumer, numbered by a `token_id` that is not reused within the session; up
+  to 16 can be live at once. `BIND` accepts it like the session token and
+  returns the `token_id` it bound with. `QUERY_TOKEN` counts the descriptors
+  bound with one token, and `REVOKE_TOKEN` drops only those: their waits end
+  with `EACCES`, while the other consumers, the owner and the stream carry on.
+  `REVOKE_BINDINGS` now retires every consumer token too. `GET_METRICS` adds
+  `consumer_token_issue_count` and `consumer_token_revoke_count`. The new
+  `token_id` and `bound_count` fields come from reserved words of
+  `struct drm_hermes_kms_session_access`, whose size is unchanged; older
+  drivers reject the new operations and a non-zero `token_id` with `-EINVAL`.
+  `tools/hermes_session.h` wraps the three operations, and
+  `hermes-kmsctl hold --control` accepts `issue PATH`, `query ID` and
+  `revoke-token ID`. The session isolation and lifecycle tests cover them.
 
 ### Changed
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten

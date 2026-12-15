@@ -527,6 +527,33 @@ session, excluding the owner, and `GET_METRICS` adds `bind_count`,
 handed its capability to one worker and sees two is looking at a leak;
 `bind_reject_count` is what a brute-force attempt would move.
 
+UAPI v16 (`HERMES_KMS_CAP_CONSUMER_TOKENS`) lets the owner give each consumer a
+token of its own, so that it can cut off one consumer and leave the others
+running. `ISSUE_TOKEN` returns a new token with a `token_id` that is never 0
+and never reused within the session; up to `HERMES_KMS_MAX_CONSUMER_TOKENS`
+(16) can be live at once, after which it fails with `ENOSPC`. `BIND` takes a
+consumer token exactly like the session token and returns the `token_id` it
+bound with, 0 for the session token. `QUERY_TOKEN` reports how many
+descriptors are bound with one token, so the owner can tell *which* token
+leaked, not just that one did. `REVOKE_TOKEN` drops only that token's
+bindings: their protected ioctls fail with `EACCES` and their blocked waits
+end with it, while every other consumer, the owner's own waits, the session and
+the scanout carry on. A consumer token is retired; `token_id` 0 revokes the
+session token's bindings and replaces it. `ROTATE_TOKEN` still replaces only
+the session token, and `REVOKE_BINDINGS` retires every consumer token along
+with every binding, since their holders could otherwise bind again. All three
+new operations are owner-only and take only `operation` and `token_id`.
+
+Each token has a generation of its own beside the output's authorization
+generation. A binding records both, and a call is authorized only while both
+still match, so revoking one token moves one generation and leaves the other
+consumers' bindings, and the owner's (which records no token), untouched.
+Blocked waits and exports keep what they were authorized by and revalidate it,
+exactly as for `REVOKE_BINDINGS`. A token is found by comparing the presented
+value with every live token in constant time, so a `BIND` takes no longer for
+one token than another. `GET_METRICS` counts `consumer_token_issue_count` and
+`consumer_token_revoke_count`.
+
 The driver stores no executable name, Steam application ID, UID or TGID policy.
 The owner can pass the capability through any application-defined trusted IPC
 channel, including to a sandboxed or separately supervised worker. Closing the
@@ -557,13 +584,18 @@ Rotating and revoking are only reachable from inside the process holding the
 owner's descriptor, because that descriptor *is* the authorization — a second
 `hermes-kmsctl` invocation opens a different `drm_file` and gets `EACCES`. An
 application already holds it and calls `hermes_session_refresh_owner_token()`
-directly. For the command line, `hermes-kmsctl hold --control PATH` creates a
-private FIFO and reads `rotate` and `revoke` from it:
+directly, and `hermes_session_issue_token()`, `hermes_session_query_token()`
+and `hermes_session_revoke_token()` for consumer tokens. For the command line,
+`hermes-kmsctl hold --control PATH` creates a private FIFO and reads commands
+from it:
 
 ```bash
 hermes-kmsctl --session-file s.auth --control hermes.ctl hold 1920x1080@60 &
 echo rotate > hermes.ctl   # retire the token, republish s.auth, consumers stay
-echo revoke > hermes.ctl   # drop every binding and remove s.auth
+echo 'issue a.auth' > hermes.ctl  # a token for one consumer; prints its ID
+echo 'query 1' > hermes.ctl       # how many descriptors bound with token 1
+echo 'revoke-token 1' > hermes.ctl  # drop token 1's consumers, remove a.auth
+echo revoke > hermes.ctl   # drop every binding, remove s.auth and a.auth
 ```
 
 A FIFO rather than standard input: a backgrounded holder reading the terminal
@@ -572,7 +604,10 @@ for something else. It is opened `O_RDWR` so the reader survives writers coming
 and going. `rotate` replaces the session file atomically, since consumers keep
 running and may be reading it; `revoke` removes it instead, because leaving a
 working credential behind would undo what was just asked for. A later `rotate`
-republishes.
+republishes. `issue` writes its token file the same no-replace, mode-0600 way,
+and the holder removes it when the token is revoked, by `revoke-token`, by
+`revoke` or by the session ending. `revoke-token 0` treats the session token as
+`revoke` does and removes the session file.
 
 A binding belongs to the open file, not to the process: a `dup()` of a bound
 descriptor, or one a child inherited, shares it, and an `UNBIND` through any of
@@ -586,6 +621,10 @@ two cards of two outputs each:
 - a token binds only its own output and card;
 - a revocation or rotation on one output leaves the other output's consumers
   and token alone;
+- revoking one consumer token ends only the waits and access of the
+  descriptors bound with it, and the others', the session token's and the
+  owner's carry on; tokens are counted per token, numbered without reuse,
+  limited to 16, and retired by `REVOKE_BINDINGS` and by the session ending;
 - forged tokens are refused, and counted in `bind_reject_count` by the output
   they named, while malformed requests are refused with `EINVAL` and not
   counted;
@@ -600,9 +639,10 @@ two cards of two outputs each:
 It also checks the controller rules above, opener credentials included. It
 asserts the two documented limits as well: a DMA-BUF acquired before a
 revocation, or before the card was removed, still reads the buffer. A stress
-phase runs every session operation from eight threads at once, then checks that
-the binding counters match what the threads did, that no descriptor leaked and
-that no wait outlived a revocation. On a kernel built with KASAN and lockdep,
+phase runs every session operation from eight threads at once, issuing and
+revoking consumer tokens among them, then checks that the binding counters
+match what the threads did, that every binding is counted against exactly one
+live token, that no descriptor leaked and that no wait outlived a revocation. On a kernel built with KASAN and lockdep,
 it is the race test for the locking described above.
 
 ## Frame and scanout tracking

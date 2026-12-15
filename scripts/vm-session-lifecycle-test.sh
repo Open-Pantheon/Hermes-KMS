@@ -16,11 +16,17 @@ BIN="$TEST_TMP/hermes-session-lifecycle"
 SESSION_FILE="$TEST_TMP/session.auth"
 CONTROL_FIFO="$TEST_TMP/control.fifo"
 HOLD_PID=
+WAIT_A=
+WAIT_B=
 FAIL=0
 LOADED_BY_TEST=0
 
 cleanup()
 {
+	local pid
+	for pid in $WAIT_A $WAIT_B; do
+		kill -TERM "$pid" 2>/dev/null || true
+	done
 	if [ -n "$HOLD_PID" ]; then
 		kill -TERM "$HOLD_PID" 2>/dev/null || true
 		wait "$HOLD_PID" 2>/dev/null || true
@@ -130,7 +136,96 @@ else
 			FAIL=1
 		fi
 
+		# A token per consumer (uapi 16): revoke one consumer, keep the
+		# other. Each consumer stays bound in a wait for a frame that never
+		# comes, so only a revocation ends it before its 10 s timeout.
+		hold_line()
+		{
+			local line=
+			for _ in $(seq 1 50); do
+				line="$(grep -m1 -- "$1" "$TEST_TMP/hold.log" || true)"
+				[ -n "$line" ] && break
+				sleep 0.1
+			done
+			printf '%s' "$line"
+		}
+		TOKEN_A="$TEST_TMP/consumer-a.auth"
+		TOKEN_B="$TEST_TMP/consumer-b.auth"
+		printf 'issue %s\n' "$TOKEN_A" > "$CONTROL_FIFO"
+		check "first issued token" "issued token_id=1" \
+			"$(hold_line '^issued token_id=1 ' | cut -d' ' -f1-2)"
+		printf 'issue %s\n' "$TOKEN_B" > "$CONTROL_FIFO"
+		check "second issued token" "issued token_id=2" \
+			"$(hold_line '^issued token_id=2 ' | cut -d' ' -f1-2)"
+		check "token file mode" 600 "$(stat -c %a "$TOKEN_A" 2>/dev/null)"
+		cp -- "$TOKEN_A" "$TEST_TMP/consumer-a-copy.auth"
+		chmod 0600 "$TEST_TMP/consumer-a-copy.auth"
+
+		"$CTL" --session-file "$TOKEN_A" wait 999999999 10000 \
+			>"$TEST_TMP/wait-a.log" 2>&1 &
+		WAIT_A=$!
+		"$CTL" --session-file "$TOKEN_B" wait 999999999 10000 \
+			>"$TEST_TMP/wait-b.log" 2>&1 &
+		WAIT_B=$!
+		sleep 0.5
+		printf 'query 1\n' > "$CONTROL_FIFO"
+		check "token 1 bindings" "token_id=1 bound_count=1" \
+			"$(hold_line '^token_id=1 bound_count=')"
+
+		printf 'revoke-token 1\n' > "$CONTROL_FIFO"
+		check "revoke-token 1" "revoked token_id=1 dropped=1" \
+			"$(hold_line '^revoked token_id=1 ')"
+		REVOKED_AT="$(date +%s)"
+		wait "$WAIT_A" 2>/dev/null || true
+		if grep -q 'Permission denied' "$TEST_TMP/wait-a.log" &&
+		   [ "$(( $(date +%s) - REVOKED_AT ))" -lt 3 ]; then
+			printf 'ok: token 1'"'"'s blocked wait ended with EACCES\n'
+		else
+			printf 'FAIL: token 1'"'"'s wait did not end with EACCES at once\n' >&2
+			cat "$TEST_TMP/wait-a.log" >&2
+			FAIL=1
+		fi
+		check "token 1's file removed" absent \
+			"$([ -e "$TOKEN_A" ] && echo present || echo absent)"
+		if kill -0 "$WAIT_B" 2>/dev/null; then
+			printf 'ok: token 2'"'"'s consumer is still waiting\n'
+		else
+			printf 'FAIL: revoking token 1 ended token 2'"'"'s wait\n' >&2
+			cat "$TEST_TMP/wait-b.log" >&2
+			FAIL=1
+		fi
+		if "$CTL" --session-file "$TEST_TMP/consumer-a-copy.auth" status \
+			>/dev/null 2>&1; then
+			printf 'FAIL: the revoked consumer token still binds\n' >&2
+			FAIL=1
+		else
+			printf 'ok: the revoked consumer token no longer binds\n'
+		fi
+		if "$CTL" --session-file "$TOKEN_B" status >/dev/null 2>&1 &&
+		   "$CTL" --session-file "$SESSION_FILE" status >/dev/null 2>&1; then
+			printf 'ok: token 2 and the session token still bind\n'
+		else
+			printf 'FAIL: revoking token 1 broke another token\n' >&2
+			FAIL=1
+		fi
+
 		printf 'revoke\n' > "$CONTROL_FIFO"
+		REVOKED_AT="$(date +%s)"
+		wait "$WAIT_B" 2>/dev/null || true
+		if grep -q 'Permission denied' "$TEST_TMP/wait-b.log" &&
+		   [ "$(( $(date +%s) - REVOKED_AT ))" -lt 3 ]; then
+			printf 'ok: revoke ended token 2'"'"'s wait as well\n'
+		else
+			printf 'FAIL: revoke did not end token 2'"'"'s wait at once\n' >&2
+			cat "$TEST_TMP/wait-b.log" >&2
+			FAIL=1
+		fi
+		for _ in $(seq 1 50); do
+			[ -e "$TOKEN_B" ] || break
+			sleep 0.1
+		done
+		check "token 2's file removed by revoke" absent \
+			"$([ -e "$TOKEN_B" ] && echo present || echo absent)"
 		for _ in $(seq 1 50); do
 			[ -e "$SESSION_FILE" ] || break
 			sleep 0.1
