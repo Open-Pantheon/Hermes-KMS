@@ -65,6 +65,11 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   output, which ends the stream. `hermes-kmsctl hold --control PATH` reaches
   both from the command line through a private FIFO, since the owner's
   authorization is the descriptor itself and a second invocation cannot have it.
+- Session isolation and revocation regression
+  (`scripts/vm-session-isolation-test.sh`): tokens confined to their output
+  and card, nothing carried from an ended session into the next, forged-token
+  accounting, controller uids, configfs removal under a running capture, and
+  an eight-thread stress of every session operation on the sanitizer kernel.
 - HDR *advertisement* enabled by default on eligible mode ranges, with
   automatic ten-bit depth: a CTA-861 EDID
   extension carrying HDR Static Metadata (PQ) and BT2020 Colorimetry data
@@ -119,6 +124,10 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   swapchain buffer before the compositor may draw into it again.
   [buffer-lifetime.md](buffer-lifetime.md) measures the window and proposes an
   opt-in, bounded hold.
+- Revoking one consumer. `REVOKE_BINDINGS` drops every binding of a session,
+  so an owner that handed its token to several workers cannot cut off just the
+  one that leaked it; it has to revoke all of them and hand the new token to
+  the rest.
 
 ## Separate experiments
 

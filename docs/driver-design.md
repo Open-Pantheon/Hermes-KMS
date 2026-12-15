@@ -580,6 +580,31 @@ them drops it for all. A second `open()` of the card starts unbound. The owner
 needs no binding; a `BIND` from the owner with its own token succeeds and
 records nothing, so `bound_fd_count` never counts it.
 
+`scripts/vm-session-isolation-test.sh` checks these boundaries in a guest with
+two cards of two outputs each:
+
+- a token binds only its own output and card;
+- a revocation or rotation on one output leaves the other output's consumers
+  and token alone;
+- forged tokens are refused, and counted in `bind_reject_count` by the output
+  they named, while malformed requests are refused with `EINVAL` and not
+  counted;
+- a reserved word or an unknown flag in any request fails with `EINVAL` and
+  hands out nothing;
+- a consumer of a session that ended reads nothing of the next one, not even
+  its last frame;
+- blocked waits of every kind end with `EACCES` when their session is revoked
+  or ends, or when the card is removed through configfs. Later calls on a
+  removed card get `ENODEV`.
+
+It also checks the controller rules above, opener credentials included. It
+asserts the two documented limits as well: a DMA-BUF acquired before a
+revocation, or before the card was removed, still reads the buffer. A stress
+phase runs every session operation from eight threads at once, then checks that
+the binding counters match what the threads did, that no descriptor leaked and
+that no wait outlived a revocation. On a kernel built with KASAN and lockdep,
+it is the race test for the locking described above.
+
 ## Frame and scanout tracking
 
 The driver latches the current primary scanout framebuffer and its metadata as

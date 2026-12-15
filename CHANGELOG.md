@@ -67,6 +67,15 @@ subject to change between minor releases.
   compositor draws into its buffer again (about one refresh period per
   swapchain buffer), and proposes an opt-in, bounded release contract. The
   UAPI is unchanged.
+- The guest tests include `scripts/vm-session-isolation-test.sh`. It checks
+  that a session reaches neither another output or card nor the session that
+  replaces it. It also checks that forged tokens are refused and counted, that
+  every request refuses reserved words and unknown flags, and that a revoked
+  consumer loses every protected call while the DMA-BUFs it already holds stay
+  readable, as documented. Other checks cover which uid may claim an output,
+  and removing a card through configfs while it is captured.
+  Its stress phase runs binds, acquires, waits, rotations, revocations and
+  session restarts from eight threads at once.
 
 ### Changed
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten

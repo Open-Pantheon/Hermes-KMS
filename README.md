@@ -663,6 +663,12 @@ Other validation scripts (run as root, in the virtme-ng VM or on the host):
 - `scripts/vm-session-lifecycle-test.sh` — checks token rotation, one-shot
   binding revocation, binding accounting, and that a blocked `WAIT_FRAME` on a
   revoked descriptor is woken with `EACCES` rather than left to time out;
+- `scripts/vm-session-isolation-test.sh` — checks what a session cannot reach:
+  other outputs and cards, the session that replaces it, forged tokens, and
+  claims from a uid other than the controller. It also checks what a revoked
+  consumer keeps and what it loses, and removes a card while it is being
+  captured. A stress phase runs every session operation from eight threads at
+  once and checks the binding counters and descriptors afterwards;
 - `scripts/vm-configfs-test.sh` — creates and removes cards at runtime through
   configfs alongside a static card, and verifies role/seat metadata, unique
   output naming, rejected writes on a live card, refused unload, and clean
