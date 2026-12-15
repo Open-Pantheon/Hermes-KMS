@@ -1050,6 +1050,15 @@ static int hold_output(int fd, const char *mode, bool verbose,
 		control_created = true;
 	}
 
+	/*
+	 * The first process to open a card becomes its DRM master, and this one
+	 * needs no master: SET_OUTPUT and the session token are render ioctls.
+	 * Let go of it before the output appears and the session file is
+	 * published, because a compositor waiting for either asks for master
+	 * next, and is refused with EBUSY while this descriptor still has it.
+	 */
+	drop_master_if_held(fd, verbose);
+
 	ret = set_output(fd, true, mode);
 	if (ret)
 		goto out_restore;
@@ -1073,8 +1082,6 @@ static int hold_output(int fd, const char *mode, bool verbose,
 		printf("session_file=%s\n", session_file);
 		hermes_session_forget(&credentials);
 	}
-
-	drop_master_if_held(fd, verbose);
 
 	printf("holding Hermes-KMS output");
 	if (mode)

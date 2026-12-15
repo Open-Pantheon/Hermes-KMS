@@ -46,8 +46,6 @@ subject to change between minor releases.
   whenever the monitor offers it. Changing the flag on a connected output
   re-probes the connector and sends a hotplug. Older drivers reject the flag
   with `-EINVAL`.
-
-### Changed
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten
   bits with HDR and eight with SDR. The compositor selects the active mode,
   and `hdr_enable=0` requests the previous SDR advertisement.
@@ -55,6 +53,11 @@ subject to change between minor releases.
 
 ### Fixed
 
+- `hermes-kmsctl hold` gives up DRM master before it turns the output on and
+  publishes its session file. It used to keep the master it got as the
+  card's first opener until after publishing, so a compositor that started
+  as soon as the session file appeared could be refused master (`EBUSY`)
+  and then saw the output without modes.
 - A connector's status in sysfs follows the output when it is connected or
   disconnected. DRM only refreshed it on a probe, so a session card whose
   compositor had exited kept reading `connected` after its output was turned
