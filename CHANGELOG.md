@@ -74,6 +74,10 @@ subject to change between minor releases.
   `EINVAL`. That value names no layout, so the framebuffer could not tell a
   capture consumer how to read the buffer. IGT's `kms_addfb_basic`
   `addfb25-bad-modifier` found it.
+- An atomic commit that turns the CRTC off and leaves the primary plane on it
+  is accepted. The plane's check validated the CRTC's mode, which an off CRTC
+  does not have, and failed the commit with `EINVAL`. IGT's `kms_vblank`
+  `ts-continuation-modeset` found it.
 - `hermes-kmsctl hold` gives up DRM master before it turns the output on and
   publishes its session file. It used to keep the master it got as the
   card's first opener until after publishing, so a compositor that started

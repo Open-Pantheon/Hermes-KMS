@@ -1931,7 +1931,11 @@ static int hermes_kms_plane_atomic_check(struct drm_plane *plane,
 	if (ret)
 		return ret;
 
-	if (new_state->fb) {
+	/*
+	 * A commit may disable the CRTC and leave the primary plane on it; the
+	 * plane is then invisible and the CRTC state carries no mode to check.
+	 */
+	if (new_state->fb && crtc_state->enable) {
 		enum drm_mode_status status =
 			hermes_kms_plane_mode_valid(
 				&to_hermes_kms(plane->dev)->display,
