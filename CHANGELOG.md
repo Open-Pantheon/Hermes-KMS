@@ -28,6 +28,11 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- UAPI v18 adds optional primary-buffer retention. A DMA-BUF acquire with
+  `HERMES_KMS_FRAME_REQUEST_HOLD` returns a receipt for `RELEASE_FRAME`.
+  The replacing flip may wait one extra vblank. Consumers must discard
+  expired reads. Ordinary acquires and existing ioctl sizes stay unchanged.
+  The VM benchmark compares both paths with `--release-matrix`.
 - UAPI v17 adds fractional refresh through `HERMES_KMS_CAP_REFRESH_MILLIHZ`.
   `SET_OUTPUT` accepts millihertz when `HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ`
   is set. `GET_STATUS` reports the requested and active rates in millihertz

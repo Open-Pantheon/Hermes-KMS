@@ -11,7 +11,7 @@ is not tied to it — any program that speaks its DRM ioctl UAPI can consume fra
 
 ## Current state
 
-The development tree implements **UAPI v17**. The **v0.4.1** release
+The development tree implements **UAPI v18**. The **v0.4.1** release
 (2026-11-02) ships **UAPI v14**. See [the changelog](CHANGELOG.md) and the
 [0.4.1 release notes](docs/releases/v0.4.1.md) for fixes, package installation,
 and validation limits. CI builds passed, but not all GPU/HDR, reboot and
@@ -799,7 +799,7 @@ name `hermes-kms`. Do not use a private ioctl as the initial probe: private DRM
 command numbers have meaning only after the core driver identity is known and
 can overlap with another driver's commands.
 
-The development interface is UAPI v17. Its ioctls are:
+The development interface is UAPI v18. Its ioctls are:
 
 - `DRM_IOCTL_HERMES_KMS_GET_VERSION`
 - `DRM_IOCTL_HERMES_KMS_GET_IDENTITY`
@@ -808,12 +808,21 @@ The development interface is UAPI v17. Its ioctls are:
 - `DRM_IOCTL_HERMES_KMS_SET_OUTPUT`
 - `DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME`
 - `DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2` (UAPI v14, frame-associated colour)
+- `DRM_IOCTL_HERMES_KMS_RELEASE_FRAME` (UAPI v18, optional bounded retention)
 - `DRM_IOCTL_HERMES_KMS_WAIT_FRAME`
 - `DRM_IOCTL_HERMES_KMS_GET_METRICS`
 - `DRM_IOCTL_HERMES_KMS_SELECT_OUTPUT` (UAPI v8)
 - `DRM_IOCTL_HERMES_KMS_SESSION_ACCESS` (UAPI v11)
 - `DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR` (UAPI v11)
 - `DRM_IOCTL_HERMES_KMS_WAIT_UPDATE` (UAPI v11)
+
+With `HERMES_KMS_CAP_RELEASE_FRAME`, capture clients can request
+`HERMES_KMS_FRAME_REQUEST_HOLD` with their DMA-BUF acquire. Return
+`sequence` and `hold_id` on the same DRM file after reading. Discard
+expired frames. Retention can add a vblank to the replacing flip and
+affects presentation for the entire output. See the [release contract and
+benchmark](docs/buffer-lifetime.md#bounded-release-in-uapi-v18) before enabling it.
+The `hermes-kmsctl hold` command controls output ownership independently.
 
 `GET_CAPS.output_count` reports the number of independent outputs.
 `SELECT_OUTPUT` binds all output-scoped ioctls on that fd to a 0-based output;

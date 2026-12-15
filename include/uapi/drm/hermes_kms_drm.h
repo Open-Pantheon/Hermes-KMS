@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define HERMES_KMS_UAPI_VERSION 17
+#define HERMES_KMS_UAPI_VERSION 18
 
 #define HERMES_KMS_NAME_LEN 32
 
@@ -62,6 +62,8 @@ extern "C" {
 #define HERMES_KMS_CAP_CONSUMER_TOKENS		(1ULL << 20)
 /* SET_OUTPUT and GET_STATUS support millihertz rates (uapi >= 17). */
 #define HERMES_KMS_CAP_REFRESH_MILLIHZ		(1ULL << 21)
+/* Optional bounded primary-buffer retention (uapi >= 18). */
+#define HERMES_KMS_CAP_RELEASE_FRAME		(1ULL << 22)
 #define HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED	(1ULL << 32)
 #define HERMES_KMS_CAP_ZERO_COPY_TARGET		(1ULL << 33)
 #define HERMES_KMS_CAP_WRITEBACK_CONNECTOR	(1ULL << 34)
@@ -91,6 +93,18 @@ extern "C" {
  * rect: [x1,x2) x [y1,y2); an empty rect means "no change".
  */
 #define HERMES_KMS_FRAME_DAMAGE_VALID		(1ULL << 6)
+
+/*
+ * ACQUIRE_FRAME and ACQUIRE_FRAME2, with REQUEST_DMABUF only. On success
+ * return FRAME_HELD and a nonzero hold_id. A reader may hold one frame at
+ * a time (-EBUSY), up to MAX_FRAME_HOLDS per output (-ENOSPC). The flip
+ * replacing this buffer may wait one additional vblank for all its readers.
+ * In-place writers and buffers in use elsewhere are outside this contract.
+ */
+#define HERMES_KMS_FRAME_REQUEST_HOLD		(1ULL << 7)
+#define HERMES_KMS_FRAME_HELD			(1ULL << 8)
+#define HERMES_KMS_MAX_FRAME_HOLDS		32U
+#define HERMES_KMS_RELEASE_FRAME_EXPIRED	(1U << 0)
 
 #define HERMES_KMS_WAIT_FRAME_READY		(1ULL << 0)
 
@@ -294,7 +308,23 @@ struct drm_hermes_kms_acquire_frame {
 	__u32 damage_y1;
 	__u32 damage_x2;
 	__u32 damage_y2;
-	__aligned_u64 reserved[6];
+	__aligned_u64 hold_id; /* zero on input and unless FRAME_HELD */
+	__aligned_u64 reserved[5];
+};
+
+/*
+ * After the read finishes, return the acquired sequence and hold_id on
+ * the same DRM file. Zero all other fields. EXPIRED means the compositor
+ * may already have reused the frame. Drop it on EXPIRED or any error.
+ * An expired receipt is replaced by the next successful held acquire.
+ * Rebinding, revocation, disconnect and close cancel outstanding holds.
+ */
+struct drm_hermes_kms_release_frame {
+	__aligned_u64 sequence;
+	__aligned_u64 hold_id;
+	__u32 flags;
+	__u32 result_flags;
+	__aligned_u64 reserved[1];
 };
 
 /*
@@ -477,7 +507,11 @@ struct drm_hermes_kms_metrics {
 	 */
 	__aligned_u64 consumer_token_issue_count;
 	__aligned_u64 consumer_token_revoke_count;
-	__aligned_u64 reserved[7];
+	/* Uapi >= 18. Active readers, flips delayed and readers timed out. */
+	__aligned_u64 active_frame_holds;
+	__aligned_u64 deferred_flip_count;
+	__aligned_u64 expired_hold_count;
+	__aligned_u64 reserved[4];
 };
 
 /*
@@ -588,7 +622,11 @@ struct drm_hermes_kms_session_access {
 #define DRM_HERMES_KMS_ACQUIRE_CURSOR	0x0a
 #define DRM_HERMES_KMS_WAIT_UPDATE	0x0b
 #define DRM_HERMES_KMS_ACQUIRE_FRAME2	0x0c
+#define DRM_HERMES_KMS_RELEASE_FRAME	0x0d
 
+#define DRM_IOCTL_HERMES_KMS_RELEASE_FRAME \
+	DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_RELEASE_FRAME, \
+		 struct drm_hermes_kms_release_frame)
 #define DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2 \
 	DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_ACQUIRE_FRAME2, \
 		 struct drm_hermes_kms_acquire_frame2)

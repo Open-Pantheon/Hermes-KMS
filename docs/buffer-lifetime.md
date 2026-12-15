@@ -1,9 +1,10 @@
 # Captured buffer lifetime
 
-What a capture consumer may assume about the buffers `ACQUIRE_FRAME` and
-`ACQUIRE_FRAME2` hand out, where that contract stops, and a proposal for the
-missing half: telling the compositor that a consumer still reads a buffer.
-Nothing in the proposal is implemented, and the UAPI is unchanged.
+UAPI v18 adds optional bounded retention for the primary plane. The default
+capture path still lets the compositor reuse a buffer at its normal flip.
+Use retention only when the cost of dropping a frame justifies delaying
+presentation. The [measurements below](#measured-trade-offs) include cases
+where enabling it makes capture worse.
 
 ## What an acquire returns
 
@@ -28,10 +29,9 @@ part this document is about.
 ## When the compositor draws into the buffer again
 
 KMS gives a buffer back to the compositor when the flip that replaces it on
-screen completes. Hermes-KMS completes flips on its software vblank and holds
-no buffer past that: the framebuffer reference it keeps for capture does not
-stop the compositor from drawing the next frame into the buffer object. Nothing
-the consumer does delays it either.
+screen completes. By default Hermes-KMS completes flips on its software
+vblank. The capture reference alone cannot prevent the compositor from
+drawing the next frame into the buffer object.
 
 With a compositor that draws into a buffer as soon as it gets it back, which is
 the earliest it can, frame *k* published in buffer *X* of an *N*-buffer
@@ -71,7 +71,7 @@ that keeps more buffers leaves more. One that draws into the buffer on screen
 any moment. A consumer cannot know which it has, and the window can change at
 any frame, with the mode or the compositor's swapchain.
 
-## What a consumer can do today
+## Reading without retention
 
 1. **Read promptly.** Acquiring costs microseconds (see the capture benchmark
    in the README), so the window is spent almost entirely on the consumer's
@@ -92,38 +92,72 @@ any frame, with the mode or the compositor's swapchain.
    has only this: `DMA_BUF_IOCTL_SYNC` brackets wait for earlier writers but
    do not hold off later ones.
 
-## Proposal: a release contract
+## Bounded release in UAPI v18
 
-Let a consumer say when it has finished with a frame, and let the driver keep
-the buffer from the compositor until then, within a bound.
+1. Check `HERMES_KMS_CAP_RELEASE_FRAME` and use the owner or a bound DRM
+   file. Set `HERMES_KMS_FRAME_REQUEST_HOLD` together with
+   `HERMES_KMS_FRAME_REQUEST_DMABUF` on `ACQUIRE_FRAME` or `ACQUIRE_FRAME2`.
+   Request and wait for the producer sync_file as usual.
+2. Check `HERMES_KMS_FRAME_HELD` and save `sequence` and `hold_id`. A new
+   acquire gets a distinct ID even for the same sequence. The driver installs
+   the hold only after successful exports and a final check of the session
+   and sequence. Retry a stale acquire. One hold is allowed per DRM file
+   (`EBUSY`) and 32 per output (`ENOSPC`). Duplicated fds share the file.
+3. After all reads finish, including asynchronous GPU work, call
+   `DRM_IOCTL_HERMES_KMS_RELEASE_FRAME` on the same DRM file with a zeroed
+   `struct drm_hermes_kms_release_frame` containing those two values. Release
+   even when abandoning a frame. Close the DMA-BUF and sync_file descriptors
+   independently. Closing an exported fd alone leaves the hold in place.
+4. Discard the result on any release error or
+   `HERMES_KMS_RELEASE_FRAME_EXPIRED`. Expiration means reuse was possible.
+   The driver cannot inspect whether the pixels changed. A wrong, replayed
+   or superseded receipt returns `ESTALE`. An expired receipt remains
+   reportable until released or replaced by another successful held acquire.
 
-- **Release.** A `RELEASE_FRAME` ioctl naming the acquired sequence, or a
-  release point the consumer's read job signals (a sync_file or a DRM syncobj
-  timeline point, as in Wayland's `linux-drm-syncobj-v1`), so that a GPU
-  consumer need not wait on the CPU for its own job.
-- **Hold.** The driver completes the flip that takes a held buffer off screen,
-  which is when the compositor gets it back, only once every bound consumer
-  has released it or a deadline has passed. To the compositor this looks like
-  a display engine that is still scanning the old buffer out.
-- **Bound.** A slow or hostile consumer must not stall the desktop. Past the
-  deadline (one refresh period, say) the flip completes anyway, and the
-  release reports that the buffer may have been overwritten, so the consumer
-  drops the frame instead of encoding a torn one.
-- **Opt-in.** A capability bit and a per-consumer request. A consumer that
-  never asks keeps today's behaviour, and old consumers see no change.
+The deadline starts when a new primary replaces the held buffer. If any
+outgoing readers remain at the usual flip vblank, Hermes postpones completion
+to the following vblank. That tick always completes the flip, expiring any
+remaining readers. The allowance is one extra refresh interval shared by
+all readers. A static output can keep its current read until replacement.
+The limit is expressed in display ticks, so scheduling delays can extend
+wall-clock times.
 
-Costs and open questions:
+The driver cancels holds on unbind, rebind, final close, revocation,
+disconnect and CRTC disable. Revoking a token affects only its readers.
+A canceled read must be discarded. The driver cannot recall DMA-BUFs.
+`hermes-kmsctl metrics` reports `active_frame_holds`, `deferred_flip_count`
+and `expired_hold_count`. Cancellation clears the active count separately
+from deadline expiry.
 
-- Holding couples the compositor's frame rate to the consumer's. A consumer
-  that needs longer than a refresh period halves the compositor's rate, up to
-  the deadline. Whether to hold at all when the swapchain already gives the
-  consumer several periods is a policy question.
-- Delaying a flip's completion must not block the commit machinery: the
-  vblank handler cannot wait, a nonblocking commit queued behind a held flip
-  gets `EBUSY`, and the hold has to end on output disable, session handover,
-  revocation and module unload.
-- Several consumers of one output each need a release; the deadline caps the
-  slowest.
-- The cursor stream has the same race with its own buffers.
-- `tests/capture-bench` can measure both halves: `--read-us` already shows
-  the window, and a release mode would show what holding costs the producer.
+This mechanism relies on a producer that waits for the replacing flip before
+recycling a buffer. It cannot protect in-place drawing, writes through aliases,
+a shared buffer on another output or the cursor. A repeated primary commit
+using the same GEM object expires the old read conservatively. There is no
+GPU release-fence import. A slow reader can reduce flip throughput even when
+other consumers use ordinary acquires.
+
+## Measured trade-offs
+
+In a disposable virtme-ng guest with Linux 7.3.5 and four vCPUs, run
+`scripts/vm-capture-bench.sh --release-matrix --seconds 3 --json /tmp/holds.jsonl`.
+The producer draws a sequence marker into each 1920×1080 dumb buffer before
+submitting it. The reader checks the marker before and after a simulated
+20 ms read. Each row below covers 150 reads per configuration. Flip latency
+runs from submission until the producer handles the event.
+
+| Hz | Buffers | Overwrites, default → held | Expired reads | Deferred flips | Flip p99, default → held (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 59.940 | 2 | 30 → 0 | 0 | 30 | 16.71 → 33.40 |
+| 59.940 | 3 | 0 → 0 | 0 | 30 | 16.71 → 33.39 |
+| 119.880 | 2 | 150 → 60 | 63 | 150 | 8.37 → 16.71 |
+| 119.880 | 3 | 60 → 0 | 62 | 150 | 8.36 → 16.71 |
+
+All observed overwrites with retention were flagged expired. At 119.880 Hz
+with three buffers the marker stayed intact, yet a compliant reader had to
+discard 62 frames. A separate 60 ms read at 59.940 Hz with two buffers
+expired 50 of 51 reads and the producer completed 131 flips in three seconds.
+
+Prefer ordinary capture with three buffers for this 59.940 Hz workload.
+For longer GPU reads, measure copying into a consumer-owned surface and
+releasing as soon as the copy finishes. The benchmark simulates reads and
+does not measure real compositor or encoder behaviour.

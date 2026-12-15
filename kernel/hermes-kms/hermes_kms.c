@@ -403,6 +403,14 @@ struct hermes_kms_token {
 	atomic64_t generation;
 };
 
+struct hermes_kms_hold {
+	struct list_head link;
+	struct hermes_kms_output *output;
+	u64 sequence;
+	u64 id;
+	int slot; /* -1 for the owner */
+};
+
 struct hermes_kms_output {
 	struct hermes_kms_device *hdev;
 	unsigned int index;
@@ -533,6 +541,14 @@ struct hermes_kms_output {
 	atomic64_t vblank_count;	   /* vblanks the software timer has fired */
 	atomic64_t vblank_overrun_count;  /* timer ticks that fell behind */
 	u64 last_vblank_callback_ns;
+	/* Protected by drm.event_lock, including in the vblank callback. */
+	struct list_head readers;
+	struct list_head retiring_readers;
+	struct drm_pending_vblank_event *held_event;
+	u64 flip_start;
+	u64 active_frame_holds;
+	u64 expired_hold_count;
+	u64 deferred_flip_count;
 #if !HERMES_KMS_HAVE_DRM_VBLANK_TIMER
 	struct hrtimer vblank_timer;
 	ktime_t vblank_period;
@@ -572,6 +588,7 @@ struct hermes_kms_output {
 
 struct hermes_kms_device {
 	struct drm_device drm;
+	u64 next_hold_id; /* drm.event_lock */
 	struct hermes_kms_display_config display;
 	u64 plane_modifiers[HERMES_KMS_PLANE_MODIFIER_SLOTS];
 	unsigned int device_index;
@@ -602,6 +619,7 @@ struct hermes_kms_file {
 	struct hermes_kms_output *last_acquire_output;
 	u64 last_acquire_session_id;
 	u64 last_acquire_sequence;
+	struct hermes_kms_hold hold;
 };
 
 /* Keep ioctl numbers/layouts identical on LP64 and newly compiled ILP32. */
@@ -611,7 +629,7 @@ static_assert(HERMES_KMS_COLORSPACE_DEFAULT == DRM_MODE_COLORIMETRY_DEFAULT);
 static_assert(HERMES_KMS_COLORSPACE_BT2020_RGB == DRM_MODE_COLORIMETRY_BT2020_RGB);
 static_assert(sizeof(struct drm_hermes_kms_acquire_frame2) == 224);
 static_assert(sizeof(struct drm_hermes_kms_acquire_frame) == 176);
-static_assert(offsetof(struct drm_hermes_kms_acquire_frame, reserved) == 128);
+static_assert(offsetof(struct drm_hermes_kms_acquire_frame, hold_id) == 128);
 static_assert(sizeof(struct drm_hermes_kms_metrics) == 312);
 static_assert(sizeof(struct drm_hermes_kms_session_access) == 72);
 static_assert(sizeof(struct drm_hermes_kms_acquire_cursor) == 224);
@@ -701,10 +719,95 @@ static void hermes_kms_binding_none(struct hermes_kms_binding *binding)
 	binding->token_generation = 0;
 }
 
+/*
+ * One hold per DRM file. context->lock serializes receipts, including the
+ * output pointer. Only the list link is touched by the timer. event_lock
+ * protects both lists and the deferred event. Never acquire a mutex under
+ * it. Limit the total per output so expiry in interrupt context is bounded.
+ */
+static void hermes_kms_unlink_hold(struct hermes_kms_hold *hold)
+{
+	list_del_init(&hold->link);
+	hold->output->active_frame_holds--;
+}
+
+/* Caller holds context->lock, or is closing the file. */
+static bool hermes_kms_drop_hold(struct hermes_kms_file *context)
+{
+	struct hermes_kms_hold *hold = &context->hold;
+	struct drm_device *drm;
+	bool active;
+
+	if (!hold->id)
+		return false;
+	drm = &hold->output->hdev->drm;
+	spin_lock_irq(&drm->event_lock);
+	active = !list_empty(&hold->link);
+	if (active)
+		hermes_kms_unlink_hold(hold);
+	hold->id = 0;
+	spin_unlock_irq(&drm->event_lock);
+	return active;
+}
+
+/* Under event_lock. Never touch a reader again after unlinking it. */
+static void hermes_kms_expire_readers(struct hermes_kms_output *output)
+{
+	struct hermes_kms_hold *hold, *next;
+
+	list_for_each_entry_safe(hold, next, &output->retiring_readers, link) {
+		hermes_kms_unlink_hold(hold);
+		output->expired_hold_count++;
+	}
+}
+
+/* Under state_lock. Cancel all readers, all bindings, or one token slot. */
+static void hermes_kms_cancel_holds(struct hermes_kms_output *output,
+				    bool include_owner, int slot)
+{
+	struct list_head *lists[] = { &output->readers, &output->retiring_readers };
+	struct hermes_kms_hold *hold, *next;
+	struct drm_device *drm = &output->hdev->drm;
+	unsigned int i;
+
+	spin_lock_irq(&drm->event_lock);
+	for (i = 0; i < ARRAY_SIZE(lists); i++) {
+		list_for_each_entry_safe(hold, next, lists[i], link) {
+			if (hold->slot < 0 && !include_owner)
+				continue;
+			if (slot < 0 || hold->slot == slot)
+				hermes_kms_unlink_hold(hold);
+		}
+	}
+	spin_unlock_irq(&drm->event_lock);
+}
+
+/* Under state_lock, before exposing the next sequence to ACQUIRE_FRAME. */
+static void hermes_kms_retire_readers(struct hermes_kms_output *output,
+				      struct drm_framebuffer *old_fb,
+				      struct drm_framebuffer *fb)
+{
+	struct drm_device *drm = &output->hdev->drm;
+
+	if (!fb) {
+		hermes_kms_cancel_holds(output, true, -1);
+		return;
+	}
+	spin_lock_irq(&drm->event_lock);
+	if (!list_empty(&output->readers)) {
+		list_splice_tail_init(&output->readers, &output->retiring_readers);
+		/* A flip cannot protect a buffer the producer already reused. */
+		if (!old_fb || drm_gem_fb_get_obj(old_fb, 0) == drm_gem_fb_get_obj(fb, 0))
+			hermes_kms_expire_readers(output);
+	}
+	spin_unlock_irq(&drm->event_lock);
+}
+
 /* Caller holds context->lock. Clears the context's binding into @binding. */
 static void hermes_kms_take_binding_locked(struct hermes_kms_file *context,
 					   struct hermes_kms_binding *binding)
 {
+	hermes_kms_drop_hold(context);
 	binding->output = context->bound_output;
 	binding->session_id = context->bound_session_id;
 	binding->authorization_generation =
@@ -1116,6 +1219,7 @@ static void hermes_kms_clear_owner_locked(struct hermes_kms_output *output)
 				 output->tokens[0].value[0] ||
 				 output->tokens[0].value[1];
 
+	hermes_kms_cancel_holds(output, true, -1);
 	output->owner_file = NULL;
 	output->owner_pid = 0;
 	output->session_id = 0;
@@ -1150,6 +1254,7 @@ static u32 hermes_kms_revoke_slot_locked(struct hermes_kms_output *output,
 	struct hermes_kms_token *token = &output->tokens[slot];
 	u32 dropped = token->bound_count;
 
+	hermes_kms_cancel_holds(output, false, slot);
 	output->bound_count -= min(dropped, output->bound_count);
 	token->bound_count = 0;
 	atomic64_inc(&token->generation);
@@ -1284,6 +1389,7 @@ static void hermes_kms_track_frame(struct hermes_kms_output *output,
 		mutex_unlock(&output->export_lock);
 		return;
 	}
+	hermes_kms_retire_readers(output, old_fb, fb);
 	old_fb_id = old_fb ? old_fb->base.id : 0;
 	output->framebuffer = fb;
 	if (old_fb != fb) {
@@ -1806,10 +1912,46 @@ crtc_to_hermes_kms_output(struct drm_crtc *crtc)
 	return container_of(crtc, struct hermes_kms_output, crtc);
 }
 
+/*
+ * The normal flip retires on the first vblank. While the outgoing primary
+ * still has readers we can skip that tick exactly once. Never sleep in the
+ * timer. A hold on the newly published frame belongs to the NEXT flip.
+ * Caller holds event_lock. Match each private event's vblank_get with a put.
+ */
+static void hermes_kms_finish_flip(struct hermes_kms_output *output, bool force)
+{
+	struct drm_crtc *crtc = &output->crtc;
+	u64 ticks;
+
+	if (!output->held_event)
+		return;
+	ticks = drm_crtc_vblank_count(crtc) - output->flip_start;
+	if (!force && !ticks)
+		return;
+	if (!force && ticks == 1 && !list_empty(&output->retiring_readers)) {
+		output->deferred_flip_count++;
+		return;
+	}
+	hermes_kms_expire_readers(output);
+	drm_crtc_send_vblank_event(crtc, output->held_event);
+	output->held_event = NULL;
+	drm_crtc_vblank_put(crtc);
+}
+
+static void hermes_kms_flip_tick(struct hermes_kms_output *output, bool force)
+{
+	struct drm_device *drm = &output->hdev->drm;
+	unsigned long flags;
+
+	spin_lock_irqsave(&drm->event_lock, flags);
+	hermes_kms_finish_flip(output, force);
+	spin_unlock_irqrestore(&drm->event_lock, flags);
+}
+
 #if HERMES_KMS_HAVE_DRM_VBLANK_TIMER
 /*
  * The DRM core owns and cancels the hrtimer without waiting for its callback
- * under vblank_time_lock. This hook only augments the core timer with metrics.
+ * under vblank_time_lock. Process retained flips after DRM updates its counter.
  */
 static bool hermes_kms_handle_vblank_timeout(struct drm_crtc *crtc)
 {
@@ -1834,6 +1976,7 @@ static bool hermes_kms_handle_vblank_timeout(struct drm_crtc *crtc)
 	atomic64_inc(&output->vblank_count);
 
 	handled = drm_crtc_handle_vblank(crtc);
+	hermes_kms_flip_tick(output, !handled);
 	if (!handled)
 		drm_err_ratelimited(&output->hdev->drm,
 				    "%s failure handling vblank\n",
@@ -1865,6 +2008,7 @@ static enum hrtimer_restart hermes_kms_vblank_timer(struct hrtimer *timer)
 	atomic64_inc(&output->vblank_count);
 
 	handled = drm_crtc_handle_vblank(&output->crtc);
+	hermes_kms_flip_tick(output, !handled);
 	if (!handled && READ_ONCE(output->vblank_timer_enabled))
 		drm_err_ratelimited(&output->hdev->drm,
 				    "%s failure handling vblank\n",
@@ -1998,6 +2142,7 @@ static void hermes_kms_crtc_atomic_disable(struct drm_crtc *crtc,
 	struct hermes_kms_output *output =
 		crtc_to_hermes_kms_output(crtc);
 
+	hermes_kms_flip_tick(output, true);
 	drm_crtc_vblank_off(crtc);
 
 	mutex_lock(&output->state_lock);
@@ -2062,21 +2207,28 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 	if (new_plane_state || cursor_state)
 		wake_up_interruptible(&output->frame_wait);
 
+	spin_lock_irq(&crtc->dev->event_lock);
 	if (crtc->state->event) {
-		spin_lock_irq(&crtc->dev->event_lock);
 		/*
-		 * Pace the flip completion to the next vblank tick when vblank is
-		 * on (matching vkms). The reference from drm_crtc_vblank_get() is
-		 * released by DRM when the armed event fires; do not put it here.
+		 * Atomic helpers serialize flips on a CRTC through flip_done.
+		 * A held event stays private until the timer sends it. Ordinary
+		 * events and their vblank references remain managed by DRM.
 		 */
-		if (drm_crtc_vblank_get(crtc) != 0)
+		if (drm_crtc_vblank_get(crtc) != 0) {
+			hermes_kms_expire_readers(output);
 			drm_crtc_send_vblank_event(crtc, crtc->state->event);
-		else
+		} else if (!list_empty(&output->retiring_readers) && !output->held_event) {
+			output->flip_start = drm_crtc_vblank_count(crtc);
+			output->held_event = crtc->state->event;
+		} else {
 			drm_crtc_arm_vblank_event(crtc, crtc->state->event);
-		spin_unlock_irq(&crtc->dev->event_lock);
-
+		}
 		crtc->state->event = NULL;
+	} else if (new_plane_state && !output->held_event) {
+		/* Without a completion event we cannot promise retention. */
+		hermes_kms_expire_readers(output);
 	}
+	spin_unlock_irq(&crtc->dev->event_lock);
 }
 
 static const struct drm_crtc_helper_funcs hermes_kms_crtc_helper_funcs = {
@@ -2354,6 +2506,43 @@ hermes_kms_fb_create(struct drm_device *drm, struct drm_file *file,
 }
 #endif
 
+/*
+ * The default commit tail cleans up after one vblank. For a retained
+ * buffer that could let a blocking modeset return and recycle the old
+ * buffer before its event. Wait for flip_done on those commits instead.
+ * Nonblocking callers still leave this work to the atomic helper worker.
+ */
+static void hermes_kms_commit_tail(struct drm_atomic_commit *state)
+{
+	struct drm_device *drm = state->dev;
+	struct drm_crtc_state *crtc_state;
+	struct drm_crtc *crtc;
+	bool held = false;
+	int i;
+
+	drm_atomic_helper_commit_modeset_disables(drm, state);
+	drm_atomic_helper_commit_planes(drm, state, 0);
+	drm_atomic_helper_commit_modeset_enables(drm, state);
+	drm_atomic_helper_fake_vblank(state);
+
+	spin_lock_irq(&drm->event_lock);
+	for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
+		if (crtc_to_hermes_kms_output(crtc)->held_event)
+			held = true;
+	}
+	spin_unlock_irq(&drm->event_lock);
+	drm_atomic_helper_commit_hw_done(state);
+	if (held)
+		drm_atomic_helper_wait_for_flip_done(drm, state);
+	else
+		drm_atomic_helper_wait_for_vblanks(drm, state);
+	drm_atomic_helper_cleanup_planes(drm, state);
+}
+
+static const struct drm_mode_config_helper_funcs hermes_kms_mode_helpers = {
+	.atomic_commit_tail = hermes_kms_commit_tail,
+};
+
 static const struct drm_mode_config_funcs hermes_kms_mode_config_funcs = {
 	.fb_create = hermes_kms_fb_create,
 	.atomic_check = hermes_kms_atomic_check,
@@ -2399,6 +2588,7 @@ static int hermes_kms_ioctl_get_caps(struct drm_device *drm, void *data,
 			      HERMES_KMS_CAP_SESSION_LIFECYCLE |
 			      HERMES_KMS_CAP_CONSUMER_TOKENS |
 			      HERMES_KMS_CAP_REFRESH_MILLIHZ |
+			      HERMES_KMS_CAP_RELEASE_FRAME |
 			      HERMES_KMS_CAP_FRAME_COLOR |
 			      HERMES_KMS_CAP_SDR_ONLY_OUTPUT |
 			      HERMES_KMS_CAP_CURSOR_CAPTURE |
@@ -2667,6 +2857,11 @@ static int hermes_kms_ioctl_get_metrics(struct drm_device *drm, void *data,
 	metrics->vblank_count = atomic64_read(&output->vblank_count);
 	metrics->vblank_overrun_count =
 		atomic64_read(&output->vblank_overrun_count);
+	spin_lock_irq(&drm->event_lock);
+	metrics->active_frame_holds = output->active_frame_holds;
+	metrics->deferred_flip_count = output->deferred_flip_count;
+	metrics->expired_hold_count = output->expired_hold_count;
+	spin_unlock_irq(&drm->event_lock);
 	hermes_kms_unlock_scoped_output(context, output);
 
 	return 0;
@@ -3414,6 +3609,84 @@ static bool hermes_kms_buffer_shared_with_other_session(
 	return shared;
 }
 
+/*
+ * Install only after both exports succeeded. An intervening flip must fail
+ * the entire acquire, including its still-private descriptor batch.
+ * The caller still holds context->lock.
+ */
+static int hermes_kms_hold_frame(struct hermes_kms_output *output,
+				 struct drm_file *file,
+				 struct hermes_kms_file *context,
+				 struct drm_hermes_kms_acquire_frame *frame)
+{
+	struct hermes_kms_device *hdev = output->hdev;
+	struct hermes_kms_hold *hold = &context->hold;
+	int ret = 0;
+
+	mutex_lock(&output->state_lock);
+	if (!output->owner_file || (file != output->owner_file &&
+	    (context->bound_output != output ||
+	     !hermes_kms_binding_live_locked(output, context->bound_session_id,
+					    context->bound_authorization_generation,
+					    context->bound_slot,
+					    context->bound_token_generation)))) {
+		ret = -EACCES;
+		goto out;
+	}
+	if (!output->output_enabled || output->output_transitioning ||
+	    !output->framebuffer || atomic64_read(&output->frame_sequence) != frame->sequence) {
+		ret = -ESTALE;
+		goto out;
+	}
+
+	spin_lock_irq(&hdev->drm.event_lock);
+	if (!list_empty(&hold->link)) {
+		ret = -EBUSY;
+	} else if (output->active_frame_holds >= HERMES_KMS_MAX_FRAME_HOLDS) {
+		ret = -ENOSPC;
+	} else {
+		hold->output = output;
+		hold->sequence = frame->sequence;
+		hold->slot = file == output->owner_file ? -1 : (int)context->bound_slot;
+		if (!++hdev->next_hold_id)
+			hdev->next_hold_id++;
+		hold->id = hdev->next_hold_id;
+		list_add_tail(&hold->link, &output->readers);
+		output->active_frame_holds++;
+		frame->hold_id = hold->id;
+		frame->flags |= HERMES_KMS_FRAME_HELD;
+	}
+	spin_unlock_irq(&hdev->drm.event_lock);
+out:
+	mutex_unlock(&output->state_lock);
+	return ret;
+}
+
+static int hermes_kms_ioctl_release_frame(struct drm_device *drm, void *data,
+					  struct drm_file *file)
+{
+	struct drm_hermes_kms_release_frame *request = data;
+	struct hermes_kms_file *context;
+	struct hermes_kms_output *output;
+	int ret;
+
+	if (!request->hold_id || request->flags || request->result_flags ||
+	    request->reserved[0])
+		return -EINVAL;
+	ret = hermes_kms_lock_scoped_output(to_hermes_kms(drm), file,
+					    &context, &output);
+	if (ret)
+		return ret;
+	if (request->hold_id != context->hold.id ||
+	    request->sequence != context->hold.sequence ||
+	    context->hold.output != output)
+		ret = -ESTALE;
+	else if (!hermes_kms_drop_hold(context))
+		request->result_flags = HERMES_KMS_RELEASE_FRAME_EXPIRED;
+	hermes_kms_unlock_scoped_output(context, output);
+	return ret;
+}
+
 static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 				       struct drm_file *file,
 				       struct drm_hermes_kms_frame_color *color,
@@ -3435,9 +3708,13 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	int ret = 0;
 
 	if (requested_flags & ~(HERMES_KMS_FRAME_REQUEST_DMABUF |
-				HERMES_KMS_FRAME_REQUEST_SYNC_FILE))
+				HERMES_KMS_FRAME_REQUEST_SYNC_FILE |
+				HERMES_KMS_FRAME_REQUEST_HOLD))
 		return -EINVAL;
-	if (frame->reserved0 ||
+	if ((requested_flags & HERMES_KMS_FRAME_REQUEST_HOLD) &&
+	    !(requested_flags & HERMES_KMS_FRAME_REQUEST_DMABUF))
+		return -EINVAL;
+	if (frame->hold_id || frame->reserved0 ||
 	    memchr_inv(frame->reserved, 0, sizeof(frame->reserved)))
 		return -EINVAL;
 
@@ -3575,6 +3852,8 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 			mutex_unlock(&output->state_lock);
 		}
 	}
+	if (!ret && (requested_flags & HERMES_KMS_FRAME_REQUEST_HOLD))
+		ret = hermes_kms_hold_frame(output, file, context, frame);
 	if (!ret) {
 		context->last_acquire_output = output;
 		context->last_acquire_session_id = session_id;
@@ -4130,6 +4409,7 @@ static int hermes_kms_session_owner_op(struct hermes_kms_device *hdev,
 		 */
 		hermes_kms_clear_tokens_locked(output);
 		hermes_kms_new_token_locked(output);
+		hermes_kms_cancel_holds(output, false, -1);
 		output->binding_revoke_count++;
 		atomic64_inc(&output->authorization_generation);
 		result = HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED;
@@ -4390,6 +4670,7 @@ static int hermes_kms_open(struct drm_device *drm, struct drm_file *file)
 
 	/* UAPI <= 7 compatibility: an unselected fd controls HERMES-1. */
 	mutex_init(&context->lock);
+	INIT_LIST_HEAD(&context->hold.link);
 	atomic64_set(&context->binding_generation, 1);
 	context->output_index = 0;
 	file->driver_priv = context;
@@ -4450,6 +4731,9 @@ static void hermes_kms_postclose(struct drm_device *drm, struct drm_file *file)
 }
 
 static const struct drm_ioctl_desc hermes_kms_ioctls[] = {
+	DRM_IOCTL_DEF_DRV(HERMES_KMS_RELEASE_FRAME,
+			  hermes_kms_ioctl_release_frame,
+			  DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_ACQUIRE_FRAME2,
 			  hermes_kms_ioctl_acquire_frame2,
 			  DRM_RENDER_ALLOW),
@@ -4618,10 +4902,13 @@ static long hermes_kms_compat_acquire_frame(struct file *filp,
 	if (copy_from_user(&frame32, compat_ptr(arg), sizeof(frame32)))
 		return -EFAULT;
 
+	/* The packed pre-v11 ABI has no receipt field. */
+	if ((frame32.flags & HERMES_KMS_FRAME_REQUEST_HOLD) || frame32.reserved[0])
+		return -EINVAL;
 	frame.flags = frame32.flags;
 	frame.reserved0 = frame32.reserved0;
 	for (i = 0; i < ARRAY_SIZE(frame.reserved); i++)
-		frame.reserved[i] = frame32.reserved[i];
+		frame.reserved[i] = frame32.reserved[i + 1];
 
 	ret = drm_ioctl_kernel(filp, hermes_kms_ioctl_acquire_frame, &frame,
 			       DRM_RENDER_ALLOW);
@@ -5078,6 +5365,7 @@ static int hermes_kms_modeset_init(struct hermes_kms_device *hdev)
 	drm->mode_config.cursor_width = 256;
 	drm->mode_config.cursor_height = 256;
 	drm->mode_config.funcs = &hermes_kms_mode_config_funcs;
+	drm->mode_config.helper_private = &hermes_kms_mode_helpers;
 
 	for (i = 0; i < hdev->output_count; i++) {
 		ret = hermes_kms_output_modeset_init(&hdev->outputs[i]);
@@ -5356,6 +5644,8 @@ static int hermes_kms_probe(struct platform_device *pdev)
 				 output->output_name);
 
 		mutex_init(&output->state_lock);
+		INIT_LIST_HEAD(&output->readers);
+		INIT_LIST_HEAD(&output->retiring_readers);
 		mutex_init(&output->export_lock);
 		init_waitqueue_head(&output->frame_wait);
 		atomic64_set(&output->authorization_generation, 1);

@@ -5,7 +5,7 @@ reference consumer, but neither the capture interface nor its authorization
 model depends on that application, Steam, or any process name. It does not
 manage EVDI; EVDI remains a supported fallback for consumers that choose it.
 
-This document describes the development tree (UAPI v17). The 0.4.1 release
+This document describes the development tree (UAPI v18). The 0.4.1 release
 ships UAPI v14. [CHANGELOG.md](../CHANGELOG.md) tracks subsequent changes. See [references.md](references.md) for upstream mechanisms and
 [configfs.md](configfs.md) for the complete per-card configuration interface.
 
@@ -458,7 +458,7 @@ and a three-card pool created and removed in one run.
 Hermes-KMS is controlled through explicit DRM ioctls, not by scraping logs or
 guessing connector names. The UAPI is public and consumer-neutral.
 
-The current UAPI is version 17 and lives in
+The current UAPI is version 18 and lives in
 `include/uapi/drm/hermes_kms_drm.h`. It provides:
 
 - version discovery;
@@ -724,11 +724,24 @@ writer, the returned fence is already signalled. The consumer must wait before
 sampling the DMA-BUF; synchronization does not replace encoder import
 validation.
 
-The fence orders the consumer after the write that produced the frame. Nothing
-orders the compositor's next write into the same buffer after the consumer's
-read: the compositor gets the buffer back when the flip replacing it completes.
-[buffer-lifetime.md](buffer-lifetime.md) measures that window and proposes a
-release contract.
+## Optional primary frame retention
+
+The producer fence orders the consumer after rendering. UAPI v18 also lets
+a consumer defer reuse with [bounded release](buffer-lifetime.md). The
+driver moves readers to a retiring list before publishing a new primary
+sequence. A reader of the incoming buffer therefore cannot delay its own
+presentation. Both lists and the private flip event are protected by
+`drm.event_lock`. The order is file mutex, output state mutex, event lock.
+The timer takes only the event lock for this operation. Each DRM file embeds
+one list node, detached before the file is freed.
+
+With retiring readers the driver takes a vblank reference and sends the
+event itself after DRM advances the counter. It waits one extra tick if any
+reader remains at the first tick. The commit tail waits for flip completion
+before cleaning up those planes. Ordinary events still use
+`drm_crtc_arm_vblank_event()` and the default vblank wait. Both timer
+implementations share the deadline logic. CRTC disable drains a private
+event before shutting off vblank.
 
 ## Low-latency frame wait
 

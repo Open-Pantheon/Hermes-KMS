@@ -1,6 +1,6 @@
 # Hermes-KMS roadmap
 
-This roadmap covers the development tree (UAPI v17) following the
+This roadmap covers the development tree (UAPI v18) following the
 0.4.1 release (UAPI v14).
 Implemented driver features, VM coverage and end-to-end product validation are
 separate milestones. See [the changelog](../CHANGELOG.md) for release history.
@@ -70,6 +70,9 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   and card, nothing carried from an ended session into the next, forged-token
   accounting, controller uids, configfs removal under a running capture, and
   an eight-thread stress of every session operation on the sanitizer kernel.
+- UAPI v18 opt-in primary frame retention and `RELEASE_FRAME`. The
+  [benchmark](buffer-lifetime.md#measured-trade-offs) measures overwrites,
+  expired reads and the extra flip latency with two and three buffers.
 - UAPI v17 fractional refresh. `SET_OUTPUT` accepts millihertz with an
   opt-in flag. The VM pacing test checks the preferred pixel clock, the
   programmed VBlank period and the requested and active rates in `GET_STATUS`.
@@ -128,11 +131,9 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 - Real-host validation of separate cursor composition, including clipped cursor
   edges, hotspot placement, visibility transitions, and in-place image updates.
 - Compositor recovery handling beyond owner-fd disconnect and hotplug.
-- A release contract for captured buffers. Nothing tells the compositor that a
-  consumer still reads a buffer, so a consumer has about one refresh period per
-  swapchain buffer before the compositor may draw into it again.
-  [buffer-lifetime.md](buffer-lifetime.md) measures the window and proposes an
-  opt-in, bounded hold.
+- Validate bounded retention with a real compositor and GPU consumer.
+  Compare early copies into private surfaces and investigate asynchronous
+  GPU release fences. The current release acknowledgement is synchronous.
 
 ## Separate experiments
 

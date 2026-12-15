@@ -1023,7 +1023,7 @@ static void phase_reserved(void)
 		"WAIT_UPDATE with its last reserved word");
 
 	memset(&frame, 0, sizeof(frame));
-	frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF | (1ULL << 7);
+	frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF | (1ULL << 63);
 	REFUSED(c, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame,
 		"ACQUIRE_FRAME with an unknown request flag");
 	memset(&frame, 0, sizeof(frame));
@@ -1033,7 +1033,7 @@ static void phase_reserved(void)
 		"ACQUIRE_FRAME with reserved0");
 	memset(&frame, 0, sizeof(frame));
 	frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF;
-	frame.reserved[5] = 1;
+	frame.reserved[4] = 1;
 	REFUSED(c, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame,
 		"ACQUIRE_FRAME with its last reserved word");
 	memset(&frame2, 0, sizeof(frame2));
@@ -1099,6 +1099,123 @@ static void phase_reserved(void)
 out:
 	pipe_dark(card, 0);
 	close(c);
+	close(owner);
+}
+
+/* Closing the exported fds does not acknowledge the read. */
+static int hold_frame(int fd, bool color, struct drm_hermes_kms_release_frame *receipt)
+{
+	struct drm_hermes_kms_acquire_frame2 request = {0};
+	struct drm_hermes_kms_acquire_frame *frame = &request.frame;
+
+	frame->flags = HERMES_KMS_FRAME_REQUEST_DMABUF | HERMES_KMS_FRAME_REQUEST_HOLD;
+	if (ioctl(fd, color ? DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2 :
+		  DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &request))
+		return -1;
+	close_frame(frame);
+	if (!(frame->flags & HERMES_KMS_FRAME_HELD) || !frame->hold_id) {
+		errno = EPROTO;
+		return -1;
+	}
+	memset(receipt, 0, sizeof(*receipt));
+	receipt->sequence = frame->sequence;
+	receipt->hold_id = frame->hold_id;
+	return 0;
+}
+
+static int return_frame(int fd, struct drm_hermes_kms_release_frame *receipt)
+{
+	return ioctl(fd, DRM_IOCTL_HERMES_KMS_RELEASE_FRAME, receipt);
+}
+
+static void phase_holds(void)
+{
+	struct card *card = &cards[0];
+	struct drm_hermes_kms_release_frame a = {0}, b = {0}, stale;
+	struct drm_hermes_kms_acquire_frame bad = { .flags = HERMES_KMS_FRAME_REQUEST_HOLD };
+	struct drm_hermes_kms_metrics m = {0}, after = {0};
+	struct drm_hermes_kms_caps caps = {0};
+	struct token t, other;
+	uint64_t token;
+	int owner = open_ro(card), c = open_ro(card), second = open_ro(card);
+	int before;
+
+	if (claim(owner, 0, NULL) || get_token(owner, &t) || issue(owner, &other, &token) ||
+	    bind(c, &t) || bind(second, &other) || pipe_light(card, 0) || pipe_flip(card, 0)) {
+		CHECK(false, "set up two readers: %s", strerror(errno));
+		goto out;
+	}
+	CHECK(!ioctl(owner, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) &&
+	      (caps.flags & HERMES_KMS_CAP_RELEASE_FRAME), "bounded retention advertised");
+	EXPECT_ERR(ioctl(c, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &bad), EINVAL,
+		   "metadata alone cannot hold a buffer");
+	int readers[HERMES_KMS_MAX_FRAME_HOLDS];
+	unsigned int n = 0;
+
+	for (; n < HERMES_KMS_MAX_FRAME_HOLDS; n++) {
+		readers[n] = open_ro(card);
+		if (bind(readers[n], &t) || hold_frame(readers[n], false, &stale)) {
+			close(readers[n]);
+			break;
+		}
+	}
+	CHECK(n == HERMES_KMS_MAX_FRAME_HOLDS, "fill the bounded reader list");
+	EXPECT_ERR(hold_frame(c, false, &a), ENOSPC, "an additional reader is refused");
+	while (n)
+		close(readers[--n]);
+	EXPECT_OK(hold_frame(c, false, &a), "first reader holds the frame");
+	before = count_fds();
+	EXPECT_ERR(hold_frame(c, true, &stale), EBUSY, "only one outstanding hold per file");
+	CHECK(count_fds() == before, "failed held acquire installed no descriptors");
+	EXPECT_OK(hold_frame(second, true, &b), "colour acquire holds the same frame");
+	CHECK(a.sequence == b.sequence && a.hold_id != b.hold_id, "distinct receipts");
+	EXPECT_ERR(return_frame(second, &a), ESTALE, "another reader cannot return our frame");
+	stale = a;
+	stale.sequence++;
+	EXPECT_ERR(return_frame(c, &stale), ESTALE, "wrong sequence leaves the hold intact");
+	stale = a;
+	stale.reserved[0] = 1;
+	EXPECT_ERR(return_frame(c, &stale), EINVAL, "reserved release input refused");
+	CHECK(!get_metrics(owner, &m) && m.active_frame_holds == 2, "both holds remain");
+	CHECK(!return_frame(c, &a) && !a.result_flags, "first reader completes normally");
+	EXPECT_ERR(return_frame(c, &a), ESTALE, "a release cannot be replayed");
+	EXPECT_OK(hold_frame(c, false, &stale), "reacquire the same sequence");
+	EXPECT_ERR(return_frame(c, &a), ESTALE, "old receipt cannot release the new read");
+	EXPECT_OK(return_frame(c, &stale), "release the new read");
+	EXPECT_OK(pipe_flip(card, 0), "flip completes even if the last reader never releases");
+	CHECK(!get_metrics(owner, &after) && !after.active_frame_holds &&
+	      after.expired_hold_count == m.expired_hold_count + 1 &&
+	      after.deferred_flip_count == m.deferred_flip_count + 1,
+	      "one extra vblank, one expired reader");
+	CHECK(!return_frame(second, &b) && b.result_flags == HERMES_KMS_RELEASE_FRAME_EXPIRED,
+	      "late reader must discard the frame");
+	EXPECT_OK(hold_frame(c, false, &a), "session token holds");
+	EXPECT_OK(hold_frame(second, false, &b), "consumer token holds");
+	EXPECT_OK(token_op(owner, HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN, token, NULL),
+		  "revoke the second reader");
+	EXPECT_ERR(return_frame(second, &b), EACCES, "revoked reader loses release access");
+	CHECK(!get_metrics(owner, &m) && m.active_frame_holds == 1, "only the first hold remains");
+	EXPECT_OK(unbind(c), "unbind cancels the first hold");
+	CHECK(!get_metrics(owner, &m) && !m.active_frame_holds, "no orphan on unbind");
+	CHECK(!bind(c, &t) && !hold_frame(c, false, &a), "bind and hold before close");
+	close(c);
+	c = -1;
+	CHECK(!get_metrics(owner, &m) && !m.active_frame_holds, "last close drops the hold");
+	CHECK(!bind(second, &t) && !hold_frame(second, true, &b) &&
+	      !hold_frame(owner, false, &a), "bound and owner holds coexist");
+	EXPECT_OK(session_op(owner, HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS, NULL),
+		  "revoke every binding");
+	CHECK(!get_metrics(owner, &m) && m.active_frame_holds == 1,
+	      "revoking bindings preserves the owner's hold");
+	pipe_dark(card, 0);
+	CHECK(!return_frame(owner, &a) && a.result_flags == HERMES_KMS_RELEASE_FRAME_EXPIRED,
+	      "a CRTC disable invalidates the read");
+	CHECK(!get_metrics(owner, &m) && !m.active_frame_holds, "disable leaves no holds");
+out:
+	pipe_dark(card, 0);
+	if (c >= 0)
+		close(c);
+	close(second);
 	close(owner);
 }
 
@@ -2065,6 +2182,15 @@ static void *stress_consumer(void *arg)
 			} else {
 				stress_unexpected(s, "BIND", errno);
 			}
+		} else if (r < 37) {
+			struct drm_hermes_kms_release_frame receipt;
+
+			if (!hold_frame(fd, r & 1, &receipt)) {
+				if (return_frame(fd, &receipt) && errno != EACCES)
+					stress_unexpected(s, "RELEASE_FRAME", errno);
+			} else if (!allowed(errno, acquire_errors)) {
+				stress_unexpected(s, "ACQUIRE_FRAME with hold", errno);
+			}
 		} else if (r < 55) {
 			struct drm_hermes_kms_acquire_frame frame;
 
@@ -2264,6 +2390,7 @@ static void phase_stress(void)
 			     after[0].consumer_token_revoke_count -
 					     before[0].consumer_token_revoke_count ==
 				     atomic_load(&s->token_revokes);
+		CHECK(!after[o].active_frame_holds, "output %u has no holds after stress", o);
 		CHECK(ok, "output %u's binding counters match what the threads did", o);
 		if (!ok)
 			fprintf(stderr,
@@ -2339,6 +2466,7 @@ static void *hammer_main(void *arg)
 static void phase_removal(void)
 {
 	struct card card = { .comp = -1 };
+	struct drm_hermes_kms_release_frame receipt = {0};
 	struct drm_hermes_kms_acquire_frame frame;
 	struct drm_hermes_kms_identity identity = { 0 };
 	struct waiter consumer_waiter, owner_waiter;
@@ -2421,6 +2549,7 @@ static void phase_removal(void)
 	pthread_create(&hammer.thread, NULL, hammer_main, &hammer);
 	sleep_ms(100);
 
+	EXPECT_OK(hold_frame(c, false, &receipt), "hold the current frame across device removal");
 	/* Unmap the compositor's own buffers: removal tears those mappings down. */
 	for (int b = 0; b < 2; b++) {
 		munmap(card.pipe[0].map[b], card.pipe[0].size[b]);
@@ -2441,6 +2570,7 @@ static void phase_removal(void)
 	      "a thread acquiring through the removal ends on ENODEV (%lu acquired%s%s)",
 	      hammer.acquired, hammer.unexpected ? ", then " : "",
 	      hammer.unexpected ? strerror(hammer.unexpected) : "");
+	EXPECT_ERR(return_frame(c, &receipt), ENODEV, "removed device rejects a late release");
 	EXPECT_ERR(status_ok(c), ENODEV, "every later call is refused with ENODEV");
 	EXPECT_ERR(set_output(owner, &MODE_A, NULL), ENODEV, "including the owner's");
 	EXPECT_ERR(try_acquire(c), ENODEV, "and acquiring");
@@ -2481,6 +2611,7 @@ static const struct {
 	{ "public", phase_public },
 	{ "forgery", phase_forgery },
 	{ "reserved", phase_reserved },
+	{ "holds", phase_holds },
 	{ "outputs", phase_outputs },
 	{ "devices", phase_devices },
 	{ "descriptors", phase_descriptors },

@@ -20,7 +20,8 @@
  * The consumer reads that number back when it has acquired the frame and
  * again --read-us later, as long as reading the frame would take it: a change
  * means the compositor started on the next frame before the consumer was
- * done. Nothing tells the compositor that a consumer still reads a buffer.
+ * done. With --hold the consumer requests one extra vblank of protection
+ * and checks that every overwrite was reported as expired.
  *
  * --source dumb scans out buffers the driver allocated, as a compositor
  * rendering on the CPU does. --source udmabuf scans out buffers imported
@@ -67,6 +68,7 @@ struct options {
 	unsigned int width;
 	unsigned int height;
 	uint32_t millihz;
+	bool hold;
 	enum source source;
 	const char *json;
 	bool require_reuse;
@@ -112,6 +114,7 @@ struct bench {
 	/* Written by the producer, read once both threads have ended. */
 	uint64_t flips;
 	struct samples interval;
+	struct samples flip_latency;
 	int producer_errno;
 	const char *producer_failure;
 
@@ -128,6 +131,9 @@ struct bench {
 	uint64_t first_exports;
 	uint64_t reused;
 	uint64_t reexported;
+	uint64_t expired;
+	uint64_t unreported;
+	uint64_t deferred;
 	uint64_t overwritten_before;
 	uint64_t overwritten_during;
 	uint64_t cpu_ns;
@@ -149,6 +155,7 @@ static void usage(FILE *out, const char *argv0)
 		"  --seconds N         duration (default 10)\n"
 		"  --json FILE         also append the results to FILE, as one JSON object\n"
 		"  --require-reuse     fail when a framebuffer came back as a new DMA-BUF\n"
+		"  --hold              request bounded retention until RELEASE_FRAME (2+ buffers)\n"
 		"  --read-us N         how long the consumer reads each frame (default 0)\n"
 		"\n"
 		"Stages, each timed on its own:\n"
@@ -156,7 +163,8 @@ static void usage(FILE *out, const char *argv0)
 		"  wakeup    frame published -> the consumer's WAIT_FRAME returned\n"
 		"  acquire   the ACQUIRE_FRAME ioctl, with a DMA-BUF and a sync_file\n"
 		"  fence     the sync_file signalling (poll)\n"
-		"  release   closing the descriptors ACQUIRE_FRAME returned\n"
+		"  release   optional RELEASE_FRAME and closing the descriptors\n"
+		"  flip      submission until the producer handles the event\n"
 		"  interval  between page-flip completion events\n",
 		argv0, MAX_BUFFERS);
 }
@@ -238,6 +246,7 @@ static int parse_options(int argc, char **argv, struct options *opt)
 		{ "seconds", required_argument, NULL, 't' },
 		{ "json", required_argument, NULL, 'j' },
 		{ "require-reuse", no_argument, NULL, 'r' },
+		{ "hold", no_argument, NULL, 'H' },
 		{ "read-us", required_argument, NULL, 'u' },
 		{ "help", no_argument, NULL, 'h' },
 		{ 0 },
@@ -269,6 +278,9 @@ static int parse_options(int argc, char **argv, struct options *opt)
 			else
 				return -1;
 			break;
+		case 'H':
+			opt->hold = true;
+			break;
 		case 'm':
 			if (!hermes_parse_mode(optarg, &opt->width, &opt->height,
 					       &opt->millihz) ||
@@ -296,7 +308,7 @@ static int parse_options(int argc, char **argv, struct options *opt)
 			return -1;
 		}
 	}
-	return optind == argc ? 0 : -1;
+	return optind == argc && (!opt->hold || opt->buffers > 1) ? 0 : -1;
 }
 
 static bool is_hermes(int fd)
@@ -543,7 +555,9 @@ static void *producer(void *arg)
 		uint64_t event_ns = 0;
 		struct pollfd p = { .fd = b->fd, .events = POLLIN };
 
-		atomic_store(&b->submitted[k % RING].ns, now_ns());
+		uint64_t submitted = now_ns();
+
+		atomic_store(&b->submitted[k % RING].ns, submitted);
 		atomic_store_explicit(&b->submitted[k % RING].flip, k,
 				      memory_order_release);
 		/* Draw flip k into the buffer the flip before last let go of. */
@@ -555,7 +569,7 @@ static void *producer(void *arg)
 			break;
 		}
 		while (!event_ns) {
-			int ret = poll(&p, 1, 1000);
+			int ret = poll(&p, 1, 3000);
 
 			if (ret < 0 && errno == EINTR)
 				continue;
@@ -566,6 +580,7 @@ static void *producer(void *arg)
 			}
 			drmHandleEvent(b->fd, &events);
 		}
+		sample(&b->flip_latency, now_ns() - submitted);
 		if (last_event)
 			sample(&b->interval, event_ns - last_event);
 		last_event = event_ns;
@@ -664,6 +679,8 @@ static void *consumer(void *arg)
 		frame.sync_file_fd = -1;
 		frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF |
 			      HERMES_KMS_FRAME_REQUEST_SYNC_FILE;
+		if (b->opt.hold)
+			frame.flags |= HERMES_KMS_FRAME_REQUEST_HOLD;
 		start = now_ns();
 		if (ioctl(b->fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame)) {
 			/* A flip landed during the acquire: the contract is to retry. */
@@ -708,15 +725,36 @@ static void *consumer(void *arg)
 				;
 			sample(&b->fence, now_ns() - start);
 		}
-		read_frame(b, &frame);
+		uint64_t before = b->overwritten_before + b->overwritten_during;
 
+		read_frame(b, &frame);
 		start = now_ns();
+		if (b->opt.hold) {
+			struct drm_hermes_kms_release_frame release = {
+				.sequence = frame.sequence,
+				.hold_id = frame.hold_id,
+			};
+
+			if (!(frame.flags & HERMES_KMS_FRAME_HELD) || !frame.hold_id) {
+				b->consumer_failure = "missing hold receipt";
+				b->consumer_errno = EPROTO;
+			} else if (ioctl(b->fd, DRM_IOCTL_HERMES_KMS_RELEASE_FRAME, &release)) {
+				b->consumer_failure = "RELEASE_FRAME";
+				b->consumer_errno = errno;
+			} else if (release.result_flags & HERMES_KMS_RELEASE_FRAME_EXPIRED) {
+				b->expired++;
+			} else if (before != b->overwritten_before + b->overwritten_during) {
+				b->unreported++;
+			}
+		}
 		for (int i = 0; i < 4; i++)
 			if (frame.dma_buf_fd[i] >= 0)
 				close(frame.dma_buf_fd[i]);
 		if (frame.sync_file_fd >= 0)
 			close(frame.sync_file_fd);
 		sample(&b->release, now_ns() - start);
+		if (b->consumer_failure)
+			break;
 	}
 	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &cpu_end);
 	b->cpu_ns = (uint64_t)(cpu_end.tv_sec - cpu_start.tv_sec) * 1000000000ull +
@@ -763,13 +801,14 @@ static void json_string(FILE *out, const char *s)
 static void report(struct bench *b, double elapsed, FILE *json)
 {
 	static const char *const names[] = {
-		"commit", "wakeup", "acquire", "fence", "release", "interval",
+		"commit", "wakeup", "acquire", "fence", "release", "interval", "flip",
 	};
 	struct samples *sets[] = {
 		&b->commit, &b->wakeup, &b->acquire, &b->fence, &b->release,
-		&b->interval,
+		&b->interval, &b->flip_latency,
 	};
-	struct summary sums[6];
+	enum { stages = sizeof(sets) / sizeof(sets[0]) };
+	struct summary sums[stages];
 	struct utsname uts;
 	char cpu[128];
 	double cpu_us = b->frames ? b->cpu_ns / 1000.0 / (double)b->frames : 0;
@@ -779,7 +818,7 @@ static void report(struct bench *b, double elapsed, FILE *json)
 
 	uname(&uts);
 	cpu_model(cpu, sizeof(cpu));
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < stages; i++)
 		sums[i] = summarize(sets[i]);
 
 	if (json) {
@@ -803,12 +842,16 @@ static void report(struct bench *b, double elapsed, FILE *json)
 		fprintf(json, ",\"dmabuf\":{\"first\":%" PRIu64 ",\"reused\":%" PRIu64
 			      ",\"new\":%" PRIu64 "}",
 			      b->first_exports, b->reused, b->reexported);
+		fprintf(json, ",\"millihz\":%u,\"hold\":%s,\"expired\":%" PRIu64
+			      ",\"deferred_flips\":%" PRIu64 ",\"unreported\":%" PRIu64,
+			b->opt.millihz, b->opt.hold ? "true" : "false", b->expired,
+			b->deferred, b->unreported);
 		fprintf(json, ",\"read_us\":%u,\"overwritten\":{\"before_read\":%" PRIu64
 			      ",\"during_read\":%" PRIu64 "}",
 			b->opt.read_us, b->overwritten_before, b->overwritten_during);
 		fprintf(json, ",\"consumer_cpu_us_per_frame\":%.2f,\"nominal_interval_us\":%.1f",
 			      cpu_us, period_us);
-		for (int i = 0; i < 6; i++)
+		for (int i = 0; i < stages; i++)
 			fprintf(json, ",\"%s_us\":{\"n\":%zu,\"p50\":%.1f,\"p95\":%.1f,\"p99\":%.1f,\"max\":%.1f}",
 				      names[i], sums[i].count, sums[i].p50, sums[i].p95,
 				      sums[i].p99, sums[i].max);
@@ -829,7 +872,7 @@ static void report(struct bench *b, double elapsed, FILE *json)
 	       elapsed, b->flips, b->frames, b->missed, b->stale);
 	printf("\n  %-9s %9s %9s %9s %9s  (microseconds)\n", "stage", "p50", "p95",
 	       "p99", "max");
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < stages; i++)
 		printf("  %-9s %9.1f %9.1f %9.1f %9.1f\n", names[i], sums[i].p50,
 		       sums[i].p95, sums[i].p99, sums[i].max);
 	printf("  (nominal interval %.1f)\n\n", period_us);
@@ -837,6 +880,10 @@ static void report(struct bench *b, double elapsed, FILE *json)
 	printf("  DMA-BUFs      %" PRIu64 " acquires got the framebuffer's earlier DMA-BUF, %" PRIu64
 	       " a new one (%" PRIu64 " first exports)\n",
 	       b->reused, b->reexported, b->first_exports);
+	if (b->opt.hold)
+		printf("  holds         %" PRIu64 " flips deferred, %" PRIu64
+		       " expired, %" PRIu64 " unreported overwrites\n",
+		       b->deferred, b->expired, b->unreported);
 	printf("  overwritten   %" PRIu64 " frames while read for %u us, %" PRIu64
 	       " before the read began\n",
 	       b->overwritten_during, b->opt.read_us, b->overwritten_before);
@@ -846,8 +893,9 @@ int main(int argc, char **argv)
 {
 	struct bench *b = calloc(1, sizeof(*b));
 	struct drm_hermes_kms_set_output output = { 0 };
-	struct drm_hermes_kms_wait_frame wait = { .timeout_ms = 1000 };
 	struct drm_hermes_kms_caps caps = { 0 };
+	struct drm_hermes_kms_metrics baseline = { 0 }, final = { 0 };
+	struct drm_hermes_kms_wait_frame wait = { .timeout_ms = 1000 };
 	pthread_t producer_thread, consumer_thread;
 	FILE *json = NULL;
 	size_t capacity;
@@ -865,6 +913,7 @@ int main(int argc, char **argv)
 	}
 	capacity = (size_t)b->opt.seconds * (b->opt.millihz / 1000 + 10) + 64;
 	if (!samples_init(&b->interval, capacity) ||
+	    !samples_init(&b->flip_latency, capacity) ||
 	    !samples_init(&b->commit, capacity) ||
 	    !samples_init(&b->wakeup, capacity) ||
 	    !samples_init(&b->acquire, capacity) ||
@@ -885,6 +934,7 @@ int main(int argc, char **argv)
 	output.width = b->opt.width;
 	output.height = b->opt.height;
 	if (ioctl(b->fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) ||
+	    (b->opt.hold && !(caps.flags & HERMES_KMS_CAP_RELEASE_FRAME)) ||
 	    (b->opt.millihz % 1000 && !(caps.flags & HERMES_KMS_CAP_REFRESH_MILLIHZ))) {
 		fprintf(stderr, "capture-bench: requested driver capability unavailable\n");
 		goto out;
@@ -917,6 +967,10 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	b->base_sequence = wait.sequence;
+	if (b->opt.hold && ioctl(b->fd, DRM_IOCTL_HERMES_KMS_GET_METRICS, &baseline)) {
+		fail("GET_METRICS before capture");
+		goto out;
+	}
 
 	started = now_ns();
 	if (pthread_create(&consumer_thread, NULL, consumer, b)) {
@@ -942,6 +996,18 @@ int main(int argc, char **argv)
 		fail(b->producer_failure ? b->producer_failure : b->consumer_failure);
 		goto out;
 	}
+	if (b->opt.hold) {
+		if (ioctl(b->fd, DRM_IOCTL_HERMES_KMS_GET_METRICS, &final)) {
+			fail("GET_METRICS after capture");
+			goto out;
+		}
+		b->deferred = final.deferred_flip_count - baseline.deferred_flip_count;
+		if (final.active_frame_holds || final.expired_hold_count -
+		    baseline.expired_hold_count != b->expired) {
+			fprintf(stderr, "capture-bench: hold accounting mismatch\n");
+			goto out;
+		}
+	}
 	if (b->opt.json) {
 		json = fopen(b->opt.json, "a");
 		if (!json) {
@@ -954,7 +1020,7 @@ int main(int argc, char **argv)
 		fail(b->opt.json);
 		goto out;
 	}
-	status = 0;
+	status = b->unreported ? 1 : 0;
 	if (!b->frames) {
 		fprintf(stderr, "capture-bench: no frame was captured\n");
 		status = 1;

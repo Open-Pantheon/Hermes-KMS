@@ -270,6 +270,8 @@ static int print_caps(int fd)
 	       (caps.flags & HERMES_KMS_CAP_SDR_ONLY_OUTPUT) ? "true" : "false");
 	printf("consumer_tokens=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_CONSUMER_TOKENS) ? "true" : "false");
+	printf("release_frame=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_RELEASE_FRAME) ? "true" : "false");
 	printf("refresh_millihz=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_REFRESH_MILLIHZ) ? "true" : "false");
 	printf("dmabuf_export_planned=%s\n",
@@ -290,6 +292,9 @@ static int print_metrics(int fd)
 
 	printf("frame_sequence=%llu\n", (unsigned long long)metrics.frame_sequence);
 	printf("frame_update_count=%llu\n", (unsigned long long)metrics.frame_update_count);
+	printf("active_frame_holds=%llu\n", (unsigned long long)metrics.active_frame_holds);
+	printf("deferred_flip_count=%llu\n", (unsigned long long)metrics.deferred_flip_count);
+	printf("expired_hold_count=%llu\n", (unsigned long long)metrics.expired_hold_count);
 	printf("acquire_count=%llu\n", (unsigned long long)metrics.acquire_count);
 	printf("acquire_no_frame_count=%llu\n", (unsigned long long)metrics.acquire_no_frame_count);
 	printf("dmabuf_export_count=%llu\n", (unsigned long long)metrics.dmabuf_export_count);

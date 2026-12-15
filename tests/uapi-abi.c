@@ -28,7 +28,7 @@
 	_Static_assert((unsigned long)(name) == (value), \
 		       "unexpected encoded ioctl value: " #name)
 
-_Static_assert(HERMES_KMS_UAPI_VERSION == 17,
+_Static_assert(HERMES_KMS_UAPI_VERSION == 18,
 	       "update the ABI test when intentionally changing the UAPI");
 
 /*
@@ -146,7 +146,8 @@ ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, offset, 68);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, dma_buf_fd, 84);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, sync_file_fd, 100);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, damage_x1, 108);
-ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, reserved, 128);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, hold_id, 128);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, reserved, 136);
 
 ASSERT_SIZE(struct drm_hermes_kms_wait_frame, 96);
 ASSERT_OFFSET(struct drm_hermes_kms_wait_frame, timeout_ms, 40);
@@ -186,7 +187,10 @@ ASSERT_OFFSET(struct drm_hermes_kms_metrics,
 	      cross_session_buffer_export_count, 232);
 ASSERT_OFFSET(struct drm_hermes_kms_metrics, consumer_token_issue_count, 240);
 ASSERT_OFFSET(struct drm_hermes_kms_metrics, consumer_token_revoke_count, 248);
-ASSERT_OFFSET(struct drm_hermes_kms_metrics, reserved, 256);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, active_frame_holds, 256);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, deferred_flip_count, 264);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, expired_hold_count, 272);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, reserved, 280);
 
 ASSERT_SIZE(struct drm_hermes_kms_session_access, 72);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, token, 0);
@@ -239,6 +243,17 @@ ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame2, color, 176);
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2,
              DRM_HERMES_KMS_ACQUIRE_FRAME2, _IOC_READ | _IOC_WRITE, 224,
              0xc0e0644cUL);
+
+_Static_assert(HERMES_KMS_CAP_RELEASE_FRAME == (1ULL << 22), "release capability moved");
+_Static_assert(HERMES_KMS_FRAME_REQUEST_HOLD == (1ULL << 7), "hold request moved");
+_Static_assert(HERMES_KMS_FRAME_HELD == (1ULL << 8), "held flag moved");
+_Static_assert(HERMES_KMS_RELEASE_FRAME_EXPIRED == 1, "expiry flag moved");
+ASSERT_SIZE(struct drm_hermes_kms_release_frame, 32);
+ASSERT_OFFSET(struct drm_hermes_kms_release_frame, hold_id, 8);
+ASSERT_OFFSET(struct drm_hermes_kms_release_frame, result_flags, 20);
+ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_RELEASE_FRAME,
+	     DRM_HERMES_KMS_RELEASE_FRAME, _IOC_READ | _IOC_WRITE, 32,
+	     0xc020644dUL);
 
 int main(void)
 {
