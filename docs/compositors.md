@@ -20,17 +20,12 @@ scanned out 10-bit `XR30` with HDR metadata on a Hermes-KMS session card.
 
 ## KWin
 
-Stock KWin renders a Hermes-KMS card in software or copies every frame through
-the CPU into an 8-bit buffer. Two KWin rules cause this:
-
-- `GpuManager::findCompatibleRenderDevice` pairs a platform-bus KMS device only
-  with a platform render device, so a Hermes-KMS card never gets the GPU as its
-  render device.
-- Without one, KWin's multi-GPU path falls back to a CPU copy, which only
-  supports 8 bits per colour.
-
-The result is an 8-bit frame on the card even when HDR is on. The same applies
-to other virtual displays (EVDI, VKMS-derived drivers).
+On the tested PCI GPU, stock KWin 6.8 can render in software or copy the
+composited frame through the CPU. Its platform-device matching rule excludes
+the PCI GPU as the Hermes-KMS card's local renderer. The CPU copy path only
+supports 8 bits per colour, even with HDR enabled. See the
+[upstream investigation](kwin-gpu-pairing.md) for the allocation and import
+paths, multi-card enumeration and the differences on KWin master.
 
 `/usr/lib/hermes-kms/libhermes-kms-gpu-pair.so` fixes this inside KWin. It is
 loaded with `LD_PRELOAD` and acts only on Hermes-KMS cards:

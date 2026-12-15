@@ -92,6 +92,11 @@ subject to change between minor releases.
   `tools/hermes_session.h` wraps the three operations, and
   `hermes-kmsctl hold --control` accepts `issue PATH`, `query ID` and
   `revoke-token ID`. The session isolation and lifecycle tests cover them.
+- `docs/kwin-gpu-pairing.md` records why stock KWin renders a Hermes-KMS card
+  in software or copies its frames through the CPU at 8 bits per colour, what
+  KWin 6.8 and master would need to allocate the card's output on the
+  rendering GPU, and that libdrm folds several Hermes-KMS cards into one
+  device. The KWin preload stays the supported path for 10-bit output.
 
 ### Changed
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten
