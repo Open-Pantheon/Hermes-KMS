@@ -46,6 +46,14 @@ subject to change between minor releases.
   whenever the monitor offers it. Changing the flag on a connected output
   re-probes the connector and sends a hotplug. Older drivers reject the flag
   with `-EINVAL`.
+- `scripts/vm-run-tests.sh` runs the GPU-less validation scripts, each in its
+  own virtme-ng guest, and fails a test when the guest kernel printed a
+  warning, a lockdep report or a sanitizer report during it. CI runs it on a
+  kernel built with KASAN, UBSAN, lockdep and kmemleak
+  (`scripts/vm-build-kernel.sh`), so the module is now loaded and exercised on
+  every pull request.
+
+### Changed
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten
   bits with HDR and eight with SDR. The compositor selects the active mode,
   and `hdr_enable=0` requests the previous SDR advertisement.
@@ -62,6 +70,10 @@ subject to change between minor releases.
   not kernel reports failed them: ACPI's "Warning: Processor Platform Limit
   event" notice, or `debug` in a path on the kernel command line. They now
   match the kernel's own reports, which are upper case (`WARNING:`, `BUG:`).
+- `vm-access-unload-test.sh` reloads the module through `modprobe`, so on a
+  host with Hermes-KMS installed it tested the installed module instead of
+  the one being built. Guests started by `vm-run-tests.sh` see only the
+  module under test.
 - `vm-systemd-broker-test.sh` waits up to ten seconds for the broker's socket
   instead of one, which a slow guest needed.
 - A connector's status in sysfs follows the output when it is connected or

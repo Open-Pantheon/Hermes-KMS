@@ -309,6 +309,64 @@ jobs:
           make -j2 KDIR="$kdir" KERNELRELEASE="$kver" modules
           test -f kernel/hermes-kms/hermes_kms.ko
 
+  # Loads the module and runs the disposable-guest tests in virtme-ng
+  # guests, on a kernel built with KASAN, UBSAN, lockdep and kmemleak. A test
+  # that passes while the kernel reports a problem fails.
+  vm-tests:
+    name: Guest tests on Linux ${{ matrix.kernel }} with sanitizers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ['7.3.9']
+    env:
+      KERNEL: ${{ matrix.kernel }}
+      KERNEL_TREE: ${{ github.workspace }}/../linux
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install the guest, kernel build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            bc bison build-essential busybox-static cpio flex libelf-dev libssl-dev \
+            qemu-system-x86 virtiofsd \
+            edid-decode labwc libdrm-dev libdrm-tests libegl-dev libgbm-dev \
+            libgl-dev libva-dev pkg-config python3 seatd udev weston
+          pipx install virtme-ng==1.42
+
+      - name: Let the guests use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm-for-guests.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Restore the debug kernel
+        id: kernel-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.KERNEL_TREE }}
+          key: vm-kernel-${{ matrix.kernel }}-${{ hashFiles('scripts/vm-debug.config') }}-vng-1.42
+
+      - name: Build the debug kernel
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        run: bash scripts/vm-build-kernel.sh "$KERNEL" "$KERNEL_TREE"
+
+      - name: Run the guest tests
+        run: scripts/vm-run-tests.sh --kernel "$KERNEL_TREE"
+
+      - name: Keep the guest logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vm-tests-linux-${{ matrix.kernel }}
+          path: build/vm-tests/
+          if-no-files-found: ignore
+
   native-deb-packages:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

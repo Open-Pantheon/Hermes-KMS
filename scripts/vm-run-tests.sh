@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Run the disposable-guest tests, each in its own virtme-ng guest.
+#
+# Every test boots a fresh guest, so a test that leaves the module loaded
+# or the kernel tainted cannot affect the next one. Inside the guest,
+# scripts/vm-guest-run.sh fails a test that passed while the kernel printed
+# a warning, a lockdep report or a sanitizer report.
+#
+#   scripts/vm-run-tests.sh                    # the running kernel, every test it can run
+#   scripts/vm-run-tests.sh --kernel DIR       # a kernel tree built with vng --build
+#   scripts/vm-run-tests.sh configfs hdr       # only these tests
+#   scripts/vm-run-tests.sh --list
+#
+# The module and the test tools are built here, against the kernel the
+# guests boot. Logs and each guest's kernel log go to build/vm-tests.
+set -euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO"
+
+# name | host commands the test needs | extra vng options
+# Tests that need a GPU or a full desktop (test-driver-zero-copy.sh,
+# vm-cursor-gnome-test.sh) are not here.
+TESTS=(
+	"access-unload|python3 udevadm|"
+	"configfs|modetest edid-decode udevadm|"
+	"connector-status||"
+	"export-stress|cc|"
+	"hdr|modetest edid-decode|"
+	"hdr-capture||"
+	"multi-device|modetest|"
+	"multi-output|modetest|"
+	"sdr-only||"
+	"session-lifecycle|cc pkg-config|"
+	"session-pool|seatd udevadm|"
+	"uapi-v7-compat|cc|"
+	"multi-compositor|weston seatd|"
+	"wlroots|labwc seatd|"
+	"pacing|cc|"
+	"setup-helper|python3 seatd|"
+	"systemd-broker|seatd|--systemd"
+)
+
+usage()
+{
+	sed -n '/^#   /s/^#   //p' "$0"
+	exit "${1:-0}"
+}
+
+kernel=
+log_dir="$REPO/build/vm-tests"
+selected=()
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--kernel) kernel=$(cd "$2" && pwd); shift ;;
+	--logs) log_dir=$2; shift ;;
+	--list)
+		for entry in "${TESTS[@]}"; do printf '%s\n' "${entry%%|*}"; done
+		exit 0
+		;;
+	-h | --help) usage ;;
+	-*) usage 2 >&2 ;;
+	*) selected+=("$1") ;;
+	esac
+	shift
+done
+
+for name in "${selected[@]}"; do
+	found=0
+	for entry in "${TESTS[@]}"; do
+		[ "${entry%%|*}" = "$name" ] && found=1
+	done
+	[ "$found" -eq 1 ] || { printf 'unknown test: %s (see --list)\n' "$name" >&2; exit 2; }
+done
+
+command -v vng >/dev/null || { printf 'virtme-ng (vng) is required\n' >&2; exit 1; }
+[ -w /dev/kvm ] || printf 'warning: no access to /dev/kvm; guests will be slow\n' >&2
+
+if [ -n "$kernel" ]; then
+	kdir=$kernel
+	run=(vng --run "$kernel")
+else
+	kdir="/lib/modules/$(uname -r)/build"
+	run=(vng --run)
+fi
+[ -d "$kdir" ] || { printf 'no kernel build tree at %s\n' "$kdir" >&2; exit 1; }
+kernel_release=$(make -s -C "$kdir" kernelrelease)
+
+printf '==> building the module and tools for %s\n' "$kernel_release"
+make -s KDIR="$kdir" clean >/dev/null
+make -s -j"$(nproc)" KDIR="$kdir" KERNELRELEASE="$kernel_release" modules
+make -s -j"$(nproc)" tools tests/hdr-capture
+
+rm -rf -- "$log_dir"
+mkdir -p "$log_dir"
+
+# Some kernels (CachyOS's, for one) hang early in boot on QEMU's microvm
+# machine, and q35 boots them. A guest boots the host's root
+# filesystem, so a Hermes-KMS installed on the host would be loaded at
+# boot: the blacklist keeps it out. The guest's /lib/modules is a throwaway
+# overlay, where vm-guest-run.sh puts the module built here in its place.
+run+=(--disable-microvm --memory 2G --cpus 4 --rwdir "$log_dir"
+	--overlay-rwdir /lib/modules --append modprobe.blacklist=hermes_kms)
+
+passed=() failed=() skipped=()
+for entry in "${TESTS[@]}"; do
+	IFS='|' read -r name needs options <<<"$entry"
+	if [ "${#selected[@]}" -gt 0 ]; then
+		wanted=0
+		for want in "${selected[@]}"; do
+			[ "$want" = "$name" ] && wanted=1
+		done
+		[ "$wanted" -eq 1 ] || continue
+	fi
+	missing=()
+	for cmd in $needs; do
+		command -v "$cmd" >/dev/null || missing+=("$cmd")
+	done
+	if [ "${#missing[@]}" -gt 0 ]; then
+		printf -- '--- %s: skipped, needs %s\n' "$name" "${missing[*]}"
+		skipped+=("$name")
+		continue
+	fi
+
+	printf -- '--- %s\n' "$name"
+	script="scripts/vm-$name-test.sh"
+	[ -f "$script" ] || script="scripts/vm-$name.sh"
+	# shellcheck disable=SC2086
+	if "${run[@]}" $options --exec "bash scripts/vm-guest-run.sh '$log_dir' '$script'" \
+		>"$log_dir/$name.log" 2>&1; then
+		passed+=("$name")
+		printf '    pass\n'
+	else
+		failed+=("$name")
+		printf '    FAIL (%s)\n' "$log_dir/$name.log"
+		tail -n 25 "$log_dir/$name.log" | sed 's/^/    | /'
+	fi
+done
+
+printf '\n%s on %s: %d passed, %d failed, %d skipped\n' \
+	"$(basename "$0")" "$kernel_release" "${#passed[@]}" "${#failed[@]}" "${#skipped[@]}"
+[ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[*]}"; exit 1; }

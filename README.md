@@ -601,6 +601,22 @@ sudo make install-dev-udev   # then log out/in once if KWin already opened the c
 `scripts/test-driver-zero-copy.sh` automates this: it reloads an isolated
 module, drives a `modetest` producer, and verifies the DMA-BUF/sync_file path.
 
+`scripts/vm-run-tests.sh` runs the validation scripts below that need no GPU
+or desktop, each in its own disposable [virtme-ng](https://github.com/arighi/virtme-ng)
+guest, so nothing is loaded on the host. It builds the module and tools for the
+kernel the guests boot, and fails a test when the guest kernel printed a
+warning, a lockdep report or a sanitizer report while it ran. CI runs it on a
+kernel built with KASAN, UBSAN, lockdep and kmemleak, which
+`scripts/vm-build-kernel.sh` builds locally as well:
+
+```bash
+scripts/vm-run-tests.sh                        # the running kernel
+scripts/vm-build-kernel.sh 7.3.9 ~/linux-debug  # about 5 GB while building
+scripts/vm-run-tests.sh --kernel ~/linux-debug configfs session-lifecycle
+```
+
+Logs, and each guest's kernel log, go to `build/vm-tests/`.
+
 Other validation scripts (run as root, in the virtme-ng VM or on the host):
 
 - `scripts/vm-access-unload-test.sh` — checks host/private render-node access,
