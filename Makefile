@@ -452,7 +452,7 @@ uninstall-dev-udev:
 	@printf 'removed Hermes-KMS development udev rules\n'
 
 clean-tools:
-	$(RM) tests/hdr-capture
+	$(RM) tests/hdr-capture tests/capture-bench
 	$(RM) tools/hermes-kmsctl/hermes-kmsctl
 	$(RM) tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair
 	$(RM) tools/hermes-kms-import-check/hermes-kms-import-check
@@ -478,8 +478,11 @@ clean: clean-tools
 
 .PHONY: check-hdr-build
 # Runtime execution is deliberately separate: it needs an isolated DRM master.
-check-hdr-build: tests/hdr-capture \
+check-hdr-build: tests/hdr-capture tests/capture-bench \
 	tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
 
 tests/hdr-capture: tests/hdr-capture.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
+	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
+
+tests/capture-bench: tests/capture-bench.c include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)

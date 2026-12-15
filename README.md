@@ -71,6 +71,8 @@ The compositor owns the card and the capture consumer only reads frames:
 An earlier KWin/720p measurement was ~8 us/frame for `ACQUIRE_FRAME` versus
 ~180 us/frame for EVDI's CPU copy. This measures acquisition overhead, not
 end-to-end streaming latency or every GPU/resolution combination.
+`tests/capture-bench` measures the driver's side of capture reproducibly; see
+[Local test commands](#local-test-commands).
 
 ## Using it in other projects
 
@@ -635,6 +637,20 @@ with the IGT release the results were recorded with:
 scripts/vm-build-igt.sh v2.6 ~/igt
 IGT_TESTS_DIR=~/igt/tests scripts/vm-run-tests.sh igt
 ```
+
+Its `capture-bench` test measures what capturing costs on the driver's side,
+with no GPU or compositor. `tests/capture-bench` is the compositor and the
+capture client at once: it flips between one, two or three buffers, allocated
+by the driver or imported from udmabuf as a GPU's would be, and gives
+percentiles for each step: the commit until the frame is published, the
+consumer's wakeup, `ACQUIRE_FRAME`, the fence and closing the descriptors. It
+also checks that each buffer keeps its DMA-BUF from frame to frame, so that a
+consumer imports it only once. The results are in
+`build/vm-tests/capture-bench.log`;
+numbers from a sanitizer kernel measure the sanitizers. For longer runs, or to
+keep results for comparison, run `scripts/vm-capture-bench.sh --seconds 10
+--json FILE` in a guest: each configuration is appended to `FILE` as a JSON
+object, with the kernel, CPU, mode and buffers it ran with.
 
 Other validation scripts (run as root, in the virtme-ng VM or on the host):
 

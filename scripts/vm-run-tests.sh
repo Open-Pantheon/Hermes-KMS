@@ -38,6 +38,7 @@ TESTS=(
 	"multi-compositor|weston seatd|"
 	"wlroots|labwc seatd|"
 	"pacing|cc|"
+	"capture-bench||"
 	"igt||"
 	"setup-helper|python3 seatd|"
 	"systemd-broker|seatd|--systemd"
@@ -91,7 +92,7 @@ kernel_release=$(make -s -C "$kdir" kernelrelease)
 printf '==> building the module and tools for %s\n' "$kernel_release"
 make -s KDIR="$kdir" clean >/dev/null
 make -s -j"$(nproc)" KDIR="$kdir" KERNELRELEASE="$kernel_release" modules
-make -s -j"$(nproc)" tools tests/hdr-capture
+make -s -j"$(nproc)" tools tests/hdr-capture tests/capture-bench
 
 rm -rf -- "$log_dir"
 mkdir -p "$log_dir"

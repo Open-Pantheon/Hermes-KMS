@@ -56,6 +56,12 @@ subject to change between minor releases.
   (`scripts/vm-igt-test.sh`), compared subtest by subtest with
   `tests/igt-expected.txt`. CI builds the IGT release the results were recorded
   with (`scripts/vm-build-igt.sh`).
+- `tests/capture-bench` measures what capture costs on the driver's side, with
+  no GPU: it flips between one to eight buffers, driver-allocated or imported,
+  and gives percentiles for the commit, the consumer's wakeup, `ACQUIRE_FRAME`,
+  the fence and closing the descriptors, plus whether each buffer kept its
+  DMA-BUF. `scripts/vm-capture-bench.sh` runs the standard configurations and
+  can record them as JSON; the guest tests run it as `capture-bench`.
 
 ### Changed
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten

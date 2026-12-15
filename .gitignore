@@ -22,6 +22,7 @@ tools/hermes-pixel-peek/hermes_pixel_peek
 tools/hermes-sysmem-import-check/hermes-sysmem-import-check
 tools/hermes-imported-scanout-test/hermes-imported-scanout-test
 tests/hdr-capture
+tests/capture-bench
 tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
 tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
 tools/hermes-kms-gpu-pair/test_gpu_pair
