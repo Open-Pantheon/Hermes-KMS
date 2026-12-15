@@ -180,7 +180,7 @@ else
 fi
 
 SPLAT="$(dmesg | tail -n +"$((DMESG_MARK + 1))" |
-	grep -iE 'BUG:|WARNING:|use-after-free|general protection' || true)"
+	grep -E 'BUG:|WARNING:|use-after-free|general protection' || true)"
 if [ -n "$SPLAT" ]; then
 	printf '### kernel splat during the run:\n%s\n' "$SPLAT" >&2
 	FAIL=1

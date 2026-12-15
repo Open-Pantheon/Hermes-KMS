@@ -200,7 +200,7 @@ STATUS_2="$("$CTL" --device "${CARDS[1]}" --session-file "${SESSION_FILES[1]}" s
 [ "$(printf '%s\n' "$STATUS_2" | value active)" = "1920x1080@60" ] ||
 	fail_with_logs "second compositor did not scan out at 1920x1080@60"
 
-if dmesg | grep -iE \
+if dmesg | grep -E \
 	'BUG:|WARNING:|RIP:|use-after-free|general protection|null pointer'; then
 	fail_with_logs "kernel splat detected"
 fi

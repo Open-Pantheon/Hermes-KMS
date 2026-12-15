@@ -55,7 +55,7 @@ for hz in 60 120 144; do
     | grep -oE "freq: [0-9.]+Hz" | sort | uniq -c | head -3
 
   echo "### dmesg check:"
-  dmesg | grep -iE "BUG:|WARNING:|RIP:|sleeping|irqs disabled|circular" | tail -5 \
+  dmesg | grep -E "BUG:|WARNING:|RIP:|sleeping|irqs disabled|circular" | tail -5 \
     || echo "### clean"
 
   rmmod hermes_kms && echo "### rmmod OK" || { echo "### rmmod FAILED"; break; }

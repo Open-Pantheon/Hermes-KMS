@@ -58,6 +58,10 @@ subject to change between minor releases.
   card's first opener until after publishing, so a compositor that started
   as soon as the session file appeared could be refused master (`EBUSY`)
   and then saw the output without modes.
+- The validation scripts' kernel log checks ignored case, so lines that are
+  not kernel reports failed them: ACPI's "Warning: Processor Platform Limit
+  event" notice, or `debug` in a path on the kernel command line. They now
+  match the kernel's own reports, which are upper case (`WARNING:`, `BUG:`).
 - A connector's status in sysfs follows the output when it is connected or
   disconnected. DRM only refreshed it on a probe, so a session card whose
   compositor had exited kept reading `connected` after its output was turned

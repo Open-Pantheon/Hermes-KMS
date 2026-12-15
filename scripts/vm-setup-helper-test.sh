@@ -194,7 +194,7 @@ if ! timeout -k 1s 5s rmmod hermes_kms; then
 else
 	LOADED_BY_TEST=0
 fi
-SPLAT="$(dmesg | tail -n +"$((DMESG_MARK + 1))" | grep -iE \
+SPLAT="$(dmesg | tail -n +"$((DMESG_MARK + 1))" | grep -E \
 	'BUG:|KASAN|use-after-free|WARNING:|RIP:|slab corruption|Redzone|Poison|refcount|general protection|null pointer' \
 	|| true)"
 if [ -n "$SPLAT" ]; then

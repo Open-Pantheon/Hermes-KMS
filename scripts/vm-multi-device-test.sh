@@ -215,7 +215,7 @@ if [ -z "$FB_1" ] || [ -z "$FB_2" ]; then
 	FAIL=1
 fi
 
-if dmesg | grep -iE \
+if dmesg | grep -E \
 	'BUG:|WARNING:|RIP:|use-after-free|general protection|null pointer'; then
 	printf 'FAIL: kernel splat detected\n' >&2
 	FAIL=1

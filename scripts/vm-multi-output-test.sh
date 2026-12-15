@@ -218,7 +218,7 @@ STATUS_2="$("$CTL" --session-file "$SESSION_2" status)"
 require_value "$STATUS_1" enabled false
 require_value "$STATUS_2" enabled true
 
-if dmesg | grep -iE \
+if dmesg | grep -E \
 	'BUG:|WARNING:|RIP:|use-after-free|general protection|null pointer'; then
 	printf 'FAIL: kernel splat detected\n' >&2
 	FAIL=1

@@ -428,9 +428,9 @@ rmdir "$CONFIGFS/runtime-only"
 rmmod hermes_kms
 LOADED_BY_TEST=0
 
-if dmesg | grep -qiE 'BUG:|WARNING:|use-after-free|general protection'; then
+if dmesg | grep -qE 'BUG:|WARNING:|use-after-free|general protection'; then
 	printf 'FAIL: kernel splat during the run\n' >&2
-	dmesg | grep -iE -A15 'BUG:|WARNING:|use-after-free|general protection' >&2
+	dmesg | grep -E -A15 'BUG:|WARNING:|use-after-free|general protection' >&2
 	FAIL=1
 fi
 

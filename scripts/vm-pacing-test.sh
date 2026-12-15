@@ -102,7 +102,7 @@ for hz in $RATES; do
 		rmmod_failed=1
 	fi
 	SPLAT="$(dmesg | tail -n +"$((DMESG_MARK + 1))" \
-	  | grep -iE 'BUG:|KASAN|use-after-free|WARNING:|RIP:|slab corruption|Redzone|Poison|refcount|general protection|null pointer|sleeping|irqs disabled|circular' \
+	  | grep -E 'BUG:|KASAN|use-after-free|WARNING:|RIP:|slab corruption|Redzone|Poison|refcount|general protection|null pointer|sleeping|irqs disabled|circular' \
 	  || true)"
 
   verdict="PASS"

@@ -77,7 +77,7 @@ rmmod hermes_kms 2>"$RMMOD_LOG" && { echo "### rmmod OK"; LOADED_BY_TEST=0; } \
 
 echo "### dmesg splat check (new lines, including unload):"
 SPLAT=$(dmesg | tail -n +"$((DMESG_MARK + 1))" \
-  | grep -iE "BUG:|KASAN|use-after-free|WARNING:|RIP:|slab corruption|Redzone|Poison|refcount|general protection|null pointer" \
+  | grep -E "BUG:|KASAN|use-after-free|WARNING:|RIP:|slab corruption|Redzone|Poison|refcount|general protection|null pointer" \
   || true)
 if [ -n "$SPLAT" ]; then
   echo "$SPLAT" | sed 's/^/###   /'; FAIL=1
