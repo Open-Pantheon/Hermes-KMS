@@ -633,6 +633,12 @@ writer, the returned fence is already signalled. The consumer must wait before
 sampling the DMA-BUF; synchronization does not replace encoder import
 validation.
 
+The fence orders the consumer after the write that produced the frame. Nothing
+orders the compositor's next write into the same buffer after the consumer's
+read: the compositor gets the buffer back when the flip replacing it completes.
+[buffer-lifetime.md](buffer-lifetime.md) measures that window and proposes a
+release contract.
+
 ## Low-latency frame wait
 
 `DRM_IOCTL_HERMES_KMS_WAIT_FRAME` is the stream-side pacing primitive. Userspace

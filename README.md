@@ -647,7 +647,9 @@ by the driver or imported from udmabuf as a GPU's would be, and gives
 percentiles for each step: the commit until the frame is published, the
 consumer's wakeup, `ACQUIRE_FRAME`, the fence and closing the descriptors. It
 also checks that each buffer keeps its DMA-BUF from frame to frame, so that a
-consumer imports it only once. The results are in
+consumer imports it only once, and with `--read-us` how long a consumer can
+read a frame before the compositor draws into its buffer again (see
+[buffer lifetime](docs/buffer-lifetime.md)). The results are in
 `build/vm-tests/capture-bench.log`;
 numbers from a sanitizer kernel measure the sanitizers. For longer runs, or to
 keep results for comparison, run `scripts/vm-capture-bench.sh --seconds 10

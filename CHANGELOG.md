@@ -62,6 +62,11 @@ subject to change between minor releases.
   the fence and closing the descriptors, plus whether each buffer kept its
   DMA-BUF. `scripts/vm-capture-bench.sh` runs the standard configurations and
   can record them as JSON; the guest tests run it as `capture-bench`.
+- `docs/buffer-lifetime.md` sets out what a consumer may assume about captured
+  buffers. It measures how long a consumer can read a frame before the
+  compositor draws into its buffer again (about one refresh period per
+  swapchain buffer), and proposes an opt-in, bounded release contract. The
+  UAPI is unchanged.
 
 ### Changed
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten

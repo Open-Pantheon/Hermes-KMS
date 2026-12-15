@@ -114,6 +114,11 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 - Real-host validation of separate cursor composition, including clipped cursor
   edges, hotspot placement, visibility transitions, and in-place image updates.
 - Compositor recovery handling beyond owner-fd disconnect and hotplug.
+- A release contract for captured buffers. Nothing tells the compositor that a
+  consumer still reads a buffer, so a consumer has about one refresh period per
+  swapchain buffer before the compositor may draw into it again.
+  [buffer-lifetime.md](buffer-lifetime.md) measures the window and proposes an
+  opt-in, bounded hold.
 
 ## Separate experiments
 
