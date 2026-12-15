@@ -79,10 +79,10 @@ command -v udevadm >/dev/null || {
 	printf 'udevadm is required\n' >&2
 	exit 3
 }
-command -v setfacl >/dev/null || {
-	printf 'setfacl is required for private render-node access (install acl)\n' >&2
+if ! command -v setfacl >/dev/null || ! command -v getfacl >/dev/null; then
+	printf 'setfacl and getfacl are required for private render-node access (install acl)\n' >&2
 	exit 3
-}
+fi
 [ -x /usr/lib/hermes-kms/hermes-kms-render-acl ] || {
 	printf 'Hermes-KMS core ACL helper is not installed; install the updated driver runtime first\n' >&2
 	exit 3
@@ -181,8 +181,40 @@ if [ "$running_session_devices" != "$SESSION_DEVICES" ] ||
 	exit 10
 fi
 
+if [ ! -e /sys/devices/platform/hermes-kms.0/hermes_kms_control_uid ]; then
+	printf 'configuration saved; reboot required to load a driver with output controller support\n'
+	exit 10
+fi
+
 udevadm trigger --subsystem-match=drm --action=change
 udevadm settle
+
+# settle waits for the queue to drain, even when a udev helper failed.
+# Verify the host and every private card before restarting the brokers.
+instance=0
+while [ "$instance" -le "$SESSION_DEVICES" ]; do
+	platform=/sys/devices/platform/hermes-kms."$instance"
+	if ! applied_uid=$(cat "$platform/hermes_kms_control_uid") || [ -z "$applied_uid" ] ||
+	   [ "$applied_uid" -ne "$TARGET_UID" ]; then
+		printf 'failed to set controller uid %s on hermes-kms.%s; check the installed udev rules and ACL helper\n' \
+			"$TARGET_UID" "$instance" >&2
+		exit 4
+	fi
+	# The private ACL is granted after the controller write. The host ACL
+	# belongs to the active seat and can name a different user.
+	if [ "$instance" -gt 0 ]; then
+		for path in "$platform"/drm/renderD*; do
+			node=/dev/dri/${path##*/}
+			if [ ! -c "$node" ] ||
+			   ! getfacl -cpn "$node" | grep -Fxq "user:$applied_uid:r--"; then
+				printf 'missing read-only ACL for uid %s on hermes-kms.%s\n' \
+					"$TARGET_UID" "$instance" >&2
+				exit 4
+			fi
+		done
+	fi
+	instance=$((instance + 1))
+done
 
 # Stop stale brokers left by a previously larger pool. Desired instances are
 # restarted below after udev has established their current device mapping.

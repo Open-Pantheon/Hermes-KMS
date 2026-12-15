@@ -83,7 +83,10 @@ the safe upgrade boundary.
    `sudo /usr/lib/hermes-kms/hermes-kms-setup configure --user <UID>` with
    an explicitly selected non-root UID. Do not infer a UID from a root service
    account or enable unused brokers indiscriminately. The helper may return
-   code 10 when a reboot is needed for a changed module topology.
+   code 10 when the running module lacks output controller support or the
+   requested topology requires a reboot. It checks the configured controller
+   on the host and every private card, plus the private render-node ACLs,
+   before reporting success.
 7. Request a reboot on upgrade or incompatible loaded-module parameters;
    after reboot, check `modinfo -F version hermes_kms`,
    `journalctl -k -g hermes-kms`, render node permissions and actual Hermes

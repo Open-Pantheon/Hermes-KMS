@@ -12,29 +12,53 @@ node=/dev/dri/${1##*/}
 [ -c "$node" ] || exit 0
 role=$(cat "/sys${platform}/hermes_kms_role")
 uid=$(cat "/sys${platform}/hermes_kms_access_uid")
+control_file=/sys${platform}/hermes_kms_control_uid
+user_file=/etc/hermes-kms/session-user
 
-if [ -z "$uid" ]; then
-	if [ "$role" != session ]; then
-		# logind owns the named active-seat ACL on host/general cards. Its
-		# uaccess builtin always grants rw; keep that entry but constrain the
-		# ACL mask to read-only. Chromium/Electron use O_RDWR while the
-		# Hermes-KMS capture UAPI deliberately opens this node O_RDONLY.
-		chmod 0640 -- "$node"
-		exit 0
-	fi
-	user_file=/etc/hermes-kms/session-user
-	[ ! -e "$user_file" ] || [ ! -L "$user_file" ] || exit 1
-	if [ -f "$user_file" ]; then
-		uid=$(cat "$user_file")
-	fi
+# Older modules have no controller attribute. Keep their ACLs working until
+# reboot, but never ignore a failed write on a module that supports it.
+set_controller() {
+	[ -e "$control_file" ] || return 0
+	printf '%s\n' "$1" >"$control_file"
+}
+
+# Only return a UID for a configured account that still exists.
+configured_uid() {
+	[ ! -L "$user_file" ] || return 1
+	[ -e "$user_file" ] || return 0
+	[ -f "$user_file" ] || return 1
+	value=$(cat "$user_file") || return 1
+	case "$value" in
+		'') return 0 ;;
+		*[!0-9]*) return 1 ;;
+	esac
+	getent passwd "$value" >/dev/null || return 0
+	printf '%s\n' "$value"
+}
+
+if [ -z "$uid" ] && [ "$role" != session ]; then
+	# Preserve logind's seat ACL and mask it to read-only even on failure.
+	# Chromium/Electron probe with O_RDWR while Hermes opens O_RDONLY.
+	controller=$(configured_uid) || controller=
+	status=0
+	set_controller "${controller:--1}" || status=$?
+	chmod 0640 -- "$node"
+	exit "$status"
 fi
 
-# A change event must revoke an old configured user's ACL before granting a
-# new one. chmod 0600 alone only masks old entries; setfacl -b removes them.
+# Remove stale grants even if the new configuration is malformed or the
+# controller write fails. chmod 0600 alone only masks named ACL entries.
 setfacl -b -- "$node"
-[ -n "$uid" ] || exit 0
-case "$uid" in
-	*[!0-9]*) exit 1 ;;
-esac
-getent passwd "$uid" >/dev/null || exit 0
+if [ -z "$uid" ]; then
+	uid=$(configured_uid) || {
+		set_controller -1
+		exit 1
+	}
+	set_controller "${uid:--1}"
+	[ -n "$uid" ] || exit 0
+else
+	# A configfs card's access_uid already names its controller.
+	set_controller -1
+	getent passwd "$uid" >/dev/null || exit 0
+fi
 setfacl -m "u:${uid}:r" -- "$node"

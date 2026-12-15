@@ -57,7 +57,7 @@ settings initially inherit module parameters, except for the generic identity.
 | `outputs` | 1–8 independent output pipelines on this card; default 1. |
 | `role` | `general` (default), `host`, or `session`; controls published role and packaged seat policy. |
 | `session_index` | 0–8; session-role cards require an unused 1–8 index. A live static pool or dynamic session card can already reserve it. |
-| `access_uid` | Local account UID for the packaged read-only render-node ACL; 0 means no explicit assignment. An unknown account receives no grant. |
+| `access_uid` | Local UID for the packaged read-only render-node ACL and the default controller for this card. Zero means no explicit assignment. An unknown account receives no ACL. |
 | `min_width`, `min_height` | Mode-envelope minima, each 64–16384; enable-time checks additionally require an EDID-encodable fallback and minima no greater than 4095. |
 | `max_width`, `max_height` | Mode-envelope maxima, each 64–16384; must cover the corresponding minima and initial mode. |
 | `max_refresh_hz` | 1–1000 Hz, also bounding the initial refresh. |
@@ -100,15 +100,20 @@ starts `hermes-kms-seatd@N.service`. Its socket is
 `SEATD_VTBOUND=0` so a private session does not take over the host's virtual
 terminal.
 
-`access_uid` controls render-node ACLs; it does not configure the seatd socket's
-owner. The packaged broker reads its configured user from
+`access_uid` determines who can claim an idle output when the device's
+`hermes_kms_control_uid` attribute is empty. A privileged opener with
+`CAP_SYS_ADMIN` in the initial user namespace can also claim it. The packaged
+udev helper clears any manual controller override on a card with an explicit
+`access_uid` when it processes a render-node add or change event.
+
+The packaged broker reads the seatd socket owner separately from
 `/etc/hermes-kms/session-user`. The setup helper configures a static session
 pool as well as this user, so it is not a runtime-only profile manager. A custom
 controller must arrange its broker/socket policy deliberately.
 
-The core udev/ACL helper must be installed for `access_uid` to grant access.
-Without it, the kernel only publishes the UID attribute; it does not change node
-ownership itself. Open the capture node `O_RDONLY | O_CLOEXEC`. Session-role
+The kernel enforces the controller check even without the core udev/ACL helper.
+Install the helper to grant the named account read access to the render node.
+Open the capture node `O_RDONLY | O_CLOEXEC`. Session-role
 primary nodes stay root-only and are accessed through the broker. An unassigned
 dynamic general card does not automatically gain the static host's seat0 ACL.
 

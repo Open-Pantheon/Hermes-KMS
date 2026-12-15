@@ -295,8 +295,16 @@ user. Hermes-KMS control and capture ioctls work through an `O_RDONLY` fd. The
 restricted open mode is intentional: Chromium/Electron probe candidate GPUs
 with `O_RDWR`, so they skip this capture-only render node instead of selecting
 it as the system's renderer. Upgrade capture consumers with this policy (older
-clients that still open Hermes-KMS with `O_RDWR` receive `EACCES`). For a
-private pool, install the optional broker package and configure the intended
+clients that still open Hermes-KMS with `O_RDWR` receive `EACCES`).
+
+Once you configure a Hermes account, the udev helper writes its UID to
+`hermes_kms_control_uid`. Only that account or a privileged opener can claim
+an idle output. An existing owner keeps control when the configured account
+changes. Capture through the owner's session token is unaffected. Without a
+configured controller or a configfs `access_uid`, any opener can claim an
+idle output.
+
+For a private pool, install the optional broker package and configure the intended
 consumer. The setup helper stores that UID and grants it only the private
 read-only render-node ACLs, without udev's deprecated non-system `OWNER`
 assignment:
@@ -641,9 +649,9 @@ Other validation scripts (run as root, in the virtme-ng VM or on the host):
 - `scripts/vm-session-pool-test.sh` — validates one seat0 host card, private
   role/index identities, automatic seat assignments, and systemd broker wants
   for a two-card session pool;
-- `scripts/vm-setup-helper-test.sh` — validates one-click user/topology
-  persistence, exact broker restarts, and the safe reboot-required upgrade
-  path;
+- `scripts/vm-setup-helper-test.sh` checks `SET_OUTPUT` for two accounts with
+  read access before and after a controller change. It also checks stale ACL
+  removal, broker restarts and upgrades that require a reboot.
 - `scripts/vm-systemd-broker-test.sh` — boots a systemd guest and validates the
   packaged unit's hardening plus configured-user socket ownership;
 - `scripts/vm-uapi-v7-compat-test.sh` — verifies an unmodified v0.1.2 control
@@ -661,9 +669,9 @@ Other validation scripts (run as root, in the virtme-ng VM or on the host):
   an output connected with `SET_OUTPUT_SDR_ONLY` (`hermes-kmsctl --sdr-only`)
   publishes the 128-byte base EDID, and the same output without the flag the
   256-byte one with the CTA extension. Needs no GPU or compositor;
-- `scripts/vm-hdr-capture-test.sh` — exercises ten-bit SDR/HDR capture,
+- `scripts/vm-hdr-capture-test.sh` exercises ten-bit SDR/HDR capture,
   metadata-only and nonblocking commits, invalid state, old ABI access,
-  producer fences and session revocation;
+  producer fences, session revocation and read-only frame and cursor exports.
 - `scripts/vm-wlroots-test.sh` — exercises labwc's wlroots DRM backend on a
   private card with the pixman renderer; this is not a GPU-rendering or
   Hyprland/Aquamarine compatibility test;

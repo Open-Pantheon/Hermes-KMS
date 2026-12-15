@@ -10,9 +10,11 @@
 #include <linux/module.h>
 #include <linux/bitops.h>
 #include <linux/build_bug.h>
+#include <linux/capability.h>
 #include <linux/cleanup.h>
 #include <linux/compat.h>
 #include <linux/configfs.h>
+#include <linux/cred.h>
 #include <linux/idr.h>
 #include <crypto/algapi.h>
 #include <linux/mutex.h>
@@ -36,6 +38,7 @@
 #include <linux/slab.h>
 #include <linux/sync_file.h>
 #include <linux/uaccess.h>
+#include <linux/uidgid.h>
 #include <linux/version.h>
 #include <linux/wait.h>
 
@@ -529,6 +532,12 @@ struct hermes_kms_device {
 	unsigned int session_index;
 	unsigned int session_device_count;
 	unsigned int access_uid;
+	/*
+	 * Host-namespace uid allowed to connect and reconfigure outputs, or
+	 * (uid_t)-1 when none has been configured. Set by root through the
+	 * hermes_kms_control_uid sysfs attribute; read locklessly.
+	 */
+	uid_t control_uid;
 	unsigned int output_count;
 	struct hermes_kms_output outputs[HERMES_KMS_MAX_OUTPUTS];
 };
@@ -562,6 +571,46 @@ static_assert(sizeof(struct drm_hermes_kms_wait_update) == 112);
 static inline struct hermes_kms_device *to_hermes_kms(struct drm_device *drm)
 {
 	return container_of(drm, struct hermes_kms_device, drm);
+}
+
+/*
+ * The account that may connect, disconnect and reconfigure outputs.
+ *
+ * Every private ioctl is DRM_RENDER_ALLOW, and DRM does not look at the open
+ * mode, so the render node's read-only ACL alone would let any account that
+ * can open the node claim an idle output: a monitor the desktop compositor
+ * then extends onto. Capture stays with the owner and with descriptors that
+ * BIND its session token; only taking control of an output is gated here.
+ *
+ * The open mode is deliberately not part of the test. Hermes opens this node
+ * O_RDONLY so O_RDWR GPU probes skip it, and logind recalculates the ACL mask
+ * whenever the active session changes, which can briefly leave the seat user
+ * a writable entry. FMODE_WRITE therefore says nothing about intent here.
+ *
+ * An explicit control_uid wins, then the uid a configfs card was created for.
+ * With neither, the device keeps the historical behaviour: any opener may
+ * claim an idle output. The packaged udev helper sets control_uid to the
+ * configured Hermes account. The credentials checked are the opener's, so a
+ * descriptor handed to another process keeps the rights it was opened with.
+ */
+static bool hermes_kms_file_may_control(struct hermes_kms_device *hdev,
+					struct drm_file *file)
+{
+	const struct cred *cred = file->filp->f_cred;
+	uid_t raw = READ_ONCE(hdev->control_uid);
+	kuid_t controller;
+
+	if (raw != (uid_t)-1)
+		controller = make_kuid(&init_user_ns, raw);
+	else if (hdev->access_uid)
+		controller = make_kuid(&init_user_ns, hdev->access_uid);
+	else
+		return true;
+
+	if (uid_valid(controller) && uid_eq(cred->fsuid, controller))
+		return true;
+
+	return file_ns_capable(file->filp, &init_user_ns, CAP_SYS_ADMIN);
 }
 
 static inline struct hermes_kms_output *
@@ -2774,13 +2823,20 @@ hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
 	 *
 	 * Hand back the dma_buf it was imported from instead. That is the
 	 * buffer the GPU already understands, and the consumer imports it the
-	 * same way the compositor did.
+	 * same way the compositor did. Its file mode is whatever the exporter
+	 * chose (usually read-write); there is one file per dma_buf, so it
+	 * cannot be narrowed here without giving up zero-copy for a copy.
 	 */
 	if (obj->import_attach) {
 		dmabuf = obj->import_attach->dmabuf;
 		get_dma_buf(dmabuf);
 	} else {
-		dmabuf = drm_gem_prime_export(obj, O_RDWR);
+		/*
+		 * Consumers only read the scanout. A read-only file keeps a
+		 * capture descriptor from being mapped PROT_WRITE and drawn
+		 * into; device importers are not bound by the file mode.
+		 */
+		dmabuf = drm_gem_prime_export(obj, O_RDONLY);
 		if (IS_ERR(dmabuf))
 			return dmabuf;
 	}
@@ -3516,6 +3572,7 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	u32 refresh_hz = request->refresh_hz;
 	pid_t owner_pid;
 	bool hotplug_sent = false;
+	bool may_control;
 	bool mode_changed;
 	bool owner_assigned;
 	bool session_transition = false;
@@ -3530,6 +3587,7 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	    (request->flags && !request->enabled) || request->enabled > 1)
 		return -EINVAL;
 	sdr_only = request->flags & HERMES_KMS_SET_OUTPUT_SDR_ONLY;
+	may_control = hermes_kms_file_may_control(hdev, file);
 
 	request->result_flags = 0;
 	request->session_id = 0;
@@ -3556,10 +3614,11 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		}
 		/*
 		 * An output exposed by initial_enabled=1 has no owner or session.
-		 * Let an ordinary control fd disconnect that legacy state; a live
-		 * session remains protected by the owner_file check below.
+		 * Let the controller disconnect that legacy state. Another
+		 * owner's live session is never ours to end.
 		 */
-		if (output->owner_file && output->owner_file != file) {
+		if (output->owner_file != file &&
+		    (output->owner_file || !may_control)) {
 			mutex_unlock(&output->state_lock);
 			mutex_unlock(&context->lock);
 			return -EACCES;
@@ -3623,6 +3682,15 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		mutex_unlock(&output->state_lock);
 		mutex_unlock(&context->lock);
 		return -EBUSY;
+	}
+	/* The owner keeps its output even if the controller changes later. */
+	if (output->owner_file != file && !may_control) {
+		mutex_unlock(&output->state_lock);
+		mutex_unlock(&context->lock);
+		drm_dbg_kms(drm,
+			    "%s: SET_OUTPUT refused for a descriptor not opened by the configured controller\n",
+			    output->output_name);
+		return -EACCES;
 	}
 
 	was_enabled = output->output_enabled;
@@ -4683,6 +4751,55 @@ static ssize_t hermes_kms_access_uid_show(struct device *dev,
 }
 static DEVICE_ATTR_RO(hermes_kms_access_uid);
 
+/*
+ * The host uid allowed to take control of outputs, or empty when unset.
+ *
+ * Root writes a decimal uid to restrict connecting and reconfiguring outputs
+ * to descriptors that account opened, or "-1" (or an empty line) to clear it.
+ * Clearing restores the historical rule, which for a configfs card with
+ * access_uid is that uid and otherwise is any opener. Changing it does not
+ * take an output away from its current owner.
+ */
+static ssize_t hermes_kms_control_uid_show(struct device *dev,
+					   struct device_attribute *attr,
+					   char *buf)
+{
+	struct hermes_kms_device *hdev = dev_get_drvdata(dev);
+	uid_t raw = hdev ? READ_ONCE(hdev->control_uid) : (uid_t)-1;
+
+	if (raw == (uid_t)-1)
+		return sysfs_emit(buf, "\n");
+
+	return sysfs_emit(buf, "%u\n", raw);
+}
+
+static ssize_t hermes_kms_control_uid_store(struct device *dev,
+					    struct device_attribute *attr,
+					    const char *buf, size_t count)
+{
+	struct hermes_kms_device *hdev = dev_get_drvdata(dev);
+	uid_t raw = (uid_t)-1;
+	int ret;
+
+	if (!hdev)
+		return -ENODEV;
+	if (!capable(CAP_SYS_ADMIN))
+		return -EPERM;
+
+	if (!sysfs_streq(buf, "") && !sysfs_streq(buf, "-1")) {
+		ret = kstrtouint(buf, 10, &raw);
+		if (ret)
+			return ret;
+		if (raw == (uid_t)-1 ||
+		    !uid_valid(make_kuid(&init_user_ns, raw)))
+			return -EINVAL;
+	}
+
+	WRITE_ONCE(hdev->control_uid, raw);
+	return count;
+}
+static DEVICE_ATTR_RW(hermes_kms_control_uid);
+
 static void hermes_kms_free_output_identities(struct hermes_kms_device *hdev)
 {
 	unsigned int i;
@@ -4764,6 +4881,7 @@ static int hermes_kms_probe(struct platform_device *pdev)
 #endif
 	}
 	hdev->device_index = pdev->id >= 0 ? pdev->id : 0;
+	hdev->control_uid = (uid_t)-1;
 	if (config) {
 		hdev->display = config->display;
 		/* A configfs-created card states its own role and topology. */
@@ -4887,14 +5005,17 @@ static int hermes_kms_probe(struct platform_device *pdev)
 	ret = device_create_file(&pdev->dev, &dev_attr_hermes_kms_access_uid);
 	if (ret)
 		goto err_remove_session_index;
+	ret = device_create_file(&pdev->dev, &dev_attr_hermes_kms_control_uid);
+	if (ret)
+		goto err_remove_access_uid;
 
 	ret = hermes_kms_modeset_init(hdev);
 	if (ret)
-		goto err_remove_access_uid;
+		goto err_remove_control_uid;
 
 	ret = drm_dev_register(drm, 0);
 	if (ret)
-		goto err_remove_access_uid;
+		goto err_remove_control_uid;
 
 	atomic_inc(&hermes_kms_live_devices);
 
@@ -4928,6 +5049,8 @@ static int hermes_kms_probe(struct platform_device *pdev)
 
 	return 0;
 
+err_remove_control_uid:
+	device_remove_file(&pdev->dev, &dev_attr_hermes_kms_control_uid);
 err_remove_access_uid:
 	device_remove_file(&pdev->dev, &dev_attr_hermes_kms_access_uid);
 err_remove_session_index:
@@ -5005,6 +5128,7 @@ static void hermes_kms_remove(struct platform_device *pdev)
 			drm_framebuffer_put(cursor_fb);
 	}
 
+	device_remove_file(&pdev->dev, &dev_attr_hermes_kms_control_uid);
 	device_remove_file(&pdev->dev, &dev_attr_hermes_kms_access_uid);
 	device_remove_file(&pdev->dev, &dev_attr_hermes_kms_session_index);
 	device_remove_file(&pdev->dev, &dev_attr_hermes_kms_role);

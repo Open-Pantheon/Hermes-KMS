@@ -9,6 +9,7 @@
 #include <drm/hermes_kms_drm.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/dma-buf.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -62,7 +63,51 @@ static int color_commit(int fd, uint32_t connector, uint32_t cp, uint32_t hp,
 	return ret;
 }
 
-static struct drm_hermes_kms_acquire_frame2 acquire(int fd)
+/* Only driver-owned buffers have a guaranteed read-only export mode. */
+static void check_read_only_dmabuf(int fd)
+{
+	struct dma_buf_sync sync = {
+	    .flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
+	int flags = fcntl(fd, F_GETFL);
+	void *map;
+
+	CHECK(flags >= 0 && (flags & O_ACCMODE) == O_RDONLY);
+	map = mmap(NULL, 1, PROT_READ, MAP_SHARED, fd, 0);
+	CHECK(map != MAP_FAILED);
+	CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+	(void)*(const volatile unsigned char *)map;
+	sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ;
+	CHECK(ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0);
+	CHECK(munmap(map, 1) == 0);
+	CHECK(mmap(NULL, 1, PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED &&
+	      errno == EACCES);
+}
+
+static void check_cursor_export(int card, int render, uint32_t crtc)
+{
+	struct drm_mode_create_dumb dumb = {
+	    .width = 64, .height = 64, .bpp = 32};
+	struct drm_hermes_kms_acquire_cursor cursor = {
+	    .flags = HERMES_KMS_CURSOR_REQUEST_DMABUF |
+		     HERMES_KMS_CURSOR_REQUEST_SYNC_FILE};
+
+	CHECK(ioctl(card, DRM_IOCTL_MODE_CREATE_DUMB, &dumb) == 0);
+	CHECK(drmModeSetCursor(card, crtc, dumb.handle, dumb.width,
+			       dumb.height) == 0);
+	CHECK(ioctl(render, DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR, &cursor) == 0);
+	CHECK(cursor.flags & HERMES_KMS_CURSOR_DMABUF_VALID);
+	CHECK(cursor.flags & HERMES_KMS_CURSOR_SYNC_FILE_VALID);
+	CHECK(cursor.plane_count == 1 && cursor.dma_buf_fd[0] >= 0);
+	CHECK(hermes_sync_file_wait(cursor.sync_file_fd, 2000) == 0);
+	check_read_only_dmabuf(cursor.dma_buf_fd[0]);
+	close(cursor.dma_buf_fd[0]);
+	close(cursor.sync_file_fd);
+	CHECK(drmModeSetCursor(card, crtc, 0, 0, 0) == 0);
+	struct drm_mode_destroy_dumb destroy = {.handle = dumb.handle};
+	CHECK(ioctl(card, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy) == 0);
+}
+
+static struct drm_hermes_kms_acquire_frame2 acquire_with_fds(int fd)
 {
 	struct drm_hermes_kms_acquire_frame2 f = {0};
 	int ret;
@@ -82,8 +127,19 @@ static struct drm_hermes_kms_acquire_frame2 acquire(int fd)
 	CHECK(f.color.flags & HERMES_KMS_COLOR_VALID);
 	CHECK(f.color.flags & HERMES_KMS_COLOR_RGB_FULL_RANGE);
 	CHECK(!f.color.reserved[0] && !f.color.reserved[1]);
-	close(f.frame.dma_buf_fd[0]);
-	close(f.frame.sync_file_fd);
+	return f;
+}
+
+static void close_frame_fds(const struct drm_hermes_kms_acquire_frame2 *f)
+{
+	close(f->frame.dma_buf_fd[0]);
+	close(f->frame.sync_file_fd);
+}
+
+static struct drm_hermes_kms_acquire_frame2 acquire(int fd)
+{
+	struct drm_hermes_kms_acquire_frame2 f = acquire_with_fds(fd);
+	close_frame_fds(&f);
 	return f;
 }
 
@@ -173,7 +229,12 @@ int main(int argc, char **argv)
 	CHECK(ioctl(unbound, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2, &f) == -1 &&
 	      errno == EACCES);
 	close(unbound);
-	previous = acquire(render);
+	check_cursor_export(card, render, id.crtc_id);
+	previous = acquire_with_fds(render);
+	check_read_only_dmabuf(previous.frame.dma_buf_fd[0]);
+	close_frame_fds(&previous);
+	puts("PASS: driver-owned frame and cursor DMA-BUFs allow shared "
+	     "reads and reject shared writes");
 	CHECK(previous.frame.format == DRM_FORMAT_XRGB2101010);
 	CHECK(!(previous.color.flags & HERMES_KMS_COLOR_HDR_VALID));
 	CHECK(previous.color.colorspace == 0); /* Ten-bit SDR stays SDR. */

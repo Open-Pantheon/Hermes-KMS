@@ -101,6 +101,14 @@ extern "C" {
 #define HERMES_KMS_CURSOR_GEOMETRY_VALID	(1ULL << 9)
 
 /*
+ * SET_OUTPUT checks the opener's credentials when claiming an idle output
+ * or disconnecting an unowned active output. If hermes_kms_control_uid or,
+ * as a fallback, configfs access_uid names a controller, other openers get
+ * -EACCES unless they had CAP_SYS_ADMIN in the initial user namespace.
+ * An existing owner retains control. Another descriptor cannot take over
+ * a live session (-EBUSY on enable, -EACCES on disable). Disconnecting an
+ * already disconnected output succeeds. Capture authorization is unchanged.
+ *
  * SET_OUTPUT request flags (uapi >= 15; older drivers reject any flag with
  * -EINVAL).
  *
