@@ -52,6 +52,10 @@ subject to change between minor releases.
   kernel built with KASAN, UBSAN, lockdep and kmemleak
   (`scripts/vm-build-kernel.sh`), so the module is now loaded and exercised on
   every pull request.
+- The guest tests include IGT's DRM core and generic KMS tests
+  (`scripts/vm-igt-test.sh`), compared subtest by subtest with
+  `tests/igt-expected.txt`. CI builds the IGT release the results were recorded
+  with (`scripts/vm-build-igt.sh`).
 
 ### Changed
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten

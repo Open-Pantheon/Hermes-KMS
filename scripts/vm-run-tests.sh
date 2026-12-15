@@ -19,6 +19,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
 # name | host commands the test needs | extra vng options
+# A test that exits 77 was skipped (igt without igt-gpu-tools).
 # Tests that need a GPU or a full desktop (test-driver-zero-copy.sh,
 # vm-cursor-gnome-test.sh) are not here.
 TESTS=(
@@ -37,6 +38,7 @@ TESTS=(
 	"multi-compositor|weston seatd|"
 	"wlroots|labwc seatd|"
 	"pacing|cc|"
+	"igt||"
 	"setup-helper|python3 seatd|"
 	"systemd-broker|seatd|--systemd"
 )
@@ -102,6 +104,10 @@ mkdir -p "$log_dir"
 run+=(--disable-microvm --memory 2G --cpus 4 --rwdir "$log_dir"
 	--overlay-rwdir /lib/modules --append modprobe.blacklist=hermes_kms)
 
+# The guest does not inherit this environment; pass on what tests read.
+guest_env=
+[ -z "${IGT_TESTS_DIR:-}" ] || guest_env="IGT_TESTS_DIR='$IGT_TESTS_DIR'"
+
 passed=() failed=() skipped=()
 for entry in "${TESTS[@]}"; do
 	IFS='|' read -r name needs options <<<"$entry"
@@ -125,16 +131,25 @@ for entry in "${TESTS[@]}"; do
 	printf -- '--- %s\n' "$name"
 	script="scripts/vm-$name-test.sh"
 	[ -f "$script" ] || script="scripts/vm-$name.sh"
+	status=0
 	# shellcheck disable=SC2086
-	if "${run[@]}" $options --exec "bash scripts/vm-guest-run.sh '$log_dir' '$script'" \
-		>"$log_dir/$name.log" 2>&1; then
+	"${run[@]}" $options --exec "$guest_env bash scripts/vm-guest-run.sh '$log_dir' '$script'" \
+		>"$log_dir/$name.log" 2>&1 || status=$?
+	case "$status" in
+	0)
 		passed+=("$name")
 		printf '    pass\n'
-	else
+		;;
+	77)
+		skipped+=("$name")
+		printf '    skipped: %s\n' "$(tail -n 1 "$log_dir/$name.log")"
+		;;
+	*)
 		failed+=("$name")
 		printf '    FAIL (%s)\n' "$log_dir/$name.log"
 		tail -n 25 "$log_dir/$name.log" | sed 's/^/    | /'
-	fi
+		;;
+	esac
 done
 
 printf '\n%s on %s: %d passed, %d failed, %d skipped\n' \

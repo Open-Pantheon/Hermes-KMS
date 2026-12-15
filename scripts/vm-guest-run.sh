@@ -83,9 +83,11 @@ if [ -n "$kmemleak" ]; then
 	fi
 fi
 
-# W: a warning, D: an oops, B: a bad page or KASAN report, L: a soft lockup.
+# W: a warning, D: an oops, B: a bad page or KASAN report. Not L (soft
+# lockup): sw_sync sets it on every fence it creates, IGT's fence subtests use
+# it, and a real soft lockup prints a "BUG: soft lockup", caught above.
 taint_after=$(cat /proc/sys/kernel/tainted)
-new_taint=$((taint_after & ~taint_before & (512 | 128 | 32 | 16384)))
+new_taint=$((taint_after & ~taint_before & (512 | 128 | 32)))
 if [ "$new_taint" -ne 0 ]; then
 	report+=$'\n'"kernel taint gained $new_taint during the test"
 fi

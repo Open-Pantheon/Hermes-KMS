@@ -323,6 +323,9 @@ jobs:
     env:
       KERNEL: ${{ matrix.kernel }}
       KERNEL_TREE: ${{ github.workspace }}/../linux
+      # tests/igt-expected.txt was recorded with this release.
+      IGT_VERSION: v2.6
+      IGT_DIR: ${{ github.workspace }}/../igt
     steps:
       - uses: actions/checkout@v4
         with:
@@ -335,7 +338,9 @@ jobs:
             bc bison build-essential busybox-static cpio flex libelf-dev libssl-dev \
             qemu-system-x86 virtiofsd \
             edid-decode labwc libdrm-dev libdrm-tests libegl-dev libgbm-dev \
-            libgl-dev libva-dev pkg-config python3 seatd udev weston
+            libgl-dev libva-dev pkg-config python3 seatd udev weston \
+            meson ninja-build libcairo2-dev libdw-dev libglib2.0-dev libkmod-dev \
+            libpci-dev libpciaccess-dev libpixman-1-dev libudev-dev
           pipx install virtme-ng==1.42
 
       - name: Let the guests use KVM
@@ -356,7 +361,20 @@ jobs:
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: bash scripts/vm-build-kernel.sh "$KERNEL" "$KERNEL_TREE"
 
+      - name: Restore IGT
+        id: igt-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.IGT_DIR }}
+          key: igt-${{ env.IGT_VERSION }}-${{ hashFiles('scripts/vm-igt-test.sh', 'scripts/vm-build-igt.sh') }}-ubuntu-24.04
+
+      - name: Build IGT
+        if: steps.igt-cache.outputs.cache-hit != 'true'
+        run: bash scripts/vm-build-igt.sh "$IGT_VERSION" "$IGT_DIR"
+
       - name: Run the guest tests
+        env:
+          IGT_TESTS_DIR: ${{ env.IGT_DIR }}/tests
         run: scripts/vm-run-tests.sh --kernel "$KERNEL_TREE"
 
       - name: Keep the guest logs

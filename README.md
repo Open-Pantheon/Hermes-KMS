@@ -625,6 +625,17 @@ scripts/vm-run-tests.sh --kernel ~/linux-debug configfs session-lifecycle
 
 Logs, and each guest's kernel log, go to `build/vm-tests/`.
 
+Its `igt` test runs the DRM core and generic KMS tests of
+[IGT](https://gitlab.freedesktop.org/drm/igt-gpu-tools), the DRM subsystem's
+conformance suite, and compares each subtest's result with
+`tests/igt-expected.txt`. It is skipped when IGT is not installed; to run it
+with the IGT release the results were recorded with:
+
+```bash
+scripts/vm-build-igt.sh v2.6 ~/igt
+IGT_TESTS_DIR=~/igt/tests scripts/vm-run-tests.sh igt
+```
+
 Other validation scripts (run as root, in the virtme-ng VM or on the host):
 
 - `scripts/vm-access-unload-test.sh` — checks host/private render-node access,

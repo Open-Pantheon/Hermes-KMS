@@ -854,9 +854,32 @@ production replacement. `huge_gem` remains an experiment.
 Runtime scripts cover the driver contracts in disposable VMs: configfs,
 independent modesets, concurrent Weston compositors, GNOME cursor capture,
 labwc/wlroots with pixman, HDR metadata, authorization, pacing and export stress.
-A script's presence is not a passing run on every compositor/GPU version; CI
-primarily builds and checks userspace/packaging and target kernel headers.
-Hyprland uses Aquamarine and is not certified by the labwc test.
+CI runs the ones that need no GPU or desktop (`scripts/vm-run-tests.sh`), each
+in a fresh guest of a kernel built with KASAN, UBSAN, lockdep and kmemleak, and
+fails a test whose guest kernel reported a warning, a sanitizer finding or a
+leak. The GPU and GNOME scripts still run by hand, and a script's presence is
+not a passing run on every compositor/GPU version. Hyprland uses Aquamarine and
+is not certified by the labwc test.
+
+### IGT conformance
+
+The same runner runs the DRM core and generic KMS tests of IGT
+(`scripts/vm-igt-test.sh`), which open Hermes-KMS as they would VKMS, and
+compares every subtest's result with
+[`tests/igt-expected.txt`](../tests/igt-expected.txt), recorded with IGT v2.6.
+One failure is expected: `kms_addfb_basic size-max` creates an `RGB565`
+framebuffer on every driver, and the primary plane does not offer `RGB565`
+(see [Scanout formats](#scanout-formats)). The skipped subtests need what a
+virtual display does not have: tiled buffers from i915, overlay planes, a
+writable zpos, a pipe CRC, more than one CRTC for clone modes, colour
+pipelines, NV12 scanout, or control of CPU idle states.
+
+Left out: `kms_flip`, and `kms_vblank`'s accuracy, query and wait subtests,
+measure against the vblank clock and are flaky on a loaded runner; the suspend
+subtests suspend the guest, which virtio-fs cannot resume. IGT found two bugs
+when it was added: a framebuffer could claim `DRM_FORMAT_MOD_INVALID` as its
+modifier, and a commit that turned the CRTC off under its primary plane failed.
+Do not record a new failure in the baseline to make the test pass.
 
 Remaining work includes real concurrent streams/input isolation, broader GPU
 format/modifier import and HDR client/display validation, NV12/P010 scanout,
