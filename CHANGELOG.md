@@ -106,6 +106,10 @@ subject to change between minor releases.
   card's first opener until after publishing, so a compositor that started
   as soon as the session file appeared could be refused master (`EBUSY`)
   and then saw the output without modes.
+- `SESSION_ACCESS(BIND)` from a session's own owner, with the session's
+  token, no longer counts the owner in `GET_STATUS.bound_fd_count`, which
+  promises to leave the owner out. The bind still succeeds, and still refuses
+  a wrong token, but records nothing: the owner already has access.
 - Failure messages from the guest tests are no longer lost or shown out of
   place. virtme-ng relays a guest's stderr apart from its stdout, out of order,
   and can drop the first lines, so `scripts/vm-guest-run.sh` now sends both

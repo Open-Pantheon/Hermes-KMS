@@ -574,6 +574,12 @@ running and may be reading it; `revoke` removes it instead, because leaving a
 working credential behind would undo what was just asked for. A later `rotate`
 republishes.
 
+A binding belongs to the open file, not to the process: a `dup()` of a bound
+descriptor, or one a child inherited, shares it, and an `UNBIND` through any of
+them drops it for all. A second `open()` of the card starts unbound. The owner
+needs no binding; a `BIND` from the owner with its own token succeeds and
+records nothing, so `bound_fd_count` never counts it.
+
 ## Frame and scanout tracking
 
 The driver latches the current primary scanout framebuffer and its metadata as

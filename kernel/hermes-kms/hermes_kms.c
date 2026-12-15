@@ -3886,7 +3886,7 @@ static int hermes_kms_ioctl_session_access(struct drm_device *drm, void *data,
 	struct hermes_kms_file *context = file->driver_priv;
 	struct drm_hermes_kms_session_access *request = data;
 	struct hermes_kms_output *current_output;
-	struct hermes_kms_output *old_bound;
+	struct hermes_kms_output *old_bound = NULL;
 	struct hermes_kms_output *output;
 	struct hermes_kms_binding previous;
 	u64 token[2];
@@ -3968,6 +3968,14 @@ get_token_unlock:
 			ret = -EACCES;
 			goto bind_unlock_output;
 		}
+		/*
+		 * The owner is authorized by owning the session. Recording a
+		 * binding as well would count it among the consumers in
+		 * bound_fd_count, which promises to leave the owner out, so a
+		 * valid BIND from the owner succeeds and changes nothing.
+		 */
+		if (output->owner_file == file)
+			goto bind_unlock_output;
 
 		/*
 		 * Publish selection and authorization while the verified session is
