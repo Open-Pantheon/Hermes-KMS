@@ -876,7 +876,10 @@ pipelines, NV12 scanout, or control of CPU idle states.
 
 Left out: `kms_flip`, and `kms_vblank`'s accuracy, query and wait subtests,
 measure against the vblank clock and are flaky on a loaded runner; the suspend
-subtests suspend the guest, which virtio-fs cannot resume. IGT found two bugs
+subtests suspend the guest, which virtio-fs cannot resume. The fence subtests
+make their fences with sw_sync, so on a kernel built without `CONFIG_SW_SYNC`
+IGT skips them and the script leaves them out of the comparison; the CI kernel
+has it. IGT found two bugs
 when it was added: a framebuffer could claim `DRM_FORMAT_MOD_INVALID` as its
 modifier, and a commit that turned the CRTC off under its primary plane failed.
 Do not record a new failure in the baseline to make the test pass.

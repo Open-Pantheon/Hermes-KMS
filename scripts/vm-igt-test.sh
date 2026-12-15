@@ -95,6 +95,18 @@ for node in /sys/class/drm/card[0-9]*; do
 done
 [ -n "$card" ] || { printf 'no Hermes-KMS card appeared\n' >&2; exit 1; }
 
+# IGT makes the fences of its fence subtests with sw_sync, which a kernel
+# built without CONFIG_SW_SYNC lacks; it skips them there, so they are left
+# out of the comparison instead of failing it.
+modprobe sw_sync 2>/dev/null || true
+mountpoint -q /sys/kernel/debug || mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
+compared() { cat; }
+if [ ! -e /dev/sw_sync ] && [ ! -e /sys/kernel/debug/sync/sw_sync ]; then
+	[ "$UPDATE" -eq 0 ] || { printf 'record the baseline on a kernel with CONFIG_SW_SYNC\n' >&2; exit 1; }
+	printf 'IGT: no sw_sync in this kernel; the fence subtests are not compared\n'
+	compared() { grep -vE '^[^ ]+ [^ ]*fence[^ ]* '; }
+fi
+
 for entry in "${TESTS[@]}"; do
 	test=${entry%%:*}
 	args=(--device "drm:$card")
@@ -126,7 +138,8 @@ if [ "$UPDATE" -eq 1 ]; then
 	exit 0
 fi
 
-if ! diff -u <(grep -v '^#' "$BASELINE") "$TMP/results.txt" >"$TMP/diff.txt"; then
+if ! diff -u <(grep -v '^#' "$BASELINE" | compared) <(compared <"$TMP/results.txt") \
+	>"$TMP/diff.txt"; then
 	printf 'IGT: results differ from %s:\n' "${BASELINE#"$REPO"/}" >&2
 	cat "$TMP/diff.txt" >&2
 	for entry in "${TESTS[@]}"; do
@@ -137,4 +150,4 @@ if ! diff -u <(grep -v '^#' "$BASELINE") "$TMP/results.txt" >"$TMP/diff.txt"; th
 	done
 	exit 1
 fi
-printf 'IGT: PASS (%s subtests match the recorded results)\n' "$(wc -l <"$TMP/results.txt")"
+printf 'IGT: PASS (%s subtests match the recorded results)\n' "$(compared <"$TMP/results.txt" | wc -l)"
