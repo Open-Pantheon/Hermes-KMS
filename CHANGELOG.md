@@ -28,6 +28,12 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- UAPI v17 adds fractional refresh through `HERMES_KMS_CAP_REFRESH_MILLIHZ`.
+  `SET_OUTPUT` accepts millihertz when `HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ`
+  is set. `GET_STATUS` reports the requested and active rates in millihertz
+  while preserving the original whole-Hz fields and ioctl sizes.
+  `hermes-kmsctl hold` and `enable` accept decimals and ratios such as
+  `1920x1080@59.940` and `1920x1080@60000/1001`.
 - `hermes-kms-kwin --session` starts a whole Plasma desktop's KWin with the
   GPU-pairing preload, so the Hermes-KMS host display gets 10-bit frames from
   the GPU instead of KWin's 8-bit CPU copy. `hermes-kms-compositor` installs a
@@ -106,6 +112,9 @@ subject to change between minor releases.
 
 ### Fixed
 
+- The preferred mode now uses the nearest kHz pixel clock for the requested
+  refresh at every width. Previously only widths rounded down by CVT got
+  this correction, so 1920×1080 at 144 Hz could run at 143.905 Hz.
 - Connecting an output is limited to the configured Hermes account. Each
   device has a root-writable `hermes_kms_control_uid` attribute, which the
   packaged udev helper sets from `/etc/hermes-kms/session-user`; a configfs

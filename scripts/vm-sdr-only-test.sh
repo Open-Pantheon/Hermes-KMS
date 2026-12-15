@@ -16,6 +16,8 @@
 #      the CTA extension again: the flag does not stick past its connect.
 #   3. The SDR EDID is the HDR EDID's base block, apart from the extension
 #      count and checksum, so a compositor sees the same monitor identity.
+#   4. The fractional request flag combines with SDR_ONLY. Decimal and ratio
+#      input must produce the same request, also visible to a bound reader.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -81,10 +83,11 @@ hermes_connector_dir()
 # EDID blob exists, record the EDID, then let go.
 hold_and_measure()
 {
-	local label="$1"
-	shift
+	local label="$1" rate="$2" status
+	local session="$TEST_TMP/$label.auth"
+	shift 2
 
-	"$CTL" "$@" hold 1920x1080@60 >"$TEST_TMP/$label-hold.log" 2>&1 &
+	"$CTL" --session-file "$session" "$@" hold "1920x1080@$rate" >"$TEST_TMP/$label-hold.log" 2>&1 &
 	HOLDER=$!
 	sleep 1
 	if ! kill -0 "$HOLDER" 2>/dev/null; then
@@ -94,6 +97,10 @@ hold_and_measure()
 		FAIL=1
 		return 1
 	fi
+	status="$("$CTL" --session-file "$session" status)"
+	check "$label: legacy rate" "1920x1080@60" "$(sed -n 's/^requested=//p' <<< "$status")"
+	check "$label: requested mHz" "59940" "$(sed -n 's/^requested_refresh_millihz=//p' <<< "$status")"
+	check "$label: no scanout" "0" "$(sed -n 's/^active_refresh_millihz=//p' <<< "$status")"
 	# Writing "detect" probes the connector, as a compositor would.
 	echo detect >"$CONN/status"
 	cp "$CONN/edid" "$TEST_TMP/$label.bin"
@@ -129,17 +136,19 @@ printf 'connector: %s\n' "$CONN"
 
 check "uapi version" "$UAPI_VERSION" \
 	"$("$CTL" version 2>/dev/null | sed -n 's/^uapi_version=//p' | head -n1)"
+check "fractional refresh capability" "true" \
+	"$("$CTL" caps | sed -n 's/^refresh_millihz=//p')"
 check "SDR-only capability" "true" \
 	"$("$CTL" caps 2>/dev/null | sed -n 's/^sdr_only_output=//p' | head -n1)"
 
 printf '\n--- held with --sdr-only ---\n'
-hold_and_measure sdr --sdr-only
+hold_and_measure sdr 60000/1001 --sdr-only
 check "sdr: published EDID size" "128" "$(stat -c%s "$TEST_TMP/sdr.bin")"
 check "sdr: extension count byte" "0" \
 	"$(od -An -tu1 -j126 -N1 "$TEST_TMP/sdr.bin" | tr -d ' ')"
 
 printf '\n--- held without the flag ---\n'
-hold_and_measure hdr
+hold_and_measure hdr 59.940
 check "hdr: published EDID size" "256" "$(stat -c%s "$TEST_TMP/hdr.bin")"
 check "hdr: extension count byte" "1" \
 	"$(od -An -tu1 -j126 -N1 "$TEST_TMP/hdr.bin" | tr -d ' ')"

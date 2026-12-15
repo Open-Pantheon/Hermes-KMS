@@ -1,7 +1,7 @@
 # Hermes-KMS roadmap
 
-This roadmap describes the 0.4.1 release candidate (UAPI v14), reviewed on
-2026-10-26. The latest published release is 0.4.0.
+This roadmap covers the development tree (UAPI v17) following the
+0.4.1 release (UAPI v14).
 Implemented driver features, VM coverage and end-to-end product validation are
 separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 
@@ -70,6 +70,9 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   and card, nothing carried from an ended session into the next, forged-token
   accounting, controller uids, configfs removal under a running capture, and
   an eight-thread stress of every session operation on the sanitizer kernel.
+- UAPI v17 fractional refresh. `SET_OUTPUT` accepts millihertz with an
+  opt-in flag. The VM pacing test checks the preferred pixel clock, the
+  programmed VBlank period and the requested and active rates in `GET_STATUS`.
 - UAPI v16 per-consumer tokens. `SESSION_ACCESS(ISSUE_TOKEN)` gives each
   consumer a token of its own, `QUERY_TOKEN` counts the descriptors bound with
   one, and `REVOKE_TOKEN` cuts off that token's consumers alone while the

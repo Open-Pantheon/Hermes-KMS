@@ -5,10 +5,11 @@
 // UAPI, becomes DRM master, installs a dumb framebuffer, then measures N
 // relative DRM vblank waits. Claiming the exact connector mode preserves the
 // initial width, height and refresh selected by the caller/module parameters.
+// For a fractional target, switch from the initial whole-Hz mode and re-probe.
 //
 // Build: cc -O2 -I/usr/include/libdrm
 //        -o hermes-vblank-meter hermes-vblank-meter.c -ldrm
-// Run:   hermes-vblank-meter [vblanks]   (default 120)
+// Run:   hermes-vblank-meter [vblanks [expected-WxH@Hz]]   (default 120)
 
 #include <ctype.h>
 #include <dirent.h>
@@ -30,6 +31,7 @@
 #include <xf86drmMode.h>
 
 #include "../include/uapi/drm/hermes_kms_drm.h"
+#include "../tools/hermes_mode.h"
 
 static double now_s(void)
 {
@@ -115,7 +117,7 @@ static int parse_target(int argc, char **argv, unsigned int *target)
 	char *end = NULL;
 	unsigned long parsed;
 
-	if (argc > 2)
+	if (argc > 3)
 		return -1;
 	if (argc == 1) {
 		*target = 120U;
@@ -129,10 +131,56 @@ static int parse_target(int argc, char **argv, unsigned int *target)
 	return 0;
 }
 
-static uint32_t connector_refresh(const drmModeModeInfo *mode)
+static drmModeModeInfo preferred_mode(const drmModeConnector *connector)
 {
-	/* Hermes advertises the integer refresh requested through SET_OUTPUT. */
-	return mode->vrefresh;
+	for (int i = 0; i < connector->count_modes; i++) {
+		if (connector->modes[i].type & DRM_MODE_TYPE_PREFERRED)
+			return connector->modes[i];
+	}
+	return (drmModeModeInfo){0};
+}
+
+static bool check_preferred_mode(const drmModeModeInfo *mode, uint32_t width,
+				 uint32_t height, uint32_t millihz)
+{
+	uint64_t pixels = (uint64_t)mode->htotal * mode->vtotal;
+	uint64_t clock_khz = (pixels * millihz + 500000U) / 1000000U;
+
+	if (!pixels || mode->hdisplay != width || mode->vdisplay != height ||
+	    mode->vrefresh != (clock_khz * 1000U + pixels / 2) / pixels) {
+		fprintf(stderr, "expected %ux%u at %u mHz, got %ux%u@%u\n",
+			width, height, millihz, mode->hdisplay, mode->vdisplay, mode->vrefresh);
+		return false;
+	}
+	/* Integer vrefresh hides clock errors well below the VM timing tolerance. */
+	if (!mode->clock || mode->clock != clock_khz) {
+		fprintf(stderr, "totals %ux%u need %" PRIu64 " kHz, got %u kHz\n",
+			mode->htotal, mode->vtotal, clock_khz, mode->clock);
+		return false;
+	}
+	printf("mode clock %u kHz, %.6f Hz from totals, period_ns=%" PRIu64 "\n",
+	       mode->clock, 1000.0 * mode->clock / (double)pixels,
+	       pixels * 1000000U / mode->clock);
+	return true;
+}
+
+static bool check_status(int fd, const drmModeModeInfo *mode, uint32_t millihz)
+{
+	struct drm_hermes_kms_status status = {0};
+	uint64_t pixels = (uint64_t)mode->htotal * mode->vtotal;
+	uint32_t active = ((uint64_t)mode->clock * 1000000U + pixels / 2) / pixels;
+
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_STATUS, &status) < 0) {
+		perror("GET_STATUS");
+		return false;
+	}
+	printf("requested %u mHz, active %u mHz, legacy %u/%u Hz\n",
+	       status.requested_refresh_millihz, status.active_refresh_millihz,
+	       status.requested_refresh_hz, status.active_refresh_hz);
+	return status.requested_refresh_millihz == millihz &&
+	       status.active_refresh_millihz == active &&
+	       status.requested_refresh_hz == (millihz + 500U) / 1000U &&
+	       status.active_refresh_hz == mode->vrefresh;
 }
 
 static uint32_t connector_crtc(int fd, const drmModeRes *resources,
@@ -198,7 +246,7 @@ int main(int argc, char **argv)
 	drmModeRes *resources = NULL;
 	drmModeConnector *connector = NULL;
 	drmModeModeInfo mode;
-	uint32_t refresh = 0;
+	uint32_t width, height, millihz;
 	uint32_t crtc_id = 0;
 	drmVBlankSeqType vblank_type = DRM_VBLANK_RELATIVE;
 	uint32_t fb_id = 0;
@@ -208,7 +256,7 @@ int main(int argc, char **argv)
 	int result = 2;
 
 	if (parse_target(argc, argv, &target) < 0) {
-		fprintf(stderr, "Usage: %s [vblanks] (1..1000000)\n", argv[0]);
+		fprintf(stderr, "Usage: %s [vblanks [expected-WxH@Hz]] (1..1000000)\n", argv[0]);
 		return 2;
 	}
 
@@ -220,7 +268,8 @@ int main(int argc, char **argv)
 	struct drm_hermes_kms_version version;
 	struct drm_hermes_kms_caps capabilities;
 	const uint64_t required_capabilities = HERMES_KMS_CAP_OUTPUT_CONTROL |
-		HERMES_KMS_CAP_SESSION_OWNER | HERMES_KMS_CAP_SESSION_TOKEN;
+		HERMES_KMS_CAP_SESSION_OWNER | HERMES_KMS_CAP_SESSION_TOKEN |
+		HERMES_KMS_CAP_REFRESH_MILLIHZ;
 
 	memset(&version, 0, sizeof(version));
 	memset(&capabilities, 0, sizeof(capabilities));
@@ -269,19 +318,17 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
-	int preferred_mode = 0;
-	for (int i = 0; i < connector->count_modes; i++) {
-		if (connector->modes[i].type & DRM_MODE_TYPE_PREFERRED) {
-			preferred_mode = i;
-			break;
-		}
-	}
-	mode = connector->modes[preferred_mode];
-	refresh = connector_refresh(&mode);
-	if (!mode.hdisplay || !mode.vdisplay || !refresh) {
-		fprintf(stderr, "connected connector has no valid preferred mode\n");
+	mode = preferred_mode(connector);
+	width = mode.hdisplay;
+	height = mode.vdisplay;
+	millihz = mode.vrefresh * 1000U;
+	if (argc == 3 && !hermes_parse_mode(argv[2], &width, &height, &millihz)) {
+		fprintf(stderr, "invalid target mode %s\n", argv[2]);
 		goto out;
 	}
+	if (!width || !height || !millihz || millihz > capabilities.max_refresh_hz * 1000U ||
+	    !check_preferred_mode(&mode, width, height, (millihz + 500U) / 1000U * 1000U))
+		goto out;
 	crtc_id = connector_crtc(fd, resources, connector);
 	if (!crtc_id) {
 		fprintf(stderr, "connected connector has no compatible CRTC\n");
@@ -321,7 +368,7 @@ int main(int argc, char **argv)
 		.enabled = 1,
 		.width = mode.hdisplay,
 		.height = mode.vdisplay,
-		.refresh_hz = refresh,
+		.refresh_hz = mode.vrefresh,
 	};
 	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &output) < 0) {
 		perror("SET_OUTPUT (claim session)");
@@ -332,9 +379,33 @@ int main(int argc, char **argv)
 	    !(output.result_flags & HERMES_KMS_SET_OUTPUT_RESULT_OWNER_ASSIGNED) ||
 	    !output.session_id || output.width != (uint32_t)mode.hdisplay ||
 	    output.height != (uint32_t)mode.vdisplay ||
-	    output.refresh_hz != refresh) {
+	    output.refresh_hz != mode.vrefresh) {
 		fprintf(stderr, "SET_OUTPUT returned an inconsistent session/mode\n");
 		goto out;
+	}
+
+	if (millihz % 1000U) {
+		uint64_t session = output.session_id;
+		uint32_t id = connector->connector_id;
+
+		output.flags = HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ;
+		output.refresh_hz = millihz;
+		if (ioctl(fd, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &output) < 0) {
+			perror("SET_OUTPUT (fractional)");
+			goto out;
+		}
+		if (output.refresh_hz != millihz || output.session_id != session) {
+			fprintf(stderr, "fractional mode change lost rate or session\n");
+			goto out;
+		}
+		drmModeFreeConnector(connector);
+		/* Read the driver's cached reprobe without triggering one ourselves. */
+		connector = drmModeGetConnectorCurrent(fd, id);
+		if (!connector)
+			goto out;
+		mode = preferred_mode(connector);
+		if (!check_preferred_mode(&mode, width, height, millihz))
+			goto out;
 	}
 
 	struct drm_mode_create_dumb create = {
@@ -358,8 +429,12 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
-	printf("mode %ux%u@%u on connector %u crtc %u; waiting %u vblanks\n",
-	       (unsigned int)mode.hdisplay, (unsigned int)mode.vdisplay, refresh,
+	if (!check_status(fd, &mode, millihz)) {
+		fprintf(stderr, "GET_STATUS does not match the request and CRTC timings\n");
+		goto out;
+	}
+	printf("mode %ux%u at %u mHz on connector %u crtc %u; waiting %u vblanks\n",
+	       width, height, millihz,
 	       connector->connector_id, crtc_id, target);
 
 	drmVBlank vblank;
@@ -408,10 +483,11 @@ int main(int argc, char **argv)
 	}
 
 	double measured = (double)target / elapsed;
-	double deviation = (measured - (double)refresh) / (double)refresh * 100.0;
+	double refresh = 1000.0 * mode.clock / ((double)mode.htotal * mode.vtotal);
+	double deviation = (measured - refresh) / refresh * 100.0;
 	if (deviation < 0.0)
 		deviation = -deviation;
-	printf("measured %.2f Hz over %.3fs (target %u, dev %.2f%%, missed %" PRIu64 ")\n",
+	printf("measured %.4f Hz over %.3fs (target %.4f, dev %.2f%%, missed %" PRIu64 ")\n",
 	       measured, elapsed, refresh, deviation, missed);
 
 	result = (deviation > 5.0 || missed != 0U) ? 1 : 0;

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define HERMES_KMS_UAPI_VERSION 16
+#define HERMES_KMS_UAPI_VERSION 17
 
 #define HERMES_KMS_NAME_LEN 32
 
@@ -60,6 +60,8 @@ extern "C" {
  * (uapi >= 16).
  */
 #define HERMES_KMS_CAP_CONSUMER_TOKENS		(1ULL << 20)
+/* SET_OUTPUT and GET_STATUS support millihertz rates (uapi >= 17). */
+#define HERMES_KMS_CAP_REFRESH_MILLIHZ		(1ULL << 21)
 #define HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED	(1ULL << 32)
 #define HERMES_KMS_CAP_ZERO_COPY_TARGET		(1ULL << 33)
 #define HERMES_KMS_CAP_WRITEBACK_CONNECTOR	(1ULL << 34)
@@ -124,8 +126,14 @@ extern "C" {
  * for SDR get SDR from a compositor that turns HDR on whenever the monitor
  * offers it. The flag is applied on every enabling SET_OUTPUT; changing it
  * on a connected output re-probes the connector and sends a hotplug.
+ *
+ * REFRESH_MILLIHZ (uapi >= 17): on enable, refresh_hz is in millihertz
+ * on both input and return, from 1000 through max_refresh_hz * 1000.
+ * Without this flag the unit remains Hz and zero selects the default.
+ * Neither flag is valid on disable.
  */
 #define HERMES_KMS_SET_OUTPUT_SDR_ONLY			(1U << 0)
+#define HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ		(1U << 1)
 
 #define HERMES_KMS_SET_OUTPUT_RESULT_CONNECTED		(1U << 0)
 #define HERMES_KMS_SET_OUTPUT_RESULT_OWNER_ASSIGNED	(1U << 1)
@@ -201,7 +209,11 @@ struct drm_hermes_kms_status {
 	 * sees two is looking at a leak.
 	 */
 	__aligned_u64 bound_fd_count;
-	__aligned_u64 reserved[5];
+	/* Uapi >= 17. The original Hz fields remain rounded to whole Hz. */
+	__u32 requested_refresh_millihz;
+	/* From the programmed mode clock and totals, zero without scanout. */
+	__u32 active_refresh_millihz;
+	__aligned_u64 reserved[4];
 };
 
 struct drm_hermes_kms_identity {

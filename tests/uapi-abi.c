@@ -28,7 +28,7 @@
 	_Static_assert((unsigned long)(name) == (value), \
 		       "unexpected encoded ioctl value: " #name)
 
-_Static_assert(HERMES_KMS_UAPI_VERSION == 16,
+_Static_assert(HERMES_KMS_UAPI_VERSION == 17,
 	       "update the ABI test when intentionally changing the UAPI");
 
 /*
@@ -94,6 +94,10 @@ _Static_assert(HERMES_KMS_CAP_SESSION_LIFECYCLE == (1ULL << 17),
 	       "session-lifecycle capability bit moved");
 _Static_assert(HERMES_KMS_CAP_CONSUMER_TOKENS == (1ULL << 20),
 	       "consumer-tokens capability bit moved");
+_Static_assert(HERMES_KMS_CAP_REFRESH_MILLIHZ == (1ULL << 21),
+	       "millihertz capability bit moved");
+_Static_assert(HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ == (1U << 1),
+	       "millihertz request bit moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_BOUND == (1U << 0),
 	       "BOUND result bit moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID == (1U << 1),
@@ -117,7 +121,9 @@ ASSERT_OFFSET(struct drm_hermes_kms_status, framebuffer_modifier, 136);
 ASSERT_OFFSET(struct drm_hermes_kms_status, session_id, 144);
 ASSERT_OFFSET(struct drm_hermes_kms_status, owner_pid, 152);
 ASSERT_OFFSET(struct drm_hermes_kms_status, bound_fd_count, 160);
-ASSERT_OFFSET(struct drm_hermes_kms_status, reserved, 168);
+ASSERT_OFFSET(struct drm_hermes_kms_status, requested_refresh_millihz, 168);
+ASSERT_OFFSET(struct drm_hermes_kms_status, active_refresh_millihz, 172);
+ASSERT_OFFSET(struct drm_hermes_kms_status, reserved, 176);
 
 ASSERT_SIZE(struct drm_hermes_kms_identity, 144);
 ASSERT_OFFSET(struct drm_hermes_kms_identity, connector_id, 96);

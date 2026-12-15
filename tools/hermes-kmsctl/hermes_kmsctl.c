@@ -19,6 +19,7 @@
 
 #include <drm/hermes_kms_drm.h>
 
+#include "../hermes_mode.h"
 #include "../hermes_session.h"
 
 static void usage(const char *argv0)
@@ -37,6 +38,7 @@ static void usage(const char *argv0)
 		"  %s [OPTIONS] enable [WIDTHxHEIGHT@HZ]  (holds until Ctrl+C)\n"
 		"  %s [OPTIONS] hold [WIDTHxHEIGHT@HZ]\n"
 		"  %s [OPTIONS] disable\n"
+		"HZ accepts whole Hz, decimals (59.940) or ratios (60000/1001).\n"
 		"Options: --device PATH --output N --session-file PATH --control PATH --verbose\n"
 		"         --sdr-only  connect the output as an SDR monitor (uapi 15)\n"
 		"For hold/enable, --session-file is created mode 0600; other commands read and bind it.\n"
@@ -268,6 +270,8 @@ static int print_caps(int fd)
 	       (caps.flags & HERMES_KMS_CAP_SDR_ONLY_OUTPUT) ? "true" : "false");
 	printf("consumer_tokens=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_CONSUMER_TOKENS) ? "true" : "false");
+	printf("refresh_millihz=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_REFRESH_MILLIHZ) ? "true" : "false");
 	printf("dmabuf_export_planned=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED) ? "true" : "false");
 
@@ -609,6 +613,23 @@ static int print_frame(int fd, int argc, char **argv)
 	return ret;
 }
 
+static void print_status_modes(const struct drm_hermes_kms_status *status)
+{
+	printf("requested=%ux%u@%u\n",
+	       status->requested_width,
+	       status->requested_height,
+	       status->requested_refresh_hz);
+	printf("active=%ux%u@%u\n",
+	       status->active_width,
+	       status->active_height,
+	       status->active_refresh_hz);
+	/* Older drivers zero the reserved tail of GET_STATUS. */
+	if (status->requested_refresh_millihz) {
+		printf("requested_refresh_millihz=%u\n", status->requested_refresh_millihz);
+		printf("active_refresh_millihz=%u\n", status->active_refresh_millihz);
+	}
+}
+
 static int print_status(int fd)
 {
 	struct drm_hermes_kms_status status;
@@ -638,14 +659,7 @@ static int print_status(int fd)
 	printf("crtc_id=%u\n", status.crtc_id);
 	printf("plane_id=%u\n", status.plane_id);
 	printf("encoder_id=%u\n", status.encoder_id);
-	printf("requested=%ux%u@%u\n",
-	       status.requested_width,
-	       status.requested_height,
-	       status.requested_refresh_hz);
-	printf("active=%ux%u@%u\n",
-	       status.active_width,
-	       status.active_height,
-	       status.active_refresh_hz);
+	print_status_modes(&status);
 	printf("frame_sequence=%llu\n",
 	       (unsigned long long)status.frame_sequence);
 	printf("session_id=%llu\n",
@@ -709,14 +723,7 @@ static int print_diagnose(int fd)
 	       (status.flags & HERMES_KMS_STATUS_FRAME_VALID) ? "true" : "false");
 	printf("dmabuf_export_ready=%s\n",
 	       (status.flags & HERMES_KMS_STATUS_DMABUF_EXPORT_READY) ? "true" : "false");
-	printf("requested=%ux%u@%u\n",
-	       status.requested_width,
-	       status.requested_height,
-	       status.requested_refresh_hz);
-	printf("active=%ux%u@%u\n",
-	       status.active_width,
-	       status.active_height,
-	       status.active_refresh_hz);
+	print_status_modes(&status);
 	printf("frame_sequence=%llu\n",
 	       (unsigned long long)status.frame_sequence);
 	printf("framebuffer_id=%u\n", status.framebuffer_id);
@@ -777,22 +784,29 @@ static int print_diagnose(int fd)
 	return 0;
 }
 
-static bool parse_mode(const char *value, uint32_t *width, uint32_t *height,
-			       uint32_t *refresh_hz)
+static bool parse_mode(int fd, const char *mode, struct drm_hermes_kms_set_output *request)
 {
-	unsigned int parsed_width;
-	unsigned int parsed_height;
-	unsigned int parsed_refresh;
-	char extra;
+	struct drm_hermes_kms_caps caps = {0};
+	uint32_t millihz;
 
-	if (sscanf(value, "%ux%u@%u%c", &parsed_width, &parsed_height,
-		   &parsed_refresh, &extra) != 3 || !parsed_width ||
-	    !parsed_height || !parsed_refresh)
+	if (!hermes_parse_mode(mode, &request->width, &request->height, &millihz)) {
+		fprintf(stderr, "Invalid mode '%s', expected WIDTHxHEIGHT@HZ\n", mode);
 		return false;
-
-	*width = parsed_width;
-	*height = parsed_height;
-	*refresh_hz = parsed_refresh;
+	}
+	if (millihz % 1000 == 0) {
+		request->refresh_hz = millihz / 1000;
+		return true;
+	}
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) < 0) {
+		perror("GET_CAPS");
+		return false;
+	}
+	if (!(caps.flags & HERMES_KMS_CAP_REFRESH_MILLIHZ)) {
+		fprintf(stderr, "Fractional refresh requires Hermes-KMS UAPI v17 or later\n");
+		return false;
+	}
+	request->flags |= HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ;
+	request->refresh_hz = millihz;
 	return true;
 }
 
@@ -805,13 +819,8 @@ static int set_output(int fd, bool enabled, const char *mode)
 	if (enabled && sdr_only_requested)
 		request.flags = HERMES_KMS_SET_OUTPUT_SDR_ONLY;
 
-	if (enabled && mode &&
-	    !parse_mode(mode, &request.width, &request.height,
-			&request.refresh_hz)) {
-		fprintf(stderr, "Invalid mode '%s', expected WIDTHxHEIGHT@HZ\n",
-			mode);
+	if (enabled && mode && !parse_mode(fd, mode, &request))
 		return 1;
-	}
 
 	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &request) < 0) {
 		perror("SET_OUTPUT");
@@ -819,10 +828,11 @@ static int set_output(int fd, bool enabled, const char *mode)
 	}
 
 	printf("enabled=%s\n", enabled ? "true" : "false");
-	printf("applied=%ux%u@%u\n",
-	       request.width,
-	       request.height,
-	       request.refresh_hz);
+	printf("applied=%ux%u@", request.width, request.height);
+	if (request.flags & HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ)
+		printf("%u.%03u\n", request.refresh_hz / 1000, request.refresh_hz % 1000);
+	else
+		printf("%u\n", request.refresh_hz);
 	printf("session_id=%llu\n", (unsigned long long)request.session_id);
 	printf("result_flags=0x%08x\n", request.result_flags);
 	printf("connected=%s\n",

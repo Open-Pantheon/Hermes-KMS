@@ -60,7 +60,7 @@ DKMS_NAME := hermes-kms
 DKMS_VERSION := $(shell awk '/^#define HERMES_KMS_DRIVER_MAJOR/{maj=$$3} /^#define HERMES_KMS_DRIVER_MINOR/{min=$$3} /^#define HERMES_KMS_DRIVER_PATCH/{pat=$$3} END{print maj"."min"."pat}' kernel/hermes-kms/hermes_kms.c)
 DKMS_SRC := /usr/src/$(DKMS_NAME)-$(DKMS_VERSION)
 
-.PHONY: all full check check-uapi check-session check-edid check-edid-conformity modules tools install-runtime-udev uninstall-runtime-udev install-core-configs install-broker-configs uninstall-core-configs uninstall-broker-configs \
+.PHONY: all full check check-uapi check-mode check-session check-edid check-edid-conformity modules tools install-runtime-udev uninstall-runtime-udev install-core-configs install-broker-configs uninstall-core-configs uninstall-broker-configs \
 	install-dev-udev uninstall-dev-udev \
 	dkms-install dkms-uninstall modules-install install-configs \
 	install-uapi uninstall-uapi clean clean-tools
@@ -70,7 +70,7 @@ all: modules
 # Opt in to developer diagnostics that need libdrm, VAAPI, GBM, EGL and GL.
 full: modules tools
 
-check: check-release-version check-uapi check-session check-edid check-edid-conformity
+check: check-release-version check-uapi check-mode check-session check-edid check-edid-conformity
 
 .PHONY: check-release-version
 check-release-version:
@@ -104,6 +104,13 @@ check-uapi:
 		else \
 			printf 'UAPI ABI: 32-bit SKIP (32-bit compiler/headers unavailable)\n'; \
 			fi
+
+check-mode:
+	@set -eu; \
+		test_bin="$$(mktemp "$${TMPDIR:-/tmp}/hermes-kms-mode.XXXXXX")"; \
+		trap '$(RM) -- "$$test_bin"' EXIT; \
+		$(CC) $(CFLAGS) -std=c11 -Werror -pedantic tests/mode-parser.c -o "$$test_bin"; \
+		"$$test_bin"
 
 # Exercise the file-backed CLI credential transport without loading the driver.
 check-session:
@@ -336,7 +343,7 @@ tools: tools/hermes-kmsctl/hermes-kmsctl tools/hermes-kms-import-check/hermes-km
 	tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test \
 	tools/hermes-pixel-peek/hermes_pixel_peek tools/hermes-cursor-probe/hermes_cursor_probe
 
-tools/hermes-kmsctl/hermes-kmsctl: tools/hermes-kmsctl/hermes_kmsctl.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
+tools/hermes-kmsctl/hermes-kmsctl: tools/hermes-kmsctl/hermes_kmsctl.c tools/hermes_mode.h tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) $(UAPI_CFLAGS) -o $@ $<
 
 tools/hermes-kms-import-check/hermes-kms-import-check: tools/hermes-kms-import-check/hermes_kms_import_check.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
@@ -484,7 +491,7 @@ check-hdr-build: tests/hdr-capture tests/capture-bench tests/session-isolation \
 tests/hdr-capture: tests/hdr-capture.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
 
-tests/capture-bench: tests/capture-bench.c include/uapi/drm/hermes_kms_drm.h
+tests/capture-bench: tests/capture-bench.c tools/hermes_mode.h include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
 
 tests/session-isolation: tests/session-isolation.c include/uapi/drm/hermes_kms_drm.h

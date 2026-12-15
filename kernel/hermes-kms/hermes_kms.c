@@ -472,7 +472,7 @@ struct hermes_kms_output {
 	bool output_transitioning;
 	u32 requested_width;
 	u32 requested_height;
-	u32 requested_refresh_hz;
+	u32 requested_refresh_millihz;
 	atomic64_t frame_sequence;
 	struct drm_hermes_kms_frame_color frame_color;
 	u64 framebuffer_generation;
@@ -1593,28 +1593,33 @@ hermes_kms_connector_detect(struct drm_connector *connector, bool force)
  */
 static struct drm_display_mode *
 hermes_kms_exact_cvt_mode(struct drm_device *drm, u32 width, u32 height,
-			  u32 refresh_hz)
+			  u32 refresh_millihz)
 {
 	struct drm_display_mode *mode;
 	int horizontal_delta;
 
-	mode = drm_cvt_mode(drm, width, height, refresh_hz,
+	/* CVT needs whole Hz for blanking. Retain the original rate for the clock. */
+	mode = drm_cvt_mode(drm, width, height,
+			    DIV_ROUND_CLOSEST(refresh_millihz, 1000),
 			    false, false, false);
 	if (!mode)
 		return NULL;
 
 	horizontal_delta = (int)width - mode->hdisplay;
-	if (!horizontal_delta)
-		return mode;
+	if (horizontal_delta) {
+		mode->hdisplay += horizontal_delta;
+		mode->hsync_start += horizontal_delta;
+		mode->hsync_end += horizontal_delta;
+		mode->htotal += horizontal_delta;
+		drm_mode_set_name(mode);
+	}
 
-	mode->hdisplay += horizontal_delta;
-	mode->hsync_start += horizontal_delta;
-	mode->hsync_end += horizontal_delta;
-	mode->htotal += horizontal_delta;
+	/* Even for aligned widths, CVT can miss the requested refresh.
+	 * Round the clock once, after the final totals are known.
+	 */
 	mode->clock = DIV_ROUND_CLOSEST_ULL((u64)mode->htotal *
-					   mode->vtotal * refresh_hz,
-					   1000);
-	drm_mode_set_name(mode);
+					   mode->vtotal * refresh_millihz,
+					   1000000);
 
 	return mode;
 }
@@ -1628,12 +1633,12 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 	struct drm_display_mode *mode, *next;
 	u32 width;
 	u32 height;
-	u32 refresh_hz;
+	u32 refresh_millihz;
 
 	mutex_lock(&output->state_lock);
 	width = output->requested_width;
 	height = output->requested_height;
-	refresh_hz = output->requested_refresh_hz;
+	refresh_millihz = output->requested_refresh_millihz;
 	mutex_unlock(&output->state_lock);
 
 	/*
@@ -1672,9 +1677,9 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 	 * CVT helper rounds it to eight-pixel cells, which is not valid for a
 	 * remote framebuffer such as 854x480.
 	 */
-	if (width && height && refresh_hz) {
+	if (width && height && refresh_millihz) {
 		mode = hermes_kms_exact_cvt_mode(connector->dev, width, height,
-						refresh_hz);
+						refresh_millihz);
 		if (mode) {
 			struct drm_display_mode *probed;
 
@@ -1702,8 +1707,8 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 				 drm_mode_vrefresh(mode), mode->name);
 		} else {
 			drm_warn(connector->dev,
-				 "get_modes: exact CVT mode %ux%u@%u returned NULL\n",
-				 width, height, refresh_hz);
+				 "get_modes: exact CVT mode %ux%u@%u mHz returned NULL\n",
+				 width, height, refresh_millihz);
 		}
 	}
 
@@ -2393,6 +2398,7 @@ static int hermes_kms_ioctl_get_caps(struct drm_device *drm, void *data,
 			      HERMES_KMS_CAP_SESSION_TOKEN |
 			      HERMES_KMS_CAP_SESSION_LIFECYCLE |
 			      HERMES_KMS_CAP_CONSUMER_TOKENS |
+			      HERMES_KMS_CAP_REFRESH_MILLIHZ |
 			      HERMES_KMS_CAP_FRAME_COLOR |
 			      HERMES_KMS_CAP_SDR_ONLY_OUTPUT |
 			      HERMES_KMS_CAP_CURSOR_CAPTURE |
@@ -2496,6 +2502,24 @@ unlock_context:
 	return ret;
 }
 
+/* Mirror drm_mode_vrefresh() scan factors, rounding only at millihertz. */
+static u32 hermes_kms_mode_millihz(const struct drm_display_mode *mode)
+{
+	u64 pixels = (u64)mode->htotal * mode->vtotal;
+	u64 clock = (u64)mode->clock * 1000000;
+
+	if (!pixels || mode->clock <= 0)
+		return 0;
+	if (mode->flags & DRM_MODE_FLAG_INTERLACE)
+		clock *= 2;
+	if (mode->flags & DRM_MODE_FLAG_DBLSCAN)
+		pixels *= 2;
+	if (mode->vscan > 1)
+		pixels *= mode->vscan;
+
+	return DIV64_U64_ROUND_CLOSEST(clock, pixels);
+}
+
 static int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 				       struct drm_file *file)
 {
@@ -2544,7 +2568,9 @@ static int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 
 	status->requested_width = output->requested_width;
 	status->requested_height = output->requested_height;
-	status->requested_refresh_hz = output->requested_refresh_hz;
+	status->requested_refresh_millihz = output->requested_refresh_millihz;
+	status->requested_refresh_hz =
+		DIV_ROUND_CLOSEST(output->requested_refresh_millihz, 1000);
 	status->frame_sequence = atomic64_read(&output->frame_sequence);
 	status->last_update_ns = output->last_update_ns;
 	status->last_enable_ns = output->last_enable_ns;
@@ -2578,6 +2604,8 @@ static int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 		status->active_width = crtc_state->mode.hdisplay;
 		status->active_height = crtc_state->mode.vdisplay;
 		status->active_refresh_hz = drm_mode_vrefresh(&crtc_state->mode);
+		status->active_refresh_millihz =
+			hermes_kms_mode_millihz(&crtc_state->mode);
 	}
 
 unlock_status:
@@ -3793,14 +3821,14 @@ static int hermes_kms_ioctl_acquire_cursor(struct drm_device *drm, void *data,
 
 static bool hermes_kms_valid_requested_mode(
 	const struct hermes_kms_display_config *display,
-	u32 width, u32 height, u32 refresh_hz)
+	u32 width, u32 height, u64 refresh_millihz)
 {
 	return width >= display->min_width &&
 	       height >= display->min_height &&
 	       width <= display->max_width &&
 	       height <= display->max_height &&
-	       refresh_hz > 0 &&
-	       refresh_hz <= display->max_refresh_hz;
+	       refresh_millihz >= 1000 &&
+	       refresh_millihz <= display->max_refresh_hz * 1000;
 }
 
 static void hermes_kms_init_output_state(struct drm_device *drm,
@@ -3811,7 +3839,8 @@ static void hermes_kms_init_output_state(struct drm_device *drm,
 	u32 height = display->initial_height;
 	u32 refresh_hz = display->initial_refresh_hz;
 
-	if (!hermes_kms_valid_requested_mode(display, width, height, refresh_hz)) {
+	if (!hermes_kms_valid_requested_mode(display, width, height,
+					      (u64)refresh_hz * 1000)) {
 		u32 fallback_width = clamp_t(u32, HERMES_KMS_DEFAULT_WIDTH,
 					      display->min_width, display->max_width);
 		u32 fallback_height = clamp_t(u32, HERMES_KMS_DEFAULT_HEIGHT,
@@ -3831,7 +3860,7 @@ static void hermes_kms_init_output_state(struct drm_device *drm,
 	output->output_enabled = display->initial_enabled;
 	output->requested_width = width;
 	output->requested_height = height;
-	output->requested_refresh_hz = refresh_hz;
+	output->requested_refresh_millihz = refresh_hz * 1000;
 }
 
 static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
@@ -3843,7 +3872,7 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	struct drm_hermes_kms_set_output *request = data;
 	u32 width = request->width;
 	u32 height = request->height;
-	u32 refresh_hz = request->refresh_hz;
+	u64 refresh_millihz;
 	pid_t owner_pid;
 	bool hotplug_sent = false;
 	bool may_control;
@@ -3857,7 +3886,8 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 
 	if (!context)
 		return -EINVAL;
-	if ((request->flags & ~HERMES_KMS_SET_OUTPUT_SDR_ONLY) ||
+	if ((request->flags & ~(HERMES_KMS_SET_OUTPUT_SDR_ONLY |
+				HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ)) ||
 	    (request->flags && !request->enabled) || request->enabled > 1)
 		return -EINVAL;
 	sdr_only = request->flags & HERMES_KMS_SET_OUTPUT_SDR_ONLY;
@@ -3881,7 +3911,8 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 			/* A disconnected output is already in the requested state. */
 			request->width = output->requested_width;
 			request->height = output->requested_height;
-			request->refresh_hz = output->requested_refresh_hz;
+			request->refresh_hz = DIV_ROUND_CLOSEST(
+				output->requested_refresh_millihz, 1000);
 			mutex_unlock(&output->state_lock);
 			mutex_unlock(&context->lock);
 			return 0;
@@ -3937,11 +3968,16 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		width = HERMES_KMS_DEFAULT_WIDTH;
 	if (!height)
 		height = HERMES_KMS_DEFAULT_HEIGHT;
-	if (!refresh_hz)
-		refresh_hz = HERMES_KMS_DEFAULT_REFRESH_HZ;
+	if (request->flags & HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ) {
+		refresh_millihz = request->refresh_hz;
+	} else {
+		if (!request->refresh_hz)
+			request->refresh_hz = HERMES_KMS_DEFAULT_REFRESH_HZ;
+		refresh_millihz = (u64)request->refresh_hz * 1000;
+	}
 
 	if (!hermes_kms_valid_requested_mode(&hdev->display, width, height,
-					     refresh_hz)) {
+					     refresh_millihz)) {
 		mutex_unlock(&context->lock);
 		return -EINVAL;
 	}
@@ -3970,7 +4006,7 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	was_enabled = output->output_enabled;
 	mode_changed = output->requested_width != width ||
 		       output->requested_height != height ||
-		       output->requested_refresh_hz != refresh_hz;
+		       output->requested_refresh_millihz != refresh_millihz;
 	sdr_changed = output->sdr_only != sdr_only;
 	owner_assigned = output->owner_file != file || !output->session_id;
 	state_changed = !was_enabled || mode_changed || sdr_changed ||
@@ -3992,7 +4028,7 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	}
 	output->requested_width = width;
 	output->requested_height = height;
-	output->requested_refresh_hz = refresh_hz;
+	output->requested_refresh_millihz = refresh_millihz;
 	WRITE_ONCE(output->sdr_only, sdr_only);
 	if (state_changed)
 		output->last_enable_ns = ktime_get_ns();
@@ -4004,7 +4040,6 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 
 	request->width = width;
 	request->height = height;
-	request->refresh_hz = refresh_hz;
 	request->result_flags |= HERMES_KMS_SET_OUTPUT_RESULT_CONNECTED |
 		HERMES_KMS_SET_OUTPUT_RESULT_OWNER_ASSIGNED;
 	if (session_transition) {
@@ -4037,8 +4072,8 @@ static int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	if (hotplug_sent)
 		request->result_flags |= HERMES_KMS_SET_OUTPUT_RESULT_HOTPLUG_SENT;
 	drm_dbg_kms(drm,
-		    "%s connected virtual output %ux%u@%u%s session=%llu owner_pid=%d hotplug_sent=%d\n",
-		    output->output_name, width, height, refresh_hz,
+		    "%s connected virtual output %ux%u@%u mHz%s session=%llu owner_pid=%d hotplug_sent=%d\n",
+		    output->output_name, width, height, (u32)refresh_millihz,
 		    sdr_only ? " sdr-only" : "",
 		    (unsigned long long)request->session_id,
 		    owner_pid ? owner_pid : -1, hotplug_sent);
@@ -4677,7 +4712,9 @@ static int hermes_kms_stats_show(struct seq_file *m, void *data)
 			   output->cross_session_buffer_export_count);
 		seq_printf(m, "requested_mode:        %ux%u@%u\n",
 			   output->requested_width, output->requested_height,
-			   output->requested_refresh_hz);
+			   DIV_ROUND_CLOSEST(output->requested_refresh_millihz, 1000));
+		seq_printf(m, "requested_refresh_millihz: %u\n",
+			   output->requested_refresh_millihz);
 		seq_printf(m, "vblank_period_ns:      %d\n",
 			   READ_ONCE(drm->vblank[drm_crtc_index(&output->crtc)].framedur_ns));
 		seq_printf(m, "vblank_count:          %llu\n",
@@ -5388,7 +5425,7 @@ static int hermes_kms_probe(struct platform_device *pdev)
 		 hdev->display.non_desktop,
 		 hdev->outputs[0].requested_width,
 		 hdev->outputs[0].requested_height,
-		 hdev->outputs[0].requested_refresh_hz);
+		 hdev->outputs[0].requested_refresh_millihz / 1000);
 
 	/*
 	 * initial_enabled exists for driver development against modetest and
@@ -6199,7 +6236,7 @@ static bool hermes_kms_config_display_valid(
 	    (!!d->physical_width_mm != !!d->physical_height_mm) ||
 	    !hermes_kms_valid_requested_mode(d, d->initial_width,
 					     d->initial_height,
-					     d->initial_refresh_hz) ||
+					     (u64)d->initial_refresh_hz * 1000) ||
 	    (d->serial_base && d->serial_base > INT_MAX - cfg->outputs + 1))
 		return false;
 

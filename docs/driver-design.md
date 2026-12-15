@@ -5,10 +5,8 @@ reference consumer, but neither the capture interface nor its authorization
 model depends on that application, Steam, or any process name. It does not
 manage EVDI; EVDI remains a supported fallback for consumers that choose it.
 
-The release candidate is 0.4.1 with unchanged UAPI v14. This document describes
-the release preparation branch;
-[CHANGELOG.md](../CHANGELOG.md) distinguishes the latest tag from subsequent
-fixes. See [references.md](references.md) for upstream mechanisms and
+This document describes the development tree (UAPI v17). The 0.4.1 release
+ships UAPI v14. [CHANGELOG.md](../CHANGELOG.md) tracks subsequent changes. See [references.md](references.md) for upstream mechanisms and
 [configfs.md](configfs.md) for the complete per-card configuration interface.
 
 ## Target architecture
@@ -151,6 +149,28 @@ client asked for. `min_width`, `min_height`, `max_width`, `max_height` and
 7680x4320 at up to 240 Hz, and are clamped into a 64..16384 pixel, 1..1000 Hz
 hard limit at module load. `GET_CAPS` reports the configured values, so a
 consumer never has to assume the defaults.
+
+With `HERMES_KMS_CAP_REFRESH_MILLIHZ` (UAPI v17), an enabling `SET_OUTPUT`
+can set `HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ` alongside any SDR preference.
+The existing `refresh_hz` field then carries millihertz in both directions,
+from 1000 through `max_refresh_hz * 1000`. Without the flag the field retains
+its original whole-Hz units and zero selects the default. The module and
+configfs defaults stay in whole Hz. The driver compares requests in millihertz
+so changing 60 Hz to 59.940 Hz triggers a reprobe without replacing the session.
+
+CVT uses the nearest whole Hz for blanking. After correcting the visible
+width, the driver computes the preferred mode's pixel clock in kHz as
+`round(htotal * vtotal * requested_millihz / 1000000)`. For progressive
+scanout the resulting rounding error is at most `500000 / (htotal * vtotal)`
+mHz. The synthetic EDID remains the configured identity and the preferred
+DRM mode follows the session owner.
+
+`GET_STATUS` uses eight previously reserved bytes for
+`requested_refresh_millihz` and `active_refresh_millihz`. The latter comes
+from the CRTC clock, totals and scan factors, rounded to the nearest mHz.
+It is zero without scanout. The legacy fields still report whole Hz.
+`scripts/vm-pacing-test.sh` checks these values, the preferred clock and
+the DRM frame duration before assessing the observed VBlank cadence.
 
 The synthetic EDID's display range limits descriptor is derived from the same
 envelope. Those limits are not a hint — userspace validates modes against them
@@ -438,7 +458,7 @@ and a three-card pool created and removed in one run.
 Hermes-KMS is controlled through explicit DRM ioctls, not by scraping logs or
 guessing connector names. The UAPI is public and consumer-neutral.
 
-The current UAPI is version 14 and lives in
+The current UAPI is version 17 and lives in
 `include/uapi/drm/hermes_kms_drm.h`. It provides:
 
 - version discovery;

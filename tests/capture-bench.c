@@ -52,6 +52,8 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
+#include "../tools/hermes_mode.h"
+
 #define MAX_BUFFERS 8
 /* Flips whose submission time the consumer can still look up. */
 #define RING 1024
@@ -64,7 +66,7 @@ struct options {
 	unsigned int seconds;
 	unsigned int width;
 	unsigned int height;
-	unsigned int refresh;
+	uint32_t millihz;
 	enum source source;
 	const char *json;
 	bool require_reuse;
@@ -247,7 +249,7 @@ static int parse_options(int argc, char **argv, struct options *opt)
 		.seconds = 10,
 		.width = 1920,
 		.height = 1080,
-		.refresh = 60,
+		.millihz = 60000,
 		.source = SOURCE_DUMB,
 	};
 	while ((c = getopt_long(argc, argv, "", long_options, NULL)) != -1) {
@@ -267,18 +269,12 @@ static int parse_options(int argc, char **argv, struct options *opt)
 			else
 				return -1;
 			break;
-		case 'm': {
-			unsigned int w, h, hz;
-			char tail;
-
-			if (sscanf(optarg, "%ux%u@%u%c", &w, &h, &hz, &tail) != 3 ||
-			    !w || !h || !hz || w > 16384 || h > 16384 || hz > 1000)
+		case 'm':
+			if (!hermes_parse_mode(optarg, &opt->width, &opt->height,
+					       &opt->millihz) ||
+			    opt->width > 16384 || opt->height > 16384 || opt->millihz > 1000000)
 				return -1;
-			opt->width = w;
-			opt->height = h;
-			opt->refresh = hz;
 			break;
-		}
 		case 't':
 			if (parse_uint(optarg, 1, 3600, &opt->seconds))
 				return -1;
@@ -369,15 +365,22 @@ static int find_pipe(struct bench *b)
 		goto out;
 	}
 	b->connector_id = conn->connector_id;
-	b->mode = conn->modes[0];
+
 	for (int i = 0; i < conn->count_modes; i++) {
 		drmModeModeInfo *m = &conn->modes[i];
 
 		if (m->hdisplay == b->opt.width && m->vdisplay == b->opt.height &&
-		    m->vrefresh == b->opt.refresh) {
+		    (m->type & DRM_MODE_TYPE_PREFERRED) &&
+		    m->clock == ((uint64_t)m->htotal * m->vtotal * b->opt.millihz +
+				 500000) / 1000000) {
 			b->mode = *m;
 			break;
 		}
+	}
+	if (!b->mode.clock) {
+		errno = EINVAL;
+		fail("no preferred mode matching the requested clock");
+		goto out;
 	}
 	enc = drmModeGetEncoder(b->fd, conn->encoders[0]);
 	if (!enc) {
@@ -817,8 +820,8 @@ static void report(struct bench *b, double elapsed, FILE *json)
 	printf("  driver    %u.%u.%u, UAPI %u\n", b->version.driver_major,
 	       b->version.driver_minor, b->version.driver_patch,
 	       b->version.uapi_version);
-	printf("  output    %ux%u@%u XRGB8888, linear\n", b->mode.hdisplay,
-	       b->mode.vdisplay, b->mode.vrefresh);
+	printf("  output    %ux%u@%.3f XRGB8888, linear\n", b->mode.hdisplay,
+	       b->mode.vdisplay, b->opt.millihz / 1000.0);
 	printf("  scanout   %u %s buffer%s, 1 consumer\n", b->opt.buffers, source,
 	       b->opt.buffers == 1 ? "" : "s");
 	printf("  run       %.1f s: %" PRIu64 " flips, %" PRIu64 " frames captured, %" PRIu64
@@ -844,6 +847,7 @@ int main(int argc, char **argv)
 	struct bench *b = calloc(1, sizeof(*b));
 	struct drm_hermes_kms_set_output output = { 0 };
 	struct drm_hermes_kms_wait_frame wait = { .timeout_ms = 1000 };
+	struct drm_hermes_kms_caps caps = { 0 };
 	pthread_t producer_thread, consumer_thread;
 	FILE *json = NULL;
 	size_t capacity;
@@ -859,7 +863,7 @@ int main(int argc, char **argv)
 		usage(stderr, argv[0]);
 		return 2;
 	}
-	capacity = (size_t)b->opt.seconds * (b->opt.refresh + 10) + 64;
+	capacity = (size_t)b->opt.seconds * (b->opt.millihz / 1000 + 10) + 64;
 	if (!samples_init(&b->interval, capacity) ||
 	    !samples_init(&b->commit, capacity) ||
 	    !samples_init(&b->wakeup, capacity) ||
@@ -880,7 +884,16 @@ int main(int argc, char **argv)
 	output.enabled = 1;
 	output.width = b->opt.width;
 	output.height = b->opt.height;
-	output.refresh_hz = b->opt.refresh;
+	if (ioctl(b->fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) ||
+	    (b->opt.millihz % 1000 && !(caps.flags & HERMES_KMS_CAP_REFRESH_MILLIHZ))) {
+		fprintf(stderr, "capture-bench: requested driver capability unavailable\n");
+		goto out;
+	}
+	output.refresh_hz = b->opt.millihz / 1000;
+	if (b->opt.millihz % 1000) {
+		output.flags = HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ;
+		output.refresh_hz = b->opt.millihz;
+	}
 	if (ioctl(b->fd, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &output)) {
 		fail("SET_OUTPUT");
 		goto out;

@@ -984,6 +984,7 @@ static void phase_reserved(void)
 	struct drm_hermes_kms_acquire_cursor cursor;
 	struct drm_hermes_kms_select_output select;
 	struct drm_hermes_kms_set_output set;
+	struct drm_hermes_kms_caps caps = {0};
 	struct token t;
 	int owner = open_ro(card), c = open_ro(card);
 	int before;
@@ -1064,9 +1065,24 @@ static void phase_reserved(void)
 
 	memset(&set, 0, sizeof(set));
 	set.enabled = 1;
-	set.flags = HERMES_KMS_SET_OUTPUT_SDR_ONLY << 1;
+	set.flags = 1U << 31;
 	REFUSED(owner, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &set,
 		"SET_OUTPUT with an unknown flag");
+	set.flags = HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ;
+	REFUSED(owner, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &set,
+		"SET_OUTPUT with zero millihertz");
+	set.refresh_hz = 999;
+	REFUSED(owner, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &set,
+		"SET_OUTPUT below one Hz");
+	EXPECT_OK(ioctl(owner, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps),
+		  "read the card's refresh limit");
+	set.refresh_hz = caps.max_refresh_hz * 1000U + 1;
+	REFUSED(owner, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &set,
+		"SET_OUTPUT one millihertz above the configured limit");
+	set.flags = 0;
+	set.refresh_hz = 4295027U; /* Would wrap to 59704 mHz in 32 bits. */
+	REFUSED(owner, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &set,
+		"SET_OUTPUT with overflowing whole Hz");
 	memset(&set, 0, sizeof(set));
 	set.flags = HERMES_KMS_SET_OUTPUT_SDR_ONLY;
 	REFUSED(owner, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &set,

@@ -11,8 +11,8 @@ is not tied to it — any program that speaks its DRM ioctl UAPI can consume fra
 
 ## Current state
 
-This documentation describes **v0.4.1**, released on 2026-11-02,
-with unchanged **UAPI v14**. See [the changelog](CHANGELOG.md) and the
+The development tree implements **UAPI v17**. The **v0.4.1** release
+(2026-11-02) ships **UAPI v14**. See [the changelog](CHANGELOG.md) and the
 [0.4.1 release notes](docs/releases/v0.4.1.md) for fixes, package installation,
 and validation limits. CI builds passed, but not all GPU/HDR, reboot and
 multi-session runtime tests have been completed against the release artifacts.
@@ -87,7 +87,7 @@ or your own tool — can use it by talking the same UAPI, with no fork required:
    `DRM_IOCTL_VERSION` ioctl (or libdrm's `drmGetVersion()`); require the exact
    driver name `hermes-kms` before issuing any Hermes-KMS private ioctl. Private
    DRM command numbers are driver-local and are not safe device probes. Then use
-   `GET_VERSION` / `GET_CAPS`. The current interface is UAPI v14; require
+   `GET_VERSION` / `GET_CAPS`. Check for
    `HERMES_KMS_CAP_SESSION_TOKEN` before using the protected capture path, and
    `HERMES_KMS_CAP_SESSION_LIFECYCLE` before relying on token rotation or
    binding revocation.
@@ -204,9 +204,11 @@ an independently developed consumer separate from the Hermes application; see
 - role-aware udev rules map only private cards to stable
   `hermes-kms-1..8` seats and ask systemd to start the matching private seat
   broker automatically;
-- exact requested mode synthesized from CVT timings and re-probed on
-  `SET_OUTPUT`, preserving non-eight-aligned visible widths such as 854 pixels
-  while keeping the framebuffer pitch independently aligned for DMA-BUF;
+- preferred mode synthesized from CVT timings and re-probed on `SET_OUTPUT`.
+  The driver preserves the requested visible size, including widths such as
+  854 pixels, and rounds the pixel clock to the nearest kHz for the requested
+  refresh. UAPI v17 accepts fractional rates in millihertz. Framebuffer pitch
+  stays independently aligned for DMA-BUF.
 - eight- and ten-bit scanout formats (`XRGB8888`/`ARGB8888` and the `2101010`
   variants), with the advertised EDID depth selected by `color_depth=`;
 - HDR10 advertisement by default, adding a
@@ -497,6 +499,12 @@ tools/hermes-kmsctl/hermes-kmsctl --output 1 \
   --session-file "$session_file" hold 1920x1080@60
 ```
 
+For fractional refresh, replace the mode above with `1920x1080@59.940` or
+`1920x1080@60000/1001`. Both request 59940 mHz. The CLI accepts up to three
+decimal places or a ratio of positive integers and rounds ratios to the nearest
+millihertz. A fractional request requires `refresh_millihz=true` in `caps`.
+Whole-Hz requests still work on older drivers.
+
 While that command holds the owner fd open, use the file from another terminal:
 
 ```bash
@@ -507,6 +515,11 @@ tools/hermes-kmsctl/hermes-kmsctl --session-file "$session_file" wait 0 1000
 tools/hermes-kmsctl/hermes-kmsctl --session-file "$session_file" \
   frame --require-dmabuf --sync-file
 ```
+
+From v17, `status` and `diagnose` report `requested_refresh_millihz` and
+`active_refresh_millihz` alongside the rounded `requested` and `active` modes.
+The active value is zero until scanout starts. It reflects the compositor's
+chosen timings and can differ from the request due to pixel clock rounding.
 
 `hermes-kmsctl` removes its diagnostic credential file when the owner exits.
 Production consumers should normally transfer the token in memory over their
@@ -723,8 +736,11 @@ Other validation scripts (run as root, in the virtme-ng VM or on the host):
   Hermes card, moves the pointer, and records whether Mutter uses the cursor
   plane and whether the independent cursor DMA-BUF stream reports coherent
   metadata and visible pixel content;
-- `scripts/vm-pacing-test.sh` — asserts the vblank timer fires at exactly
-  60/120/144 Hz with no missed vblanks (uses `hermes-vblank-meter.c`);
+- `scripts/vm-pacing-test.sh` — verifies the preferred mode and pixel clock at
+  1920×1080 (60/120/144 Hz) and 854×480 (60 Hz). It measures 240 vblanks per
+  mode with a 5% timing tolerance and checks for missed vblanks and overruns.
+  Pass extra modes such as `1920x1080@165 1920x1080@240` directly to the
+  script inside the guest;
 - `scripts/vm-export-stress.sh` — hammers `ACQUIRE_FRAME` from many threads
   while the scanout buffer churns, to catch dma-buf/fence lifetime bugs (run
   under `slub_debug=FZPU`);
@@ -783,7 +799,7 @@ name `hermes-kms`. Do not use a private ioctl as the initial probe: private DRM
 command numbers have meaning only after the core driver identity is known and
 can overlap with another driver's commands.
 
-The current interface is UAPI v14. Its ioctls are:
+The development interface is UAPI v17. Its ioctls are:
 
 - `DRM_IOCTL_HERMES_KMS_GET_VERSION`
 - `DRM_IOCTL_HERMES_KMS_GET_IDENTITY`
