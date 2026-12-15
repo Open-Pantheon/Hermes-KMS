@@ -611,6 +611,12 @@ Current behavior:
   `HERMES_KMS_FRAME_REQUEST_DMABUF`;
 - sets `HERMES_KMS_FRAME_DMABUF_VALID` only after all requested plane fds were
   exported successfully;
+- returns the same DMA-BUF for a buffer object every time it is scanned out,
+  so a consumer can key its imports by the DMA-BUF's inode (`fstat`) and import
+  each of a compositor's swapchain buffers once. Planes in one buffer object
+  share its DMA-BUF. A buffer the compositor has freed, or that falls out of
+  the eight most recent, is exported anew if it returns, and turning the
+  output off or handing the session over drops them all;
 - returns the compositor's merged, half-open damage rectangle
   (`damage_x1..y2`, flagged by `HERMES_KMS_FRAME_DAMAGE_VALID`) for a consecutive
   new sequence. Re-acquiring the same sequence returns a valid empty rectangle,

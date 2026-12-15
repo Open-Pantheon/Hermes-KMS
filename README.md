@@ -214,7 +214,9 @@ an independently developed consumer separate from the Hermes application; see
 - scanout modifier pass-through: any tiled or compressed layout the compositor's
   render GPU produces is accepted, and `scanout_modifiers=` publishes the extra
   layouts an `IN_FORMATS`-driven compositor can negotiate;
-- DMA-BUF export of the tracked scanout framebuffer, cached per buffer object;
+- DMA-BUF export of the tracked scanout framebuffer; each buffer object keeps
+  its DMA-BUF across frames, so a consumer imports each of the compositor's
+  swapchain buffers once;
 - real `dma_resv` write fence exported as a sync_file;
 - UAPI v11 generic, opaque session-capability handoff between an output owner
   and one or more capture fds, with no application/process-name coupling;

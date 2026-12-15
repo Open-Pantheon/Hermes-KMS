@@ -17,8 +17,6 @@
 # --json appends one JSON object per configuration to FILE. The script fails
 # when the benchmark cannot run, or when a framebuffer comes back as a
 # different DMA-BUF than before: the consumer would have to import it again.
-# Driver-allocated buffers scanned out in turn still do, because the export
-# cache keeps one buffer per plane, so those configurations only measure.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -52,21 +50,19 @@ trap cleanup EXIT
 modprobe drm_shmem_helper 2>/dev/null || true
 insmod "$KO" outputs=1 hotplug_events=0
 
-# source, buffers, whether every framebuffer must keep its DMA-BUF.
-configs=("dumb 1 reuse" "dumb 2 -" "dumb 3 -")
+configs=("dumb 1" "dumb 2" "dumb 3")
 [ -c /dev/udmabuf ] || modprobe udmabuf 2>/dev/null || true
 if [ -c /dev/udmabuf ]; then
-	configs+=("udmabuf 2 reuse" "udmabuf 3 reuse")
+	configs+=("udmabuf 2" "udmabuf 3")
 else
 	printf 'no /dev/udmabuf (CONFIG_UDMABUF): imported buffers are not measured\n\n'
 fi
 
 status=0
 for config in "${configs[@]}"; do
-	read -r source buffers reuse <<<"$config"
-	args=(--source "$source" --buffers "$buffers" --seconds "$seconds" --mode "$mode" "${json[@]}")
-	[ "$reuse" = - ] || args+=(--require-reuse)
-	"$BENCH" "${args[@]}" || status=1
+	read -r source buffers <<<"$config"
+	"$BENCH" --source "$source" --buffers "$buffers" --seconds "$seconds" \
+		--mode "$mode" --require-reuse "${json[@]}" || status=1
 	printf '\n'
 done
 exit "$status"

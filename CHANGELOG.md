@@ -88,6 +88,14 @@ subject to change between minor releases.
   is accepted. The plane's check validated the CRTC's mode, which an off CRTC
   does not have, and failed the commit with `EINVAL`. IGT's `kms_vblank`
   `ts-continuation-modeset` found it.
+- A compositor that scans out driver-allocated buffers in turn (double or
+  triple buffering) no longer makes every `ACQUIRE_FRAME` export a new DMA-BUF.
+  The export cache kept one buffer per plane, so each flip replaced it, and a
+  consumer that keeps its imports had to import the buffer again on every
+  frame. The cache now keeps the DMA-BUFs of the last eight buffer objects
+  scanned out, and lets go of a buffer once the compositor has freed it.
+  Buffers imported from a GPU already came back as the DMA-BUF they were
+  imported from.
 - `hermes-kmsctl hold` gives up DRM master before it turns the output on and
   publishes its session file. It used to keep the master it got as the
   card's first opener until after publishing, so a compositor that started

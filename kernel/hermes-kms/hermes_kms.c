@@ -366,9 +366,21 @@ static unsigned int hermes_kms_live_device_count(void)
 /* Defined with the configfs subsystem, below the KMS and ioctl code. */
 static bool hermes_kms_dynamic_devices_available(void);
 
+/*
+ * Room for every buffer of a compositor that keeps four, even with a format
+ * whose planes sit in two separate objects.
+ */
+#define HERMES_KMS_EXPORT_CACHE_SIZE 8
+
+struct hermes_kms_export_entry {
+	struct drm_gem_object *obj;
+	struct dma_buf *dmabuf;
+	u64 last_used;
+};
+
 struct hermes_kms_export_cache {
-	struct drm_gem_object *obj[4];
-	struct dma_buf *dmabuf[4];
+	struct hermes_kms_export_entry entry[HERMES_KMS_EXPORT_CACHE_SIZE];
+	u64 clock;
 };
 
 struct hermes_kms_output {
@@ -402,15 +414,15 @@ struct hermes_kms_output {
 	struct drm_framebuffer *cursor_framebuffer;
 	struct drm_file *owner_file;
 	/*
-	 * Per-plane dma-buf export cache. drm_gem_prime_export() always
-	 * allocates a fresh dma_buf, so re-exporting the same scanout BO every
-	 * ACQUIRE_FRAME (60+ times per second) would force the consumer to
-	 * re-import and re-map on every frame, defeating zero-copy. Cache the
-	 * exported dma_buf keyed by the GEM object pointer and hand out a fresh
-	 * fd referencing the cached dma_buf while the BO is unchanged. The cache
-	 * holds a GEM reference as well as a dma-buf reference so pointer equality
-	 * cannot suffer an ABA reuse after an imported GEM wrapper is destroyed.
-	 * Protected by export_lock.
+	 * dma-buf export caches. drm_gem_prime_export() always allocates a
+	 * fresh dma_buf, so re-exporting a scanout BO on every ACQUIRE_FRAME
+	 * (60+ times per second) would force the consumer to re-import and
+	 * re-map it every frame, defeating zero-copy. Each cache keeps the
+	 * dma_buf exported for every GEM object the compositor scans out, so a
+	 * compositor cycling through two or three buffers hands the consumer
+	 * the same few dma_bufs. An entry holds a GEM reference as well as a
+	 * dma-buf reference so pointer equality cannot suffer an ABA reuse after
+	 * an imported GEM wrapper is destroyed. Protected by export_lock.
 	 */
 	struct mutex export_lock;
 	struct hermes_kms_export_cache frame_export_cache;
@@ -756,22 +768,25 @@ hermes_kms_unlock_scoped_output(struct hermes_kms_file *context,
 	mutex_unlock(&context->lock);
 }
 
+static void hermes_kms_export_entry_drop(struct hermes_kms_export_entry *entry)
+{
+	if (entry->dmabuf)
+		dma_buf_put(entry->dmabuf);
+	if (entry->obj)
+		drm_gem_object_put(entry->obj);
+	entry->dmabuf = NULL;
+	entry->obj = NULL;
+	entry->last_used = 0;
+}
+
 /* Drop every cached dma-buf export. Caller must hold export_lock. */
 static void
 hermes_kms_drop_export_cache_locked(struct hermes_kms_export_cache *cache)
 {
 	unsigned int i;
 
-	for (i = 0; i < ARRAY_SIZE(cache->dmabuf); i++) {
-		if (cache->dmabuf[i]) {
-			dma_buf_put(cache->dmabuf[i]);
-			cache->dmabuf[i] = NULL;
-		}
-		if (cache->obj[i]) {
-			drm_gem_object_put(cache->obj[i]);
-			cache->obj[i] = NULL;
-		}
-	}
+	for (i = 0; i < ARRAY_SIZE(cache->entry); i++)
+		hermes_kms_export_entry_drop(&cache->entry[i]);
 }
 
 /*
@@ -2830,10 +2845,58 @@ static void hermes_kms_close_frame_fds(struct drm_hermes_kms_acquire_frame *fram
 }
 
 /*
- * Return a dma_buf for plane @index of @fb, reusing the cached export when the
- * underlying GEM object has not changed. The returned dma_buf carries an extra
- * reference owned by the caller (released via dma_buf_put, typically through
- * the installed fd). Caller must hold export_lock.
+ * Whether only the cache keeps @entry's object alive: the compositor has
+ * removed its framebuffers and closed its handles, so the buffer is not
+ * coming back. The cache holds one reference, and the dma_buf exported from
+ * an object of this driver holds another. Only a new reference can race with
+ * the check, and it at worst keeps the entry until the next export.
+ */
+static bool
+hermes_kms_export_entry_orphaned(const struct hermes_kms_export_entry *entry)
+{
+	unsigned int own = entry->obj->import_attach ? 1 : 2;
+
+	return kref_read(&entry->obj->refcount) <= own;
+}
+
+/*
+ * Keep @dmabuf, exported from @obj, in a free entry, else one whose object
+ * the compositor no longer uses, else the least recently used one. Takes
+ * references of its own on both.
+ */
+static void hermes_kms_export_cache_insert(struct hermes_kms_export_cache *cache,
+					   struct drm_gem_object *obj,
+					   struct dma_buf *dmabuf)
+{
+	struct hermes_kms_export_entry *slot = NULL;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(cache->entry); i++) {
+		struct hermes_kms_export_entry *entry = &cache->entry[i];
+
+		if (entry->obj && hermes_kms_export_entry_orphaned(entry))
+			hermes_kms_export_entry_drop(entry);
+		if (!entry->obj) {
+			if (!slot || slot->obj)
+				slot = entry;
+		} else if (!slot ||
+			   (slot->obj && entry->last_used < slot->last_used)) {
+			slot = entry;
+		}
+	}
+	hermes_kms_export_entry_drop(slot);
+	get_dma_buf(dmabuf);
+	drm_gem_object_get(obj);
+	slot->obj = obj;
+	slot->dmabuf = dmabuf;
+	slot->last_used = cache->clock;
+}
+
+/*
+ * Return a dma_buf for plane @index of @fb: the one exported for its GEM
+ * object before, while the cache still has it. The returned dma_buf carries
+ * an extra reference owned by the caller (released via dma_buf_put,
+ * typically through the installed fd). Caller must hold export_lock.
  */
 static struct dma_buf *
 hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
@@ -2842,14 +2905,21 @@ hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
 {
 	struct drm_gem_object *obj;
 	struct dma_buf *dmabuf;
+	unsigned int i;
 
 	obj = drm_gem_fb_get_obj(fb, index);
 	if (!obj)
 		return ERR_PTR(-EINVAL);
 
-	if (cache->obj[index] == obj && cache->dmabuf[index]) {
-		get_dma_buf(cache->dmabuf[index]);
-		return cache->dmabuf[index];
+	cache->clock++;
+	for (i = 0; i < ARRAY_SIZE(cache->entry); i++) {
+		struct hermes_kms_export_entry *entry = &cache->entry[i];
+
+		if (entry->obj == obj) {
+			entry->last_used = cache->clock;
+			get_dma_buf(entry->dmabuf);
+			return entry->dmabuf;
+		}
 	}
 
 	/*
@@ -2886,16 +2956,7 @@ hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
 			return dmabuf;
 	}
 
-	/* Replace the cache entry; the cache holds one reference to each object. */
-	if (cache->dmabuf[index])
-		dma_buf_put(cache->dmabuf[index]);
-	if (cache->obj[index])
-		drm_gem_object_put(cache->obj[index]);
-	get_dma_buf(dmabuf);
-	drm_gem_object_get(obj);
-	cache->dmabuf[index] = dmabuf;
-	cache->obj[index] = obj;
-
+	hermes_kms_export_cache_insert(cache, obj, dmabuf);
 	return dmabuf;
 }
 
