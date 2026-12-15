@@ -106,6 +106,10 @@ subject to change between minor releases.
   card's first opener until after publishing, so a compositor that started
   as soon as the session file appeared could be refused master (`EBUSY`)
   and then saw the output without modes.
+- Failure messages from the guest tests are no longer lost or shown out of
+  place. virtme-ng relays a guest's stderr apart from its stdout, out of order,
+  and can drop the first lines, so `scripts/vm-guest-run.sh` now sends both
+  through one stream.
 - The validation scripts' kernel log checks ignored case, so lines that are
   not kernel reports failed them: ACPI's "Warning: Processor Platform Limit
   event" notice, or `debug` in a path on the kernel command line. They now

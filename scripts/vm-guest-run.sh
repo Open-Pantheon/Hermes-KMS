@@ -13,6 +13,11 @@
 # kernel log, 125 when it passed but the kernel complained.
 set -uo pipefail
 
+# virtme-ng relays the guest's stdout and stderr separately: stderr arrives
+# out of order, and the first lines written can be lost. One stream keeps a
+# test's FAIL lines where they happened.
+exec 2>&1
+
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 log_dir=$1
 shift
