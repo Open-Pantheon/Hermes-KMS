@@ -48,6 +48,13 @@ endif
 # The DRM-owned vblank timer helpers are absent from older LTS kernels (such
 # as Ubuntu 24.04's 6.8). Select the implementation from the target headers,
 # since distribution kernels can backport the helpers independently of version.
+# .fb_create takes the drm_format_info on newer kernels.
+hermes-kms-mode-config-h := $(srctree)/include/drm/drm_mode_config.h
+ifneq ($(wildcard $(hermes-kms-mode-config-h)),)
+hermes-kms-fb-create-info := $(shell sed -n '/(\*fb_create)/,/;/p' \
+	$(hermes-kms-mode-config-h) | grep -q 'drm_format_info' && echo 1 || echo 0)
+ccflags-y += -DHERMES_KMS_HAVE_FB_CREATE_FORMAT_INFO=$(hermes-kms-fb-create-info)
+endif
 hermes-kms-vblank-helper-h := $(srctree)/include/drm/drm_vblank_helper.h
 ccflags-y += -DHERMES_KMS_HAVE_DRM_VBLANK_TIMER=$(if $(wildcard $(hermes-kms-vblank-helper-h)),1,0)
 

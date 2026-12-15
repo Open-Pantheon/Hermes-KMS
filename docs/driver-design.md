@@ -114,7 +114,10 @@ The driver never samples a scanout pixel: it latches the framebuffer, holds a
 reference, and re-exports the same buffer to the capture consumer, reporting
 the modifier verbatim through `ACQUIRE_FRAME`. Any layout the compositor's
 render GPU can produce is therefore acceptable, so the primary plane implements
-`format_mod_supported` and accepts every modifier. Without that hook the DRM
+`format_mod_supported` and accepts every modifier. The one value refused is
+`DRM_FORMAT_MOD_INVALID` passed with `DRM_MODE_FB_MODIFIERS`: it names no layout,
+only the absence of an explicit modifier, and a framebuffer created with it
+could not tell the consumer how to read the buffer. Without that hook the DRM
 core falls back to the plane's modifier list, and a plane initialised without
 one gets the core default of `DRM_FORMAT_MOD_LINEAR` alone — which rejects a
 tiled or compressed scanout in `drm_atomic_plane_check()` and makes the

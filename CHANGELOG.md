@@ -70,6 +70,10 @@ subject to change between minor releases.
 
 - Frame and cursor DMA-BUFs exported from driver-owned buffers are read-only
   files. Capture consumers only read them.
+- `ADDFB2` with `DRM_MODE_FB_MODIFIERS` refuses `DRM_FORMAT_MOD_INVALID` with
+  `EINVAL`. That value names no layout, so the framebuffer could not tell a
+  capture consumer how to read the buffer. IGT's `kms_addfb_basic`
+  `addfb25-bad-modifier` found it.
 - `hermes-kmsctl hold` gives up DRM master before it turns the output on and
   publishes its session file. It used to keep the master it got as the
   card's first opener until after publishing, so a compositor that started
