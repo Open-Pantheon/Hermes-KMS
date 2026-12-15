@@ -27,6 +27,26 @@ Backend import/conversion (VAAPI; current NVENC CPU-copy fallback)
 stream
 ```
 
+## Source layout
+
+The module, `hermes_kms.ko`, is built from these files in `kernel/hermes-kms/`:
+
+| File | Holds |
+| --- | --- |
+| `hermes_kms_drv.h` | Kernel compatibility switches, the version, limits, and the types and functions the units share |
+| `hermes_kms_drv.c` | Module parameters, platform probe and remove, sysfs attributes, the DRM driver and ioctl table, init and exit |
+| `hermes_kms_kms.c` | Synthetic EDID, connector, CRTC and software vblank, primary and cursor planes, atomic checks, frame and cursor tracking |
+| `hermes_kms_output.c` | `GET_VERSION`, `GET_CAPS`, `SELECT_OUTPUT`, `GET_STATUS`, `GET_METRICS`, `GET_IDENTITY` and `SET_OUTPUT` |
+| `hermes_kms_session.c` | Output ownership, session and consumer tokens, bindings, `SESSION_ACCESS`, open and close |
+| `hermes_kms_capture.c` | Frame waits, DMA-BUF and sync_file export, held frames, `ACQUIRE_FRAME`, `RELEASE_FRAME` and `ACQUIRE_CURSOR` |
+| `hermes_kms_compat.c` | 32-bit entry points for the pre-v11 layouts |
+| `hermes_kms_debugfs.c` | The `hermes_kms_stats` debugfs file |
+| `hermes_kms_configfs.c` | Runtime card creation through configfs |
+| `hermes_kms_edid.h` | EDID construction, shared with the userspace EDID tests |
+
+Module parameters that other units read are prefixed `hermes_kms_` in the
+source and keep their user-visible names through `module_param_named()`.
+
 ## Modeset model
 
 The CRTC, encoder, and primary plane are initialized explicitly (mirroring

@@ -57,7 +57,7 @@ HERMES_INCLUDE_DIR ?= $(PREFIX)/include/hermes-kms
 HERMES_LICENSE_DIR ?= $(PREFIX)/share/licenses/hermes-kms
 
 DKMS_NAME := hermes-kms
-DKMS_VERSION := $(shell awk '/^#define HERMES_KMS_DRIVER_MAJOR/{maj=$$3} /^#define HERMES_KMS_DRIVER_MINOR/{min=$$3} /^#define HERMES_KMS_DRIVER_PATCH/{pat=$$3} END{print maj"."min"."pat}' kernel/hermes-kms/hermes_kms.c)
+DKMS_VERSION := $(shell awk '/^#define HERMES_KMS_DRIVER_MAJOR/{maj=$$3} /^#define HERMES_KMS_DRIVER_MINOR/{min=$$3} /^#define HERMES_KMS_DRIVER_PATCH/{pat=$$3} END{print maj"."min"."pat}' kernel/hermes-kms/hermes_kms_drv.h)
 DKMS_SRC := /usr/src/$(DKMS_NAME)-$(DKMS_VERSION)
 
 .PHONY: all full check check-uapi check-mode check-session check-edid check-edid-conformity modules tools install-runtime-udev uninstall-runtime-udev install-core-configs install-broker-configs uninstall-core-configs uninstall-broker-configs \

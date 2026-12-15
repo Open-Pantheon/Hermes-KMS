@@ -1,4 +1,7 @@
 obj-m += hermes_kms.o
+hermes_kms-y := hermes_kms_drv.o hermes_kms_session.o hermes_kms_kms.o \
+	hermes_kms_output.o hermes_kms_capture.o hermes_kms_compat.o \
+	hermes_kms_debugfs.o hermes_kms_configfs.o
 
 ccflags-y += -Wall -I$(src)/../../include/uapi
 
@@ -15,7 +18,7 @@ endif
 # retyped every atomic helper callback with it. Ask the target kernel's own
 # header which name it uses instead of trusting LINUX_VERSION_CODE, so a tree
 # that backported the rename builds too. When the header is not readable from
-# here the flag is left undefined and hermes_kms.c falls back to the version.
+# here the flag is left undefined and hermes_kms_drv.h falls back to the version.
 hermes-kms-atomic-h := $(srctree)/include/drm/drm_atomic.h
 ifneq ($(wildcard $(hermes-kms-atomic-h)),)
 hermes-kms-atomic-commit := $(shell grep -qs 'struct drm_atomic_commit {' \
@@ -30,7 +33,7 @@ endif
 # instead of trusting LINUX_VERSION_CODE, so a tree that backported the
 # callback picks it too. Each header declares only its own function table, so
 # the member declaration identifies it. When a header is not readable from
-# here its flag is left undefined and hermes_kms.c falls back to the version.
+# here its flag is left undefined and hermes_kms_drv.h falls back to the version.
 hermes-kms-crtc-h := $(srctree)/include/drm/drm_crtc.h
 ifneq ($(wildcard $(hermes-kms-crtc-h)),)
 hermes-kms-crtc-create-state := $(shell grep -qFs '(*atomic_create_state)' \

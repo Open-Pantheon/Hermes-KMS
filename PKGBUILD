@@ -28,7 +28,7 @@ pkgver() {
     /^#define HERMES_KMS_DRIVER_MAJOR/ { maj=$3 }
     /^#define HERMES_KMS_DRIVER_MINOR/ { min=$3 }
     /^#define HERMES_KMS_DRIVER_PATCH/ { pat=$3 }
-    END { print maj"."min"."pat }' kernel/hermes-kms/hermes_kms.c)
+    END { print maj"."min"."pat }' kernel/hermes-kms/hermes_kms_drv.h)
   printf '%s.r%s.g%s' "$_ver" \
     "$(git rev-list --count HEAD)" \
     "$(git rev-parse --short HEAD)"

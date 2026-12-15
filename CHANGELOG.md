@@ -8,7 +8,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## Versioning
 
 The canonical version lives in the driver source as three defines in
-[`kernel/hermes-kms/hermes_kms.c`](kernel/hermes-kms/hermes_kms.c):
+[`kernel/hermes-kms/hermes_kms_drv.h`](kernel/hermes-kms/hermes_kms_drv.h):
 
 ```c
 #define HERMES_KMS_DRIVER_MAJOR 0
@@ -110,6 +110,11 @@ subject to change between minor releases.
   device. The KWin preload stays the supported path for 10-bit output.
 
 ### Changed
+- The kernel module is built from eight source files sharing
+  `hermes_kms_drv.h` instead of one 6,900-line `hermes_kms.c`; the
+  [driver design](docs/driver-design.md#source-layout) lists what each holds.
+  The module name, its parameters and the UAPI are unchanged. The version
+  defines moved to the header with the rest.
 - Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten
   bits with HDR and eight with SDR. The compositor selects the active mode,
   and `hdr_enable=0` requests the previous SDR advertisement.

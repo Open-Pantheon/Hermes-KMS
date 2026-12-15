@@ -10,7 +10,7 @@ for component in MAJOR MINOR PATCH; do
     END {
       if (count != 1 || value !~ /^(0|[1-9][0-9]*)$/) exit 1
       print value
-    }' kernel/hermes-kms/hermes_kms.c)
+    }' kernel/hermes-kms/hermes_kms_drv.h)
   version="${version:+$version.}$value"
 done
 

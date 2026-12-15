@@ -183,9 +183,9 @@ jobs:
           package_version=$(sed -n 's/^pkgver = //p' "$core_dir/.PKGINFO")
           grep -Fqx "pkgver = $package_version" "$broker_dir/.PKGINFO"
           source_dir="$core_dir/usr/src/hermes-kms-${package_version%-*}"
-          test -f "$source_dir/kernel/hermes-kms/hermes_kms.c"
+          test -f "$source_dir/kernel/hermes-kms/hermes_kms_drv.c"
           grep -Fqx "PACKAGE_VERSION=\"${package_version%-*}\"" "$source_dir/dkms.conf"
-          cmp kernel/hermes-kms/hermes_kms.c "$source_dir/kernel/hermes-kms/hermes_kms.c"
+          for f in $(git ls-files kernel/hermes-kms); do cmp "$f" "$source_dir/$f"; done
           test -z "$(find "$source_dir" -type f \( -name '*.o' -o -name '*.ko' \) -print)"
           test -f "$core_dir/usr/include/drm/hermes_kms_drm.h"
           test -f "$core_dir/usr/include/hermes-kms/hermes_session.h"
@@ -426,8 +426,9 @@ jobs:
           test -f "$core_dir/usr/src/hermes-kms-$version/dkms.conf"
           grep -Fqx "PACKAGE_VERSION=\"$version\"" \
             "$core_dir/usr/src/hermes-kms-$version/dkms.conf"
-          cmp kernel/hermes-kms/hermes_kms.c \
-            "$core_dir/usr/src/hermes-kms-$version/kernel/hermes-kms/hermes_kms.c"
+          for f in $(git ls-files kernel/hermes-kms); do
+            cmp "$f" "$core_dir/usr/src/hermes-kms-$version/$f"
+          done
           test -f "$core_dir/usr/lib/udev/rules.d/72-hermes-kms-render-access.rules"
           test -f "$core_dir/usr/include/drm/hermes_kms_drm.h"
           test ! -e "$core_dir/usr/lib/systemd/system/hermes-kms-seatd@.service"

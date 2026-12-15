@@ -144,4 +144,4 @@ reference, so remove all groups before unloading the module.
 access policy, runtime-only topology and teardown in a disposable VM. See
 [the upstream configfs/VKMS references](references.md#kernel-and-buffer-contracts)
 for the underlying mechanism; Hermes-KMS attributes are defined in
-[`hermes_kms.c`](../kernel/hermes-kms/hermes_kms.c).
+[`hermes_kms_configfs.c`](../kernel/hermes-kms/hermes_kms_configfs.c).
