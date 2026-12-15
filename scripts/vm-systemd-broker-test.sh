@@ -101,7 +101,7 @@ printf '%s\n' "$target_uid" >/etc/hermes-kms/session-user
 systemctl daemon-reload
 systemctl start "$UNIT"
 
-for _ in 1 2 3 4 5; do
+for _ in $(seq 50); do
 	[ -S /run/hermes-kms-seatd/1/seatd.sock ] && break
 	sleep 0.2
 done

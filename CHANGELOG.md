@@ -62,6 +62,8 @@ subject to change between minor releases.
   not kernel reports failed them: ACPI's "Warning: Processor Platform Limit
   event" notice, or `debug` in a path on the kernel command line. They now
   match the kernel's own reports, which are upper case (`WARNING:`, `BUG:`).
+- `vm-systemd-broker-test.sh` waits up to ten seconds for the broker's socket
+  instead of one, which a slow guest needed.
 - A connector's status in sysfs follows the output when it is connected or
   disconnected. DRM only refreshed it on a probe, so a session card whose
   compositor had exited kept reading `connected` after its output was turned
