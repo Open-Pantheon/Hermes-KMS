@@ -28,6 +28,15 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- UAPI v19 adds event notifications for event loops (`HERMES_KMS_CAP_EVENTS`,
+  `DRM_IOCTL_HERMES_KMS_EVENTS`). A descriptor that subscribes reports
+  `EPOLLPRI` while something changed on its output, so one epoll loop can
+  serve every output. `FETCH` reports frames, cursor updates, connection,
+  mode and colour changes, revocation and card removal. Each kind is reported
+  once since the last fetch, so nothing queues or overflows, and revocation
+  and removal are never lost. `EVENTS_PUBLIC` lets a descriptor without a
+  session watch an output connect. The `events` guest test covers it. See
+  [docs/events.md](docs/events.md).
 - libhermeskms, a C library for capture consumers (`make lib`,
   `make install-lib`, `pkg-config libhermeskms`). It identifies the device,
   binds to a session and runs the wait, acquire and release cycle. A frame
@@ -119,7 +128,7 @@ subject to change between minor releases.
   device. The KWin preload stays the supported path for 10-bit output.
 
 ### Changed
-- The kernel module is built from fourteen source files sharing
+- The kernel module is built from fifteen source files sharing
   `hermes_kms_drv.h` instead of one 6,900-line `hermes_kms.c`; the
   [driver design](docs/driver-design.md#source-layout) lists what each holds.
   The module name, its parameters and the UAPI are unchanged. The version

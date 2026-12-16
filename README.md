@@ -11,7 +11,7 @@ is not tied to it — any program that speaks its DRM ioctl UAPI can consume fra
 
 ## Current state
 
-The development tree implements **UAPI v18**. The **v0.4.1** release
+The development tree implements **UAPI v19**. The **v0.4.1** release
 (2026-11-02) ships **UAPI v14**. See [the changelog](CHANGELOG.md) and the
 [0.4.1 release notes](docs/releases/v0.4.1.md) for fixes, package installation,
 and validation limits. CI builds passed, but not all GPU/HDR, reboot and
@@ -689,6 +689,12 @@ Other validation scripts (run as root, in the virtme-ng VM or on the host):
   consumer keeps and what it loses, and removes a card while it is being
   captured. A stress phase runs every session operation from eight threads at
   once and checks the binding counters and descriptors afterwards;
+- `scripts/vm-events-test.sh` — runs one epoll loop over two outputs through
+  [`EVENTS`](docs/events.md). It checks that each flip readies the right
+  descriptor, and covers coalescing, masks, cursor, mode and colour changes.
+  It also checks that revocation behind 120 unread frames, disconnection and
+  public subscriptions are reported, that closing subscribed descriptors is
+  safe, and that a configfs card removed under a blocked loop wakes it;
 - `scripts/vm-libhermeskms-test.sh` — runs the capture cycle through
   [libhermeskms](docs/libhermeskms.md) on the driver under test and on the last
   driver without `RELEASE_FRAME` (built by `vm-run-tests.sh` from git history),
@@ -809,7 +815,7 @@ name `hermes-kms`. Do not use a private ioctl as the initial probe: private DRM
 command numbers have meaning only after the core driver identity is known and
 can overlap with another driver's commands.
 
-The development interface is UAPI v18. Its ioctls are:
+The development interface is UAPI v19. Its ioctls are:
 
 - `DRM_IOCTL_HERMES_KMS_GET_VERSION`
 - `DRM_IOCTL_HERMES_KMS_GET_IDENTITY`
@@ -825,6 +831,7 @@ The development interface is UAPI v18. Its ioctls are:
 - `DRM_IOCTL_HERMES_KMS_SESSION_ACCESS` (UAPI v11)
 - `DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR` (UAPI v11)
 - `DRM_IOCTL_HERMES_KMS_WAIT_UPDATE` (UAPI v11)
+- `DRM_IOCTL_HERMES_KMS_EVENTS` (UAPI v19, readiness for event loops)
 
 With `HERMES_KMS_CAP_RELEASE_FRAME`, capture clients can request
 `HERMES_KMS_FRAME_REQUEST_HOLD` with their DMA-BUF acquire. Return
@@ -1029,6 +1036,14 @@ cursor state advanced, waits for requested fences, and composites the clipped
 premultiplied cursor over the primary image. If the compositor uses a software
 cursor instead of the KMS cursor plane, no separate visible cursor buffer is
 reported because those pixels are already part of the primary framebuffer.
+
+With `HERMES_KMS_CAP_EVENTS` (UAPI v19), one thread can serve every output
+instead of one blocked in `WAIT_UPDATE` per output. Each descriptor subscribes
+with `EVENTS(SUBSCRIBE)` and goes into an epoll set with `EPOLLPRI`. When it is
+ready, `EVENTS(FETCH)` says what changed since the last fetch: frame, cursor,
+connection, mode, colour, revocation or removal. Each kind is reported once
+however often it happened, so nothing queues or overflows. Revocation and
+removal are never lost. See [docs/events.md](docs/events.md).
 
 `ACQUIRE_FRAME2` uses the same buffer, fence, damage, session and `ESTALE`
 contracts, adding colour metadata for that exact primary state. Prefer it when

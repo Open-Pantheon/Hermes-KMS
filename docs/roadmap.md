@@ -1,6 +1,6 @@
 # Hermes-KMS roadmap
 
-This roadmap covers the development tree (UAPI v18) following the
+This roadmap covers the development tree (UAPI v19) following the
 0.4.1 release (UAPI v14).
 Implemented driver features, VM coverage and end-to-end product validation are
 separate milestones. See [the changelog](../CHANGELOG.md) for release history.
@@ -70,6 +70,10 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   and card, nothing carried from an ended session into the next, forged-token
   accounting, controller uids, configfs removal under a running capture, and
   an eight-thread stress of every session operation on the sanitizer kernel.
+- UAPI v19 event notifications. `EVENTS` subscriptions make a descriptor
+  report `EPOLLPRI`, so one event loop serves every output. `FETCH` coalesces
+  frames, cursor, connection, mode and colour changes into flags, and never
+  loses revocation or removal. See [events.md](events.md).
 - UAPI v18 opt-in primary frame retention and `RELEASE_FRAME`. The
   [benchmark](buffer-lifetime.md#measured-trade-offs) measures overwrites,
   expired reads and the extra flip latency with two and three buffers.

@@ -111,7 +111,7 @@ hermes_kms_drop_export_cache_locked(struct hermes_kms_export_cache *cache)
 		hermes_kms_export_entry_drop(&cache->entry[i]);
 }
 
-static u64 hermes_kms_status_flags_locked(struct hermes_kms_output *output)
+u64 hermes_kms_status_flags_locked(struct hermes_kms_output *output)
 {
 	u64 flags = 0;
 

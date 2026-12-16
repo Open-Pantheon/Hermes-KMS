@@ -29,6 +29,7 @@
 #include <linux/nospec.h>
 #include <linux/overflow.h>
 #include <linux/platform_device.h>
+#include <linux/poll.h>
 #include <linux/ratelimit.h>
 #include <linux/dma-buf.h>
 #include <linux/dma-fence.h>
@@ -311,6 +312,12 @@ struct hermes_kms_output {
 	struct drm_connector connector;
 	struct mutex state_lock;
 	wait_queue_head_t frame_wait;
+	/*
+	 * Woken when the output connects or disconnects and when the card
+	 * goes, for EVENTS_PUBLIC subscriptions: anyone may make one, so
+	 * they stay off frame_wait and out of every frame's wakeup.
+	 */
+	wait_queue_head_t connection_wait;
 	struct drm_framebuffer *framebuffer;
 	struct drm_framebuffer *cursor_framebuffer;
 	struct drm_file *owner_file;
@@ -410,6 +417,8 @@ struct hermes_kms_output {
 	u32 framebuffer_damage_x2;
 	u32 framebuffer_damage_y2;
 	u64 color_state_change_count;
+	/* CRTC enables and disables, a mode change being both; state_lock. */
+	u64 mode_change_count;
 	u64 frame_update_count;
 	atomic64_t vblank_count;	   /* vblanks the software timer has fired */
 	atomic64_t vblank_overrun_count;  /* timer ticks that fell behind */
@@ -476,7 +485,55 @@ struct hermes_kms_device {
 	 */
 	uid_t control_uid;
 	unsigned int output_count;
+	/* Set once removal starts, before the outputs are woken; lockless. */
+	bool removed;
 	struct hermes_kms_output outputs[HERMES_KMS_MAX_OUTPUTS];
+};
+
+/*
+ * What an authorized call was authorized by, so that a later step can tell
+ * whether it still is: the output's authorization generation, which moves
+ * when the session ends or every binding is revoked, and for a descriptor
+ * that holds a binding, the generation of the token it bound with, which
+ * moves when that token alone is revoked. The owner's access depends on no
+ * token.
+ */
+struct hermes_kms_grant {
+	u64 authorization_generation;
+	atomic64_t *token_generation;
+	u64 token_generation_value;
+};
+
+/* The counters an EVENTS subscription compares to tell what changed. */
+struct hermes_kms_event_state {
+	u64 frame_sequence;
+	u64 cursor_sequence;
+	u64 enable_count;
+	u64 disable_count;
+	u64 mode_count;
+	u64 color_count;
+};
+
+/*
+ * A descriptor's EVENTS subscription, under its context->lock. output is NULL
+ * while there is none. Otherwise link sits on queue, the output's frame_wait,
+ * or its connection_wait for an EVENTS_PUBLIC one; mask is what it asked for
+ * and seen the state its last FETCH reported.
+ *
+ * The access it was made under is owner and session_id when the descriptor
+ * owned the session then, and grant otherwise. The owner needs its own test:
+ * REVOKE_BINDINGS moves the authorization generation, but not its access.
+ */
+struct hermes_kms_subscription {
+	struct hermes_kms_output *output;
+	wait_queue_head_t *queue;
+	struct wait_queue_entry link;
+	bool public_only;
+	struct drm_file *owner;
+	u64 session_id;
+	struct hermes_kms_grant grant;
+	u64 mask;
+	struct hermes_kms_event_state seen;
 };
 
 struct hermes_kms_file {
@@ -493,6 +550,9 @@ struct hermes_kms_file {
 	u64 last_acquire_session_id;
 	u64 last_acquire_sequence;
 	struct hermes_kms_hold hold;
+	/* poll() waits here: it lives as long as the descriptor does. */
+	wait_queue_head_t event_wait;
+	struct hermes_kms_subscription events;
 };
 
 static inline struct hermes_kms_device *to_hermes_kms(struct drm_device *drm)
@@ -543,20 +603,6 @@ static inline void hermes_kms_binding_none(struct hermes_kms_binding *binding)
 	binding->slot = 0;
 	binding->token_generation = 0;
 }
-
-/*
- * What an authorized call was authorized by, so that a later step can tell
- * whether it still is: the output's authorization generation, which moves
- * when the session ends or every binding is revoked, and for a descriptor
- * that holds a binding, the generation of the token it bound with, which
- * moves when that token alone is revoked. The owner's access depends on no
- * token.
- */
-struct hermes_kms_grant {
-	u64 authorization_generation;
-	atomic64_t *token_generation;
-	u64 token_generation_value;
-};
 
 extern bool hermes_kms_hotplug_events;
 extern bool hermes_kms_insecure_legacy_unbound_access;
@@ -670,7 +716,15 @@ void hermes_kms_init_output_state(struct drm_device *drm,
 int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 				struct drm_file *file);
 
+/* hermes_kms_events.c */
+void hermes_kms_events_init(struct hermes_kms_file *context);
+void hermes_kms_events_end(struct hermes_kms_file *context);
+__poll_t hermes_kms_poll(struct file *filp, struct poll_table_struct *wait);
+int hermes_kms_ioctl_events(struct drm_device *drm, void *data,
+			    struct drm_file *file);
+
 /* hermes_kms_capture.c */
+u64 hermes_kms_status_flags_locked(struct hermes_kms_output *output);
 bool hermes_kms_drop_hold(struct hermes_kms_file *context);
 void hermes_kms_expire_readers(struct hermes_kms_output *output);
 void hermes_kms_cancel_holds(struct hermes_kms_output *output,

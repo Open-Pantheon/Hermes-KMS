@@ -46,6 +46,7 @@ int hermes_kms_ioctl_get_caps(struct drm_device *drm, void *data,
 			      HERMES_KMS_CAP_CONSUMER_TOKENS |
 			      HERMES_KMS_CAP_REFRESH_MILLIHZ |
 			      HERMES_KMS_CAP_RELEASE_FRAME |
+			      HERMES_KMS_CAP_EVENTS |
 			      HERMES_KMS_CAP_FRAME_COLOR |
 			      HERMES_KMS_CAP_SDR_ONLY_OUTPUT |
 			      HERMES_KMS_CAP_CURSOR_CAPTURE |
@@ -495,8 +496,10 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		hermes_kms_track_frame(output, NULL, NULL, NULL, false);
 		hermes_kms_track_cursor(output, NULL, false);
 		wake_up_interruptible(&output->frame_wait);
-		if (was_enabled)
+		if (was_enabled) {
+			wake_up_interruptible(&output->connection_wait);
 			hotplug_sent = hermes_kms_hotplug_event(output);
+		}
 		mutex_lock(&output->state_lock);
 		output->output_transitioning = false;
 		mutex_unlock(&output->state_lock);
@@ -594,6 +597,8 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		hermes_kms_track_cursor(output, NULL, false);
 		wake_up_interruptible(&output->frame_wait);
 	}
+	if (!was_enabled)
+		wake_up_interruptible(&output->connection_wait);
 
 	/* Exact repeats are successful without reprobe, hotplug, counters or logs. */
 	if (!state_changed) {

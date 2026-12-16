@@ -75,6 +75,7 @@ static void hermes_kms_crtc_atomic_enable(struct drm_crtc *crtc,
 
 	mutex_lock(&output->state_lock);
 	output->last_enable_ns = ktime_get_ns();
+	output->mode_change_count++;
 	WRITE_ONCE(output->last_vblank_callback_ns, 0);
 	mutex_unlock(&output->state_lock);
 
@@ -87,6 +88,8 @@ static void hermes_kms_crtc_atomic_enable(struct drm_crtc *crtc,
 	drm_calc_timestamping_constants(crtc, &crtc->state->mode);
 
 	drm_crtc_vblank_on(crtc);
+	/* EVENTS subscribers learn of the new mode (MODE_CHANGED). */
+	wake_up_interruptible(&output->frame_wait);
 
 	drm_info(&output->hdev->drm,
 		 "%s enabled virtual display %ux%u@%d\n",
@@ -107,6 +110,7 @@ static void hermes_kms_crtc_atomic_disable(struct drm_crtc *crtc,
 
 	mutex_lock(&output->state_lock);
 	output->last_disable_ns = ktime_get_ns();
+	output->mode_change_count++;
 	mutex_unlock(&output->state_lock);
 	hermes_kms_track_frame(output, NULL, NULL, NULL, false);
 	hermes_kms_track_cursor(output, NULL, false);

@@ -498,6 +498,7 @@ uninstall-dev-udev:
 
 clean-tools:
 	$(RM) tests/hdr-capture tests/capture-bench tests/session-isolation tests/libhermeskms
+	$(RM) tests/events
 	$(RM) $(LIBHERMESKMS) lib/libhermeskms.so
 	$(RM) tools/hermes-kmsctl/hermes-kmsctl
 	$(RM) tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair
@@ -525,7 +526,7 @@ clean: clean-tools
 .PHONY: check-hdr-build
 # Runtime execution is deliberately separate: it needs an isolated DRM master.
 check-hdr-build: tests/hdr-capture tests/capture-bench tests/session-isolation \
-	tests/libhermeskms tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
+	tests/libhermeskms tests/events tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
 
 tests/hdr-capture: tests/hdr-capture.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
@@ -534,6 +535,9 @@ tests/capture-bench: tests/capture-bench.c tools/hermes_mode.h include/uapi/drm/
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
 
 tests/session-isolation: tests/session-isolation.c include/uapi/drm/hermes_kms_drm.h
+	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
+
+tests/events: tests/events.c include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
 
 # Links the built library, found next to the test through its rpath.

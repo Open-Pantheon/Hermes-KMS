@@ -28,7 +28,7 @@
 	_Static_assert((unsigned long)(name) == (value), \
 		       "unexpected encoded ioctl value: " #name)
 
-_Static_assert(HERMES_KMS_UAPI_VERSION == 18,
+_Static_assert(HERMES_KMS_UAPI_VERSION == 19,
 	       "update the ABI test when intentionally changing the UAPI");
 
 /*
@@ -254,6 +254,36 @@ ASSERT_OFFSET(struct drm_hermes_kms_release_frame, result_flags, 20);
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_RELEASE_FRAME,
 	     DRM_HERMES_KMS_RELEASE_FRAME, _IOC_READ | _IOC_WRITE, 32,
 	     0xc020644dUL);
+
+_Static_assert(HERMES_KMS_CAP_EVENTS == (1ULL << 23), "events capability moved");
+_Static_assert(HERMES_KMS_EVENTS_SUBSCRIBE == 1 && HERMES_KMS_EVENTS_FETCH == 2 &&
+	       HERMES_KMS_EVENTS_UNSUBSCRIBE == 3, "events operations moved");
+_Static_assert(HERMES_KMS_EVENTS_PUBLIC == 1, "public subscription flag moved");
+_Static_assert(HERMES_KMS_EVENT_FRAME_READY == (1ULL << 0) &&
+	       HERMES_KMS_EVENT_CURSOR_UPDATED == (1ULL << 1) &&
+	       HERMES_KMS_EVENT_OUTPUT_CONNECTED == (1ULL << 2) &&
+	       HERMES_KMS_EVENT_OUTPUT_DISCONNECTED == (1ULL << 3) &&
+	       HERMES_KMS_EVENT_MODE_CHANGED == (1ULL << 4) &&
+	       HERMES_KMS_EVENT_COLOR_CHANGED == (1ULL << 5) &&
+	       HERMES_KMS_EVENT_SESSION_REVOKED == (1ULL << 6) &&
+	       HERMES_KMS_EVENT_DEVICE_REMOVED == (1ULL << 7) &&
+	       HERMES_KMS_EVENT_ALL == 0xff, "event bits moved");
+ASSERT_SIZE(struct drm_hermes_kms_events, 112);
+ASSERT_OFFSET(struct drm_hermes_kms_events, flags, 4);
+ASSERT_OFFSET(struct drm_hermes_kms_events, mask, 8);
+ASSERT_OFFSET(struct drm_hermes_kms_events, events, 16);
+ASSERT_OFFSET(struct drm_hermes_kms_events, after_frame_sequence, 24);
+ASSERT_OFFSET(struct drm_hermes_kms_events, after_cursor_sequence, 32);
+ASSERT_OFFSET(struct drm_hermes_kms_events, frame_sequence, 40);
+ASSERT_OFFSET(struct drm_hermes_kms_events, cursor_sequence, 48);
+ASSERT_OFFSET(struct drm_hermes_kms_events, session_id, 56);
+ASSERT_OFFSET(struct drm_hermes_kms_events, status_flags, 64);
+ASSERT_OFFSET(struct drm_hermes_kms_events, output_index, 72);
+ASSERT_OFFSET(struct drm_hermes_kms_events, reserved0, 76);
+ASSERT_OFFSET(struct drm_hermes_kms_events, reserved, 80);
+ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_EVENTS,
+	     DRM_HERMES_KMS_EVENTS, _IOC_READ | _IOC_WRITE, 112,
+	     0xc070644eUL);
 
 int main(void)
 {

@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-#define HERMES_KMS_UAPI_VERSION 18
+#define HERMES_KMS_UAPI_VERSION 19
 
 #define HERMES_KMS_NAME_LEN 32
 
@@ -64,6 +64,8 @@ extern "C" {
 #define HERMES_KMS_CAP_REFRESH_MILLIHZ		(1ULL << 21)
 /* Optional bounded primary-buffer retention (uapi >= 18). */
 #define HERMES_KMS_CAP_RELEASE_FRAME		(1ULL << 22)
+/* EVENTS subscriptions and EPOLLPRI readiness for event loops (uapi >= 19). */
+#define HERMES_KMS_CAP_EVENTS			(1ULL << 23)
 #define HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED	(1ULL << 32)
 #define HERMES_KMS_CAP_ZERO_COPY_TARGET		(1ULL << 33)
 #define HERMES_KMS_CAP_WRITEBACK_CONNECTOR	(1ULL << 34)
@@ -609,6 +611,109 @@ struct drm_hermes_kms_session_access {
 	__aligned_u64 reserved[2];
 };
 
+/*
+ * EVENTS (uapi >= 19, CAP_EVENTS): tell an event loop what changed on the
+ * outputs its descriptors watch, so one thread can serve every monitor
+ * instead of blocking in WAIT_FRAME or WAIT_UPDATE per output.
+ *
+ * SUBSCRIBE watches the output in the descriptor's scope and needs the access
+ * WAIT_FRAME needs there (EACCES otherwise). mask names the events wanted;
+ * SESSION_REVOKED and DEVICE_REMOVED are always delivered, and the effective
+ * mask is returned. after_frame_sequence and after_cursor_sequence are the
+ * last sequences the caller consumed, as for WAIT_UPDATE: a later frame or
+ * cursor update is reported at once, so nothing slips in between a capture
+ * and the subscription. A sequence at or past the current one, ~0 say,
+ * counts from the call, as every other change does. Subscribing again
+ * replaces the subscription and drops whatever it had pending.
+ *
+ * SUBSCRIBE with EVENTS_PUBLIC in flags needs no access and watches only the
+ * events anyone can see: mask may name OUTPUT_CONNECTED and
+ * OUTPUT_DISCONNECTED, and the after_ sequences must be zero. It lets a
+ * descriptor wait for an output to come up before it has a token for it.
+ * Such a subscription is never revoked, and its FETCH returns zero
+ * sequences, session and status.
+ *
+ * While a subscription has something to report, poll() and epoll report
+ * EPOLLPRI on the descriptor. This is level-triggered and leaves EPOLLIN to
+ * the DRM event queue. Spurious wakeups are possible; FETCH tells.
+ *
+ * FETCH returns in events what changed since the last FETCH or SUBSCRIBE and
+ * clears it. Each event is a flag, set once however often it happened, so
+ * nothing queues and nothing can overflow: the returned frame_sequence and
+ * cursor_sequence say how far each stream moved. session_id, status_flags and
+ * output_index describe the output as of the call, as GET_STATUS would. FETCH
+ * with nothing pending returns events 0, and without a subscription ENOENT.
+ *
+ * FRAME_READY: frame_sequence moved, by a new frame or by the frame going
+ *	away when the output is disabled.
+ * CURSOR_UPDATED: cursor_sequence moved.
+ * OUTPUT_CONNECTED, OUTPUT_DISCONNECTED: the virtual monitor was plugged in
+ *	or unplugged (SET_OUTPUT, the owner closing, the card going away).
+ * MODE_CHANGED: the CRTC was enabled, disabled or given another mode;
+ *	GET_STATUS reports the active mode.
+ * COLOR_CHANGED: a frame arrived with other colour state than the frame
+ *	before it; ACQUIRE_FRAME2 returns it.
+ * SESSION_REVOKED: the access the subscription was made under is gone:
+ *	REVOKE_BINDINGS, REVOKE_TOKEN of the token bound with, or the session
+ *	ending, as it does when the owner disconnects the output or closes.
+ *	The owner's own subscription lasts as long as its session does.
+ *	The FETCH that reports it returns zero sequences, session and status,
+ *	and no other event but OUTPUT_CONNECTED, OUTPUT_DISCONNECTED and
+ *	DEVICE_REMOVED, which are public anyway.
+ * DEVICE_REMOVED: the card is being removed. Once the removal is through,
+ *	every ioctl on the card fails with ENODEV, FETCH included, while
+ *	EPOLLPRI stays set: take ENODEV from FETCH as DEVICE_REMOVED, and
+ *	close the descriptor.
+ *
+ * Revocation and removal are never coalesced away or lost: they stay pending
+ * until a FETCH returns them, and that FETCH ends the subscription. The
+ * descriptor's own BIND and UNBIND, and a SELECT_OUTPUT that moves it to
+ * another output, end its subscription with whatever it had pending, as
+ * closing it does; FETCH then fails with ENOENT. The owner's BIND changes
+ * nothing, and ends nothing.
+ * UNSUBSCRIBE ends it too, and succeeds when there is none.
+ *
+ * Input: operation; for SUBSCRIBE also mask, the after_ sequences and flags.
+ * Everything else that is not an output must be zero: mask, the after_
+ * sequences and flags for the other operations, reserved0 and reserved
+ * always. One subscription per descriptor: open one descriptor per output.
+ */
+#define HERMES_KMS_EVENTS_SUBSCRIBE		1U
+#define HERMES_KMS_EVENTS_FETCH			2U
+#define HERMES_KMS_EVENTS_UNSUBSCRIBE		3U
+
+#define HERMES_KMS_EVENTS_PUBLIC		(1U << 0)
+
+#define HERMES_KMS_EVENT_FRAME_READY		(1ULL << 0)
+#define HERMES_KMS_EVENT_CURSOR_UPDATED		(1ULL << 1)
+#define HERMES_KMS_EVENT_OUTPUT_CONNECTED	(1ULL << 2)
+#define HERMES_KMS_EVENT_OUTPUT_DISCONNECTED	(1ULL << 3)
+#define HERMES_KMS_EVENT_MODE_CHANGED		(1ULL << 4)
+#define HERMES_KMS_EVENT_COLOR_CHANGED		(1ULL << 5)
+#define HERMES_KMS_EVENT_SESSION_REVOKED	(1ULL << 6)
+#define HERMES_KMS_EVENT_DEVICE_REMOVED		(1ULL << 7)
+#define HERMES_KMS_EVENT_ALWAYS \
+	(HERMES_KMS_EVENT_SESSION_REVOKED | HERMES_KMS_EVENT_DEVICE_REMOVED)
+#define HERMES_KMS_EVENT_PUBLIC \
+	(HERMES_KMS_EVENT_OUTPUT_CONNECTED | HERMES_KMS_EVENT_OUTPUT_DISCONNECTED)
+#define HERMES_KMS_EVENT_ALL			((1ULL << 8) - 1)
+
+struct drm_hermes_kms_events {
+	__u32 operation;
+	__u32 flags;
+	__aligned_u64 mask;
+	__aligned_u64 events;
+	__aligned_u64 after_frame_sequence;
+	__aligned_u64 after_cursor_sequence;
+	__aligned_u64 frame_sequence;
+	__aligned_u64 cursor_sequence;
+	__aligned_u64 session_id;
+	__aligned_u64 status_flags;
+	__u32 output_index;
+	__u32 reserved0;
+	__aligned_u64 reserved[4];
+};
+
 #define DRM_HERMES_KMS_GET_VERSION	0x00
 #define DRM_HERMES_KMS_GET_CAPS		0x01
 #define DRM_HERMES_KMS_GET_STATUS	0x02
@@ -623,6 +728,7 @@ struct drm_hermes_kms_session_access {
 #define DRM_HERMES_KMS_WAIT_UPDATE	0x0b
 #define DRM_HERMES_KMS_ACQUIRE_FRAME2	0x0c
 #define DRM_HERMES_KMS_RELEASE_FRAME	0x0d
+#define DRM_HERMES_KMS_EVENTS		0x0e
 
 #define DRM_IOCTL_HERMES_KMS_RELEASE_FRAME \
 	DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_RELEASE_FRAME, \
@@ -659,6 +765,9 @@ struct drm_hermes_kms_session_access {
 #define DRM_IOCTL_HERMES_KMS_WAIT_UPDATE \
 	DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_WAIT_UPDATE, \
 		 struct drm_hermes_kms_wait_update)
+#define DRM_IOCTL_HERMES_KMS_EVENTS \
+	DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_EVENTS, \
+		 struct drm_hermes_kms_events)
 
 #if defined(__cplusplus)
 }

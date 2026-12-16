@@ -269,6 +269,9 @@ static const struct drm_ioctl_desc hermes_kms_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_WAIT_UPDATE,
 			  hermes_kms_ioctl_wait_update,
 			  DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(HERMES_KMS_EVENTS,
+			  hermes_kms_ioctl_events,
+			  DRM_RENDER_ALLOW),
 };
 
 static const struct file_operations hermes_kms_fops = {
@@ -280,7 +283,7 @@ static const struct file_operations hermes_kms_fops = {
 	.release = drm_release,
 	.unlocked_ioctl = drm_ioctl,
 	.compat_ioctl = hermes_kms_compat_ioctl,
-	.poll = drm_poll,
+	.poll = hermes_kms_poll,
 	.read = drm_read,
 	.llseek = noop_llseek,
 	.mmap = drm_gem_mmap,
@@ -661,6 +664,7 @@ static int hermes_kms_probe(struct platform_device *pdev)
 		INIT_LIST_HEAD(&output->retiring_readers);
 		mutex_init(&output->export_lock);
 		init_waitqueue_head(&output->frame_wait);
+		init_waitqueue_head(&output->connection_wait);
 		atomic64_set(&output->authorization_generation, 1);
 		for (j = 0; j < HERMES_KMS_TOKEN_SLOTS; j++)
 			atomic64_set(&output->tokens[j].generation, 1);
@@ -764,6 +768,8 @@ static void hermes_kms_remove(struct platform_device *pdev)
 	struct hermes_kms_device *hdev = platform_get_drvdata(pdev);
 	unsigned int i;
 
+	/* Before the wakeups below, which tell subscribers (DEVICE_REMOVED). */
+	WRITE_ONCE(hdev->removed, true);
 	for (i = 0; i < hdev->output_count; i++) {
 		struct hermes_kms_output *output = &hdev->outputs[i];
 
@@ -778,6 +784,7 @@ static void hermes_kms_remove(struct platform_device *pdev)
 		hermes_kms_track_frame(output, NULL, NULL, NULL, false);
 		hermes_kms_track_cursor(output, NULL, false);
 		wake_up_interruptible(&output->frame_wait);
+		wake_up_interruptible(&output->connection_wait);
 	}
 
 	/*

@@ -5,7 +5,7 @@ reference consumer, but neither the capture interface nor its authorization
 model depends on that application, Steam, or any process name. It does not
 manage EVDI; EVDI remains a supported fallback for consumers that choose it.
 
-This document describes the development tree (UAPI v18). The 0.4.1 release
+This document describes the development tree (UAPI v19). The 0.4.1 release
 ships UAPI v14. [CHANGELOG.md](../CHANGELOG.md) tracks subsequent changes. See [references.md](references.md) for upstream mechanisms and
 [configfs.md](configfs.md) for the complete per-card configuration interface.
 
@@ -45,6 +45,7 @@ The module, `hermes_kms.ko`, is built from these files in `kernel/hermes-kms/`:
 | `hermes_kms_output.c` | `GET_VERSION`, `GET_CAPS`, `SELECT_OUTPUT`, `GET_STATUS`, `GET_METRICS`, `GET_IDENTITY` and `SET_OUTPUT` |
 | `hermes_kms_session.c` | Output ownership, session and consumer tokens, bindings, `SESSION_ACCESS`, open and close |
 | `hermes_kms_capture.c` | Frame waits, DMA-BUF and sync_file export, held frames, `ACQUIRE_FRAME`, `RELEASE_FRAME` and `ACQUIRE_CURSOR` |
+| `hermes_kms_events.c` | `EVENTS` subscriptions and the `EPOLLPRI` readiness of `poll()` |
 | `hermes_kms_compat.c` | 32-bit entry points for the pre-v11 layouts |
 | `hermes_kms_debugfs.c` | The `hermes_kms_stats` debugfs file |
 | `hermes_kms_configfs.c` | Runtime card creation through configfs |
@@ -815,6 +816,19 @@ same atomic compositor commit. Both may advance before userspace runs, and a
 subsequent latest-state acquire may already see a newer value. Consumers retain
 the newest complete state for each stream, interpret each READY bit relative to
 its matching input sequence, and tolerate gaps.
+
+## Event notifications
+
+`WAIT_FRAME` and `WAIT_UPDATE` block a thread per output. UAPI v19 adds
+`DRM_IOCTL_HERMES_KMS_EVENTS` and `HERMES_KMS_CAP_EVENTS` so that one event
+loop can watch them all. A descriptor subscribes to the output in its scope
+with the access `WAIT_FRAME` needs, and `poll()` then reports `EPOLLPRI` while
+it has something to report. `FETCH` returns each kind of change once since the
+last fetch, computed from counters rather than queued, so there is nothing to
+overflow. Revocation and card removal cannot be coalesced away. A public
+subscription, which needs no access, sees only connection changes and stays
+off the frame wakeup path. [events.md](events.md) has the semantics, the
+alternatives that were weighed, and the locking.
 
 `DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR` returns a coherent cursor-state snapshot.
 Without request flags it is metadata-only;

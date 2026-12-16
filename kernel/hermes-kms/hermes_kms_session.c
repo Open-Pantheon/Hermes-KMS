@@ -51,6 +51,7 @@ void hermes_kms_take_binding_locked(struct hermes_kms_file *context,
 				    struct hermes_kms_binding *binding)
 {
 	hermes_kms_drop_hold(context);
+	hermes_kms_events_end(context);
 	binding->output = context->bound_output;
 	binding->session_id = context->bound_session_id;
 	binding->authorization_generation =
@@ -637,6 +638,7 @@ int hermes_kms_open(struct drm_device *drm, struct drm_file *file)
 	/* UAPI <= 7 compatibility: an unselected fd controls HERMES-1. */
 	mutex_init(&context->lock);
 	INIT_LIST_HEAD(&context->hold.link);
+	hermes_kms_events_init(context);
 	atomic64_set(&context->binding_generation, 1);
 	context->output_index = 0;
 	file->driver_priv = context;
@@ -683,6 +685,7 @@ void hermes_kms_postclose(struct drm_device *drm, struct drm_file *file)
 		hermes_kms_track_frame(output, NULL, NULL, NULL, false);
 		hermes_kms_track_cursor(output, NULL, false);
 		wake_up_interruptible(&output->frame_wait);
+		wake_up_interruptible(&output->connection_wait);
 		hermes_kms_hotplug_event(output);
 		mutex_lock(&output->state_lock);
 		output->output_transitioning = false;

@@ -30,3 +30,4 @@ tools/hermes-kms-gpu-pair/test_gpu_pair
 lib/libhermeskms.so
 lib/libhermeskms.so.0
 tests/libhermeskms
+tests/events
