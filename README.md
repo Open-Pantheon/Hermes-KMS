@@ -689,6 +689,10 @@ Other validation scripts (run as root, in the virtme-ng VM or on the host):
   consumer keeps and what it loses, and removes a card while it is being
   captured. A stress phase runs every session operation from eight threads at
   once and checks the binding counters and descriptors afterwards;
+- `scripts/vm-libhermeskms-test.sh` — runs the capture cycle through
+  [libhermeskms](docs/libhermeskms.md) on the driver under test and on the last
+  driver without `RELEASE_FRAME` (built by `vm-run-tests.sh` from git history),
+  and checks that no descriptor outlives its frame on any path;
 - `scripts/vm-configfs-test.sh` — creates and removes cards at runtime through
   configfs alongside a static card, and verifies role/seat metadata, unique
   output naming, rejected writes on a live card, refused unload, and clean
@@ -787,6 +791,12 @@ Both paths honor `DESTDIR`, `PREFIX`, `UAPI_INCLUDE_DIR`, and
 `HERMES_INCLUDE_DIR`; `sudo make uninstall-uapi` removes only those two managed
 headers. Consumers using the helper also need the normal libdrm and Linux UAPI
 headers available at compile time.
+
+A capture consumer can instead link libhermeskms (`make lib`,
+`sudo make install-lib`, `pkg-config libhermeskms`). It runs the wait, acquire
+and release cycle described below, closes every descriptor a frame brought,
+and uses `RELEASE_FRAME` holds where the driver has them, so the same code
+works with UAPI v17 and v18 drivers. See [docs/libhermeskms.md](docs/libhermeskms.md).
 
 The kernel/module sources remain GPL-2.0, and the public UAPI carries the Linux
 syscall-note exception. The standalone session helper and its userspace-only
@@ -1083,8 +1093,8 @@ obligations.
 
 The installed public UAPI header instead carries
 `GPL-2.0 WITH Linux-syscall-note`, matching the normal Linux userspace boundary.
-The optional header-only session helper and its userspace-only tests carry the
-MIT license in [LICENSES/MIT.txt](LICENSES/MIT.txt). An independently developed
+The optional header-only session helper, libhermeskms and their userspace-only
+tests carry the MIT license in [LICENSES/MIT.txt](LICENSES/MIT.txt). An independently developed
 userspace project therefore does not have to become the Hermes application or
 adopt its application license merely because it issues the documented ioctls,
 includes the syscall-note UAPI, or reuses the MIT helper.

@@ -34,6 +34,7 @@ TESTS=(
 	"sdr-only||"
 	"session-lifecycle|cc pkg-config|"
 	"session-isolation||"
+	"libhermeskms|git|"
 	"session-pool|seatd udevadm|"
 	"uapi-v7-compat|cc|"
 	"multi-compositor|weston seatd|"
@@ -77,6 +78,18 @@ for name in "${selected[@]}"; do
 	[ "$found" -eq 1 ] || { printf 'unknown test: %s (see --list)\n' "$name" >&2; exit 2; }
 done
 
+# Whether the test named $1 is part of this run.
+will_run()
+{
+	local want
+
+	[ "${#selected[@]}" -eq 0 ] && return 0
+	for want in "${selected[@]}"; do
+		[ "$want" = "$1" ] && return 0
+	done
+	return 1
+}
+
 command -v vng >/dev/null || { printf 'virtme-ng (vng) is required\n' >&2; exit 1; }
 [ -w /dev/kvm ] || printf 'warning: no access to /dev/kvm; guests will be slow\n' >&2
 
@@ -93,8 +106,25 @@ kernel_release=$(make -s -C "$kdir" kernelrelease)
 printf '==> building the module and tools for %s\n' "$kernel_release"
 make -s KDIR="$kdir" clean >/dev/null
 make -s -j"$(nproc)" KDIR="$kdir" KERNELRELEASE="$kernel_release" modules
-make -s -j"$(nproc)" tools tests/hdr-capture tests/capture-bench \
-	tests/session-isolation
+make -s -j"$(nproc)" tools lib tests/hdr-capture tests/capture-bench \
+	tests/session-isolation tests/libhermeskms
+
+# vm-libhermeskms-test.sh also runs the library against the last driver
+# without RELEASE_FRAME: the parent of the commit that added it to the UAPI.
+if will_run libhermeskms && command -v git >/dev/null; then
+	compat=build/compat-release-frame
+	first=$(git log --reverse --format=%H -S HERMES_KMS_CAP_RELEASE_FRAME \
+		-- include/uapi/drm/hermes_kms_drm.h | awk 'NR == 1')
+	[ -n "$first" ] || {
+		printf 'no commit adds RELEASE_FRAME; libhermeskms needs the full git history\n' >&2
+		exit 1
+	}
+	printf '==> building the driver before RELEASE_FRAME (%s)\n' "$(git rev-parse --short "$first^")"
+	rm -rf -- "$compat"
+	mkdir -p "$compat"
+	git archive "$first^" | tar -x -C "$compat"
+	make -s -C "$compat" -j"$(nproc)" KDIR="$kdir" KERNELRELEASE="$kernel_release" modules
+fi
 
 rm -rf -- "$log_dir"
 mkdir -p "$log_dir"
@@ -114,13 +144,7 @@ guest_env=
 passed=() failed=() skipped=()
 for entry in "${TESTS[@]}"; do
 	IFS='|' read -r name needs options <<<"$entry"
-	if [ "${#selected[@]}" -gt 0 ]; then
-		wanted=0
-		for want in "${selected[@]}"; do
-			[ "$want" = "$name" ] && wanted=1
-		done
-		[ "$wanted" -eq 1 ] || continue
-	fi
+	will_run "$name" || continue
 	missing=()
 	for cmd in $needs; do
 		command -v "$cmd" >/dev/null || missing+=("$cmd")

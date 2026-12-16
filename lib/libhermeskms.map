@@ -1,0 +1,24 @@
+/* Symbols exported by libhermeskms.so.0. Add new ones in a new version node. */
+HERMESKMS_0 {
+	global:
+		hermeskms_open;
+		hermeskms_adopt_fd;
+		hermeskms_close;
+		hermeskms_fd;
+		hermeskms_version;
+		hermeskms_caps;
+		hermeskms_has_cap;
+		hermeskms_select_output;
+		hermeskms_bind;
+		hermeskms_unbind;
+		hermeskms_wait_frame;
+		hermeskms_acquire;
+		hermeskms_frame_info;
+		hermeskms_frame_color;
+		hermeskms_frame_held;
+		hermeskms_frame_wait;
+		hermeskms_frame_superseded;
+		hermeskms_frame_release;
+	local:
+		*;
+};

@@ -329,6 +329,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # uapi-v7-compat and libhermeskms build older revisions.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install the guest, kernel build and test dependencies

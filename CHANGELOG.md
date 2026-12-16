@@ -28,6 +28,15 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- libhermeskms, a C library for capture consumers (`make lib`,
+  `make install-lib`, `pkg-config libhermeskms`). It identifies the device,
+  binds to a session and runs the wait, acquire and release cycle. A frame
+  closes all its descriptors when it is released, and the release result says
+  whether the read can be used. `HERMESKMS_ACQUIRE_HOLD` uses `RELEASE_FRAME`
+  where the driver has it and gives an ordinary frame where it does not, so
+  one code path serves UAPI v17 and v18 drivers. `make check-lib` and the
+  `libhermeskms` guest test, which also runs against the last driver without
+  `RELEASE_FRAME`, cover it. See [docs/libhermeskms.md](docs/libhermeskms.md).
 - UAPI v18 adds optional primary-buffer retention. A DMA-BUF acquire with
   `HERMES_KMS_FRAME_REQUEST_HOLD` returns a receipt for `RELEASE_FRAME`.
   The replacing flip may wait one extra vblank. Consumers must discard

@@ -55,22 +55,24 @@ PREFIX ?= /usr
 UAPI_INCLUDE_DIR ?= $(PREFIX)/include/drm
 HERMES_INCLUDE_DIR ?= $(PREFIX)/include/hermes-kms
 HERMES_LICENSE_DIR ?= $(PREFIX)/share/licenses/hermes-kms
+LIBDIR ?= $(PREFIX)/lib
+PKGCONFIG_DIR ?= $(LIBDIR)/pkgconfig
 
 DKMS_NAME := hermes-kms
 DKMS_VERSION := $(shell awk '/^#define HERMES_KMS_DRIVER_MAJOR/{maj=$$3} /^#define HERMES_KMS_DRIVER_MINOR/{min=$$3} /^#define HERMES_KMS_DRIVER_PATCH/{pat=$$3} END{print maj"."min"."pat}' kernel/hermes-kms/hermes_kms_drv.h)
 DKMS_SRC := /usr/src/$(DKMS_NAME)-$(DKMS_VERSION)
 
-.PHONY: all full check check-uapi check-mode check-session check-edid check-edid-conformity modules tools install-runtime-udev uninstall-runtime-udev install-core-configs install-broker-configs uninstall-core-configs uninstall-broker-configs \
+.PHONY: all full check check-uapi check-mode check-session check-edid check-edid-conformity check-lib modules tools lib install-runtime-udev uninstall-runtime-udev install-core-configs install-broker-configs uninstall-core-configs uninstall-broker-configs \
 	install-dev-udev uninstall-dev-udev \
 	dkms-install dkms-uninstall modules-install install-configs \
-	install-uapi uninstall-uapi clean clean-tools
+	install-uapi uninstall-uapi install-lib uninstall-lib clean clean-tools
 
 all: modules
 
 # Opt in to developer diagnostics that need libdrm, VAAPI, GBM, EGL and GL.
-full: modules tools
+full: modules tools lib
 
-check: check-release-version check-uapi check-mode check-session check-edid check-edid-conformity
+check: check-release-version check-uapi check-mode check-session check-edid check-edid-conformity check-lib
 
 .PHONY: check-release-version
 check-release-version:
@@ -138,6 +140,11 @@ check-session:
 		else \
 			printf 'session file helper: 32-bit SKIP (multilib compiler/runtime unavailable)\n'; \
 		fi
+
+# Build libhermeskms strictly and check its refusals, exports and headers
+# without a driver; tests/libhermeskms covers capture in a guest.
+check-lib:
+	@CC='$(CC)' CFLAGS='$(CFLAGS)' scripts/check-libhermeskms.sh
 
 # Validate the synthetic EDID the module hands to compositors. A bad checksum
 # makes the block vanish and a too-narrow range descriptor silently filters
@@ -302,6 +309,37 @@ uninstall-uapi:
 	-rmdir '$(DESTDIR)$(HERMES_INCLUDE_DIR)'
 	-rmdir '$(DESTDIR)$(HERMES_LICENSE_DIR)'
 
+# libhermeskms: the capture cycle as a C library (docs/libhermeskms.md). It
+# needs only the UAPI header. The soname changes only with an incompatible
+# ABI; new functions go in a new node of lib/libhermeskms.map.
+LIBHERMESKMS_SONAME := libhermeskms.so.0
+LIBHERMESKMS := lib/$(LIBHERMESKMS_SONAME)
+
+lib: $(LIBHERMESKMS) lib/libhermeskms.so
+
+$(LIBHERMESKMS): lib/hermeskms.c lib/hermeskms.h lib/libhermeskms.map include/uapi/drm/hermes_kms_drm.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -fPIC -shared $(UAPI_CFLAGS) \
+		-Wl,-soname,$(LIBHERMESKMS_SONAME) -Wl,--version-script=lib/libhermeskms.map \
+		-Wl,-z,defs $(LDFLAGS) -o $@ lib/hermeskms.c
+
+lib/libhermeskms.so: $(LIBHERMESKMS)
+	ln -sf $(LIBHERMESKMS_SONAME) $@
+
+install-lib: install-uapi $(LIBHERMESKMS)
+	install -Dm0755 $(LIBHERMESKMS) '$(DESTDIR)$(LIBDIR)/$(LIBHERMESKMS_SONAME)'
+	ln -sf $(LIBHERMESKMS_SONAME) '$(DESTDIR)$(LIBDIR)/libhermeskms.so'
+	install -Dm0644 lib/hermeskms.h '$(DESTDIR)$(HERMES_INCLUDE_DIR)/hermeskms.h'
+	install -d '$(DESTDIR)$(PKGCONFIG_DIR)'
+	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' \
+		-e 's|@INCLUDEDIR@|$(PREFIX)/include|' -e 's|@VERSION@|$(DKMS_VERSION)|' \
+		lib/libhermeskms.pc.in > '$(DESTDIR)$(PKGCONFIG_DIR)/libhermeskms.pc'
+
+uninstall-lib:
+	$(RM) '$(DESTDIR)$(LIBDIR)/$(LIBHERMESKMS_SONAME)' '$(DESTDIR)$(LIBDIR)/libhermeskms.so'
+	$(RM) '$(DESTDIR)$(HERMES_INCLUDE_DIR)/hermeskms.h'
+	$(RM) '$(DESTDIR)$(PKGCONFIG_DIR)/libhermeskms.pc'
+	-rmdir '$(DESTDIR)$(HERMES_INCLUDE_DIR)'
+
 # Compositor preload that pairs Hermes-KMS cards with the real GPU so the
 # compositor renders on the GPU and hands buffers to the card by dma-buf,
 # instead of a per-frame CPU copy. Needs libdrm and gbm headers only.
@@ -459,7 +497,8 @@ uninstall-dev-udev:
 	@printf 'removed Hermes-KMS development udev rules\n'
 
 clean-tools:
-	$(RM) tests/hdr-capture tests/capture-bench tests/session-isolation
+	$(RM) tests/hdr-capture tests/capture-bench tests/session-isolation tests/libhermeskms
+	$(RM) $(LIBHERMESKMS) lib/libhermeskms.so
 	$(RM) tools/hermes-kmsctl/hermes-kmsctl
 	$(RM) tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair
 	$(RM) tools/hermes-kms-import-check/hermes-kms-import-check
@@ -486,7 +525,7 @@ clean: clean-tools
 .PHONY: check-hdr-build
 # Runtime execution is deliberately separate: it needs an isolated DRM master.
 check-hdr-build: tests/hdr-capture tests/capture-bench tests/session-isolation \
-	tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
+	tests/libhermeskms tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
 
 tests/hdr-capture: tests/hdr-capture.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
@@ -496,3 +535,8 @@ tests/capture-bench: tests/capture-bench.c tools/hermes_mode.h include/uapi/drm/
 
 tests/session-isolation: tests/session-isolation.c include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
+
+# Links the built library, found next to the test through its rpath.
+tests/libhermeskms: tests/libhermeskms.c lib/libhermeskms.so lib/hermeskms.h
+	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) -Ilib $(CURSOR_PROBE_CFLAGS) \
+		-o $@ $< -Llib -lhermeskms -Wl,-rpath,'$$ORIGIN/../lib' $(CURSOR_PROBE_LIBS)

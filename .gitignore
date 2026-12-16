@@ -27,3 +27,6 @@ tests/session-isolation
 tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
 tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
 tools/hermes-kms-gpu-pair/test_gpu_pair
+lib/libhermeskms.so
+lib/libhermeskms.so.0
+tests/libhermeskms

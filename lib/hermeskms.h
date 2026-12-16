@@ -1,0 +1,180 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Hermes-KMS contributors */
+#ifndef HERMESKMS_H
+#define HERMESKMS_H
+
+/*
+ * libhermeskms: frame capture from a Hermes-KMS output.
+ *
+ * The library opens a Hermes-KMS DRM node, reads its capabilities once and
+ * runs the capture cycle on it: wait for a frame, acquire it, read it, and
+ * release it. A frame owns the descriptors the driver returned for it, and
+ * releasing the frame closes all of them, whatever the outcome. Releasing
+ * also tells the caller whether what it read can be used.
+ *
+ * Ordinary capture is the default. HERMESKMS_ACQUIRE_HOLD asks the driver
+ * to keep the compositor off the buffer until the frame is released, on
+ * drivers that support it (HERMES_KMS_CAP_RELEASE_FRAME, UAPI 18). On other
+ * drivers the same call returns an ordinary frame, so one code path serves
+ * both. See docs/libhermeskms.md.
+ *
+ * Every function that can fail returns 0 or a positive result on success
+ * and a negative errno value on failure; none of them sets errno for the
+ * caller. A device is used by one thread at a time. A frame may be released
+ * from any thread, and after hermeskms_close() as well.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include <drm/hermes_kms_drm.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct hermeskms_device;
+struct hermeskms_frame;
+
+/*
+ * Open the DRM node at @path, read-only and close-on-exec, and check that
+ * Hermes-KMS drives it before sending any Hermes-KMS ioctl. Fails with
+ * -ENODEV for any other device.
+ */
+int hermeskms_open(const char *path, struct hermeskms_device **device);
+
+/*
+ * The same for a DRM descriptor the caller already has, for example one an
+ * output owner passed over a socket. On success the device owns @fd and
+ * closes it; on failure @fd is left open and still belongs to the caller.
+ */
+int hermeskms_adopt_fd(int fd, struct hermeskms_device **device);
+
+/*
+ * Give up the caller's use of @device. Frames still outstanding stay valid
+ * and keep the descriptor open until the last of them is released.
+ */
+void hermeskms_close(struct hermeskms_device *device);
+
+/* The DRM descriptor, for ioctls the library does not wrap. */
+int hermeskms_fd(const struct hermeskms_device *device);
+
+/* What GET_VERSION and GET_CAPS returned when the device was opened. */
+const struct drm_hermes_kms_version *
+hermeskms_version(const struct hermeskms_device *device);
+const struct drm_hermes_kms_caps *
+hermeskms_caps(const struct hermeskms_device *device);
+bool hermeskms_has_cap(const struct hermeskms_device *device, uint64_t cap);
+
+/* Point the descriptor at another output (SELECT_OUTPUT). */
+int hermeskms_select_output(struct hermeskms_device *device,
+			    uint32_t output_index);
+
+/*
+ * What an output owner hands a consumer: GET_TOKEN or ISSUE_TOKEN's token,
+ * session_id and output_index. The layout matches hermes_session.h's
+ * struct hermes_session_credentials.
+ */
+struct hermeskms_credentials {
+	uint64_t token[2];
+	uint64_t session_id;
+	uint32_t output_index;
+};
+
+/*
+ * Bind the descriptor to the owner's session (SESSION_ACCESS BIND), which
+ * also selects the output, and drop that binding again. The library keeps
+ * no copy of the credentials.
+ */
+int hermeskms_bind(struct hermeskms_device *device,
+		   const struct hermeskms_credentials *credentials);
+int hermeskms_unbind(struct hermeskms_device *device);
+
+/*
+ * Wait up to @timeout_ms for a frame newer than @after_sequence and store
+ * its sequence in @sequence, which may be NULL. Returns -EAGAIN when
+ * @timeout_ms is 0 and there is none, -ETIMEDOUT when the time ran out,
+ * -EACCES when the session was revoked, and -EINTR when a signal arrived.
+ */
+int hermeskms_wait_frame(struct hermeskms_device *device,
+			 uint64_t after_sequence, uint32_t timeout_ms,
+			 uint64_t *sequence);
+
+/* Request flags for hermeskms_acquire(). */
+/* Export the frame's buffer objects as DMA-BUF descriptors. */
+#define HERMESKMS_ACQUIRE_DMABUF	(1u << 0)
+/* Export the producer's write fence as a sync_file. */
+#define HERMESKMS_ACQUIRE_SYNC_FILE	(1u << 1)
+/*
+ * Hold the buffer until the frame is released, when the driver supports it.
+ * Implies HERMESKMS_ACQUIRE_DMABUF. Check hermeskms_frame_held().
+ */
+#define HERMESKMS_ACQUIRE_HOLD		(1u << 2)
+
+/*
+ * Acquire the latest frame. Without request flags the frame carries only
+ * its metadata. Returns -ENODATA when the output shows nothing, -EACCES
+ * without capture rights, -EBUSY when this descriptor already holds a
+ * frame, -ENOSPC when the output has no hold left, and -EOPNOTSUPP when
+ * the driver cannot export what was asked for. A frame that changed while
+ * its descriptors were being made is retried a few times, then -ESTALE.
+ */
+int hermeskms_acquire(struct hermeskms_device *device, uint32_t flags,
+		      struct hermeskms_frame **frame);
+
+/*
+ * The acquire result: geometry, format, sequence, damage and descriptors.
+ * The descriptors belong to the frame and are closed when it is released;
+ * dup() one to keep it, for example to cache an import by its inode.
+ */
+const struct drm_hermes_kms_acquire_frame *
+hermeskms_frame_info(const struct hermeskms_frame *frame);
+
+/* Colour of the samples, or NULL on drivers without HERMES_KMS_CAP_FRAME_COLOR. */
+const struct drm_hermes_kms_frame_color *
+hermeskms_frame_color(const struct hermeskms_frame *frame);
+
+/* Whether the driver holds the buffer for this frame until release. */
+bool hermeskms_frame_held(const struct hermeskms_frame *frame);
+
+/*
+ * Wait up to @timeout_ms (-1 for no limit) for the producer's write fence.
+ * Returns 0 at once for a frame without a sync_file, -ETIMEDOUT when the
+ * time ran out, and the fence's error when it completed with one.
+ */
+int hermeskms_frame_wait(const struct hermeskms_frame *frame, int timeout_ms);
+
+/*
+ * Count the frames published on the output since this one, for a caller
+ * that checks an unheld read before using it (docs/buffer-lifetime.md).
+ */
+int hermeskms_frame_superseded(const struct hermeskms_frame *frame,
+			       uint64_t *published);
+
+/* Results of hermeskms_frame_release(). */
+enum hermeskms_read {
+	/* Not held: the driver cannot say whether the buffer was redrawn. */
+	HERMESKMS_READ_UNVERIFIED = 0,
+	/* Held until now: the compositor did not get the buffer back. */
+	HERMESKMS_READ_INTACT = 1,
+	/* The hold ran out or was cancelled: discard what was read. */
+	HERMESKMS_READ_EXPIRED = 2,
+};
+
+/*
+ * Release the frame once every read of it, GPU work included, has finished:
+ * return the hold if there is one, close the frame's descriptors and free
+ * it. The frame is gone whatever this returns. Returns an enum
+ * hermeskms_read value, or a negative errno when the driver refused the
+ * release, in which case the read must be discarded as well: -EACCES while
+ * the descriptor has no capture rights (unbound, or revoked by the owner),
+ * and -ESTALE after it gave up the hold by binding again or selecting
+ * another output.
+ */
+int hermeskms_frame_release(struct hermeskms_frame *frame);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HERMESKMS_H */
