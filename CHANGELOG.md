@@ -119,7 +119,7 @@ subject to change between minor releases.
   device. The KWin preload stays the supported path for 10-bit output.
 
 ### Changed
-- The kernel module is built from eight source files sharing
+- The kernel module is built from fourteen source files sharing
   `hermes_kms_drv.h` instead of one 6,900-line `hermes_kms.c`; the
   [driver design](docs/driver-design.md#source-layout) lists what each holds.
   The module name, its parameters and the UAPI are unchanged. The version

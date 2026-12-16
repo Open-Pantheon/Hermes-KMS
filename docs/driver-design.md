@@ -35,7 +35,13 @@ The module, `hermes_kms.ko`, is built from these files in `kernel/hermes-kms/`:
 | --- | --- |
 | `hermes_kms_drv.h` | Kernel compatibility switches, the version, limits, and the types and functions the units share |
 | `hermes_kms_drv.c` | Module parameters, platform probe and remove, sysfs attributes, the DRM driver and ioctl table, init and exit |
-| `hermes_kms_kms.c` | Synthetic EDID, connector, CRTC and software vblank, primary and cursor planes, atomic checks, frame and cursor tracking |
+| `hermes_kms_modeset.c` | Mode configuration, framebuffer creation, the device-wide atomic check and commit tail, and the assembly of each output's pipeline |
+| `hermes_kms_connector.c` | Synthetic EDID, connection status and hotplug events, advertised modes, the connector's atomic check |
+| `hermes_kms_crtc.c` | CRTC atomic check, enable, disable and flush |
+| `hermes_kms_plane.c` | Primary plane formats, modifiers and checks, and the cursor plane |
+| `hermes_kms_vblank.c` | The software vblank timer and flip completion, including the extra tick for held frames |
+| `hermes_kms_frame.c` | What a primary-plane commit publishes to capture: framebuffer, format, damage, colour and sequence |
+| `hermes_kms_cursor.c` | What a cursor-plane commit publishes to the cursor capture stream |
 | `hermes_kms_output.c` | `GET_VERSION`, `GET_CAPS`, `SELECT_OUTPUT`, `GET_STATUS`, `GET_METRICS`, `GET_IDENTITY` and `SET_OUTPUT` |
 | `hermes_kms_session.c` | Output ownership, session and consumer tokens, bindings, `SESSION_ACCESS`, open and close |
 | `hermes_kms_capture.c` | Frame waits, DMA-BUF and sync_file export, held frames, `ACQUIRE_FRAME`, `RELEASE_FRAME` and `ACQUIRE_CURSOR` |

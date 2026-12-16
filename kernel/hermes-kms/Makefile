@@ -1,7 +1,9 @@
 obj-m += hermes_kms.o
-hermes_kms-y := hermes_kms_drv.o hermes_kms_session.o hermes_kms_kms.o \
-	hermes_kms_output.o hermes_kms_capture.o hermes_kms_compat.o \
-	hermes_kms_debugfs.o hermes_kms_configfs.o
+hermes_kms-y := hermes_kms_drv.o hermes_kms_session.o \
+	hermes_kms_connector.o hermes_kms_frame.o hermes_kms_cursor.o \
+	hermes_kms_vblank.o hermes_kms_crtc.o hermes_kms_plane.o \
+	hermes_kms_modeset.o hermes_kms_output.o hermes_kms_capture.o \
+	hermes_kms_compat.o hermes_kms_debugfs.o hermes_kms_configfs.o
 
 ccflags-y += -Wall -I$(src)/../../include/uapi
 

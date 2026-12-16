@@ -512,6 +512,12 @@ hermes_kms_output_for_context(struct hermes_kms_device *hdev,
 						 hdev->output_count)];
 }
 
+static inline struct hermes_kms_output *
+crtc_to_hermes_kms_output(struct drm_crtc *crtc)
+{
+	return container_of(crtc, struct hermes_kms_output, crtc);
+}
+
 /*
  * One descriptor's binding, captured so it can be released after the context
  * has already been pointed somewhere else.
@@ -599,25 +605,48 @@ int hermes_kms_ioctl_session_access(struct drm_device *drm, void *data,
 int hermes_kms_open(struct drm_device *drm, struct drm_file *file);
 void hermes_kms_postclose(struct drm_device *drm, struct drm_file *file);
 
-/* hermes_kms_kms.c */
+/* hermes_kms_connector.c */
 bool hermes_kms_build_output_edid(struct hermes_kms_output *output,
 				  u32 serial);
 bool hermes_kms_hotplug_event(struct hermes_kms_output *output);
 void hermes_kms_reprobe_modes(struct hermes_kms_output *output);
+int hermes_kms_connector_init(struct hermes_kms_output *output);
+
+/* hermes_kms_frame.c */
 void hermes_kms_clear_frame_locked(struct hermes_kms_output *output);
 void hermes_kms_track_frame(struct hermes_kms_output *output,
 			    struct drm_framebuffer *fb,
 			    const struct drm_hermes_kms_frame_color *color,
 			    const struct drm_rect *damage,
 			    bool notify);
+
+/* hermes_kms_cursor.c */
 void hermes_kms_clear_cursor_metadata_locked(
 	struct hermes_kms_output *output);
 void hermes_kms_track_cursor(struct hermes_kms_output *output,
 			     const struct drm_plane_state *state,
 			     bool notify);
-#if !HERMES_KMS_HAVE_DRM_VBLANK_TIMER
+
+/* hermes_kms_vblank.c */
+void hermes_kms_flip_tick(struct hermes_kms_output *output, bool force);
+#if HERMES_KMS_HAVE_DRM_VBLANK_TIMER
+bool hermes_kms_handle_vblank_timeout(struct drm_crtc *crtc);
+#else
 enum hrtimer_restart hermes_kms_vblank_timer(struct hrtimer *timer);
+int hermes_kms_enable_vblank(struct drm_crtc *crtc);
+void hermes_kms_disable_vblank(struct drm_crtc *crtc);
 #endif
+
+/* hermes_kms_crtc.c */
+int hermes_kms_crtc_init(struct hermes_kms_output *output);
+
+/* hermes_kms_plane.c */
+enum drm_mode_status
+hermes_kms_plane_mode_valid(const struct hermes_kms_display_config *display,
+			    const struct drm_display_mode *mode);
+int hermes_kms_planes_init(struct hermes_kms_output *output);
+
+/* hermes_kms_modeset.c */
 int hermes_kms_modeset_init(struct hermes_kms_device *hdev);
 
 /* hermes_kms_output.c */
