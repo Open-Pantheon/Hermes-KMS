@@ -42,7 +42,12 @@ forward the changed region to the capture consumer.
 
 ### Scanout formats
 
-The primary plane offers `XRGB8888`/`ARGB8888` and the four `2101010` variants.
+The primary plane offers `XRGB8888`/`ARGB8888`, the four `2101010` variants and
+`XBGR16161616F`/`ABGR16161616F`. The half-float pair is not a composition
+target: compositors derive the client buffer formats they accept from the
+primary plane, and Mesa's WSI only offers a Vulkan swapchain format on a
+surface the compositor accepts, so without it an scRGB HDR swapchain cannot be
+created inside an isolated Gamescope session.
 The driver does not render or convert pixels and reports the fourcc verbatim through
 `ACQUIRE_FRAME`, so the list only has to cover what a compositor might compose
 into and an encoder might import.

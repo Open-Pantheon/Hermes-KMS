@@ -111,6 +111,16 @@ fixes that 0.4.1 lacks.
 - Frame and cursor DMA-BUFs exported from driver-owned buffers are read-only
   files. Capture consumers only read them.
 
+- scRGB HDR games can create a swapchain inside an isolated Gamescope session.
+  The primary plane now also offers `XBGR16161616F` and `ABGR16161616F`.
+  Gamescope accepts client buffers only in formats the plane offers, and Mesa's
+  WSI only lists a swapchain format the compositor accepts, so
+  `R16G16B16A16_SFLOAT` with `EXTENDED_SRGB_LINEAR` (the HDR path most DX12
+  games take through vkd3d-proton) failed with `VK_ERROR_INITIALIZATION_FAILED`,
+  and some games crashed on the failure. Gamescope still composites these
+  buffers into its `2101010` output, so the captured frame format does not
+  change.
+
 - A connector's status in sysfs follows the output when it is connected or
   disconnected. DRM only refreshed it on a probe, so a session card whose
   compositor had exited kept reading `connected` after its output was turned

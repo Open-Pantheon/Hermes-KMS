@@ -777,6 +777,14 @@ hermes_kms_drop_export_cache_locked(struct hermes_kms_export_cache *cache)
  * The 2101010 entries make ten-bit-per-channel composition possible, which is
  * the prerequisite for wide gamut and HDR. The EDID defaults to ten bits per
  * primary when it advertises HDR, and eight bits for SDR-only cards.
+ *
+ * The 16161616F entries are not a composition target: Gamescope still picks
+ * a 2101010 format for its output. They exist because a compositor derives
+ * the client buffer formats it accepts from the primary plane, and Mesa's
+ * WSI only offers a Vulkan swapchain format on a surface when the compositor
+ * accepts it. Without them, scRGB HDR (R16G16B16A16_SFLOAT with
+ * EXTENDED_SRGB_LINEAR, the HDR path of most DX12 games through vkd3d-proton)
+ * cannot create a swapchain inside an isolated Gamescope session.
  */
 static const u32 hermes_kms_formats[] = {
 	DRM_FORMAT_XRGB8888,
@@ -785,6 +793,8 @@ static const u32 hermes_kms_formats[] = {
 	DRM_FORMAT_ARGB2101010,
 	DRM_FORMAT_XBGR2101010,
 	DRM_FORMAT_ABGR2101010,
+	DRM_FORMAT_XBGR16161616F,
+	DRM_FORMAT_ABGR16161616F,
 };
 
 /* The cursor plane only needs the standard alpha cursor format. */

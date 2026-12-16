@@ -204,7 +204,8 @@ an independently developed consumer separate from the Hermes application; see
   `SET_OUTPUT`, preserving non-eight-aligned visible widths such as 854 pixels
   while keeping the framebuffer pitch independently aligned for DMA-BUF;
 - eight- and ten-bit scanout formats (`XRGB8888`/`ARGB8888` and the `2101010`
-  variants), with the advertised EDID depth selected by `color_depth=`;
+  variants), with the advertised EDID depth selected by `color_depth=`, plus
+  `XBGR16161616F`/`ABGR16161616F` so clients can use scRGB HDR swapchains;
 - HDR10 advertisement by default, adding a
   CTA-861 EDID extension (HDR Static Metadata + BT2020 Colorimetry data blocks)
   and the `HDR_OUTPUT_METADATA` and `Colorspace` connector properties as one
