@@ -173,6 +173,47 @@ enum hermeskms_read {
  */
 int hermeskms_frame_release(struct hermeskms_frame *frame);
 
+/*
+ * Event notifications, for one event loop over several outputs. They need
+ * HERMES_KMS_CAP_EVENTS (UAPI 19); on other drivers these calls fail with
+ * -EOPNOTSUPP. See docs/events.md.
+ *
+ * Subscribe to @mask, a set of HERMES_KMS_EVENT_* bits, on the output the
+ * descriptor is bound to. SESSION_REVOKED and DEVICE_REMOVED come whatever
+ * the mask. @after_frame and @after_cursor are the last frame and cursor
+ * sequences the caller consumed, and a later one is reported at once;
+ * HERMESKMS_FROM_NOW counts from the call instead. Then add hermeskms_fd()
+ * to an epoll set with EPOLLPRI, or poll it for POLLPRI, and call
+ * hermeskms_fetch_events() when it is ready. Fails with -EACCES without
+ * capture rights. Subscribing again replaces the subscription.
+ */
+#define HERMESKMS_FROM_NOW UINT64_MAX
+int hermeskms_subscribe(struct hermeskms_device *device, uint64_t mask,
+			uint64_t after_frame, uint64_t after_cursor);
+
+/*
+ * Watch the output in the descriptor's scope connect and disconnect,
+ * without a session (EVENTS_PUBLIC): @mask may name only
+ * HERMES_KMS_EVENT_OUTPUT_CONNECTED and HERMES_KMS_EVENT_OUTPUT_DISCONNECTED.
+ */
+int hermeskms_watch_connection(struct hermeskms_device *device, uint64_t mask);
+
+/*
+ * Store in @reply what changed since the last fetch, as HERMES_KMS_EVENT_*
+ * bits in reply->events, each set once however often it happened, with the
+ * output's current sequences and status. A fetch that returns
+ * SESSION_REVOKED or DEVICE_REMOVED ends the subscription. A removed card is
+ * DEVICE_REMOVED however the driver reports it, and stays so until the
+ * device is closed. Fails with -ENOENT without a subscription;
+ * hermeskms_bind(), hermeskms_unbind() and hermeskms_select_output() of
+ * another output end it.
+ */
+int hermeskms_fetch_events(struct hermeskms_device *device,
+			   struct drm_hermes_kms_events *reply);
+
+/* End the subscription, if there is one. */
+int hermeskms_unsubscribe(struct hermeskms_device *device);
+
 #ifdef __cplusplus
 }
 #endif

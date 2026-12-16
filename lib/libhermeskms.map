@@ -22,3 +22,12 @@ HERMESKMS_0 {
 	local:
 		*;
 };
+
+/* UAPI 19 event notifications. */
+HERMESKMS_1 {
+	global:
+		hermeskms_subscribe;
+		hermeskms_watch_connection;
+		hermeskms_fetch_events;
+		hermeskms_unsubscribe;
+} HERMESKMS_0;

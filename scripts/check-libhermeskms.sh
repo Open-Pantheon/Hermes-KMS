@@ -3,7 +3,7 @@
 #
 # Builds the library with warnings as errors, runs tests/libhermeskms-host.c
 # against it, and checks that it exports exactly the functions its header
-# declares, all under the version node of lib/libhermeskms.map. The header
+# declares, all under the version nodes of lib/libhermeskms.map. The header
 # must also compile as C++. A 32-bit build runs when a multilib compiler is
 # present. tests/libhermeskms.c covers the capture cycle with the driver
 # loaded, in a guest (scripts/vm-libhermeskms-test.sh).
@@ -41,9 +41,12 @@ printf 'libhermeskms: native PASS\n'
 
 exports=$(nm -D --defined-only "$tmp/native/libhermeskms.so.0" |
 	awk '$2 == "T" { print $3 }' | sort)
-unversioned=$(printf '%s\n' "$exports" | grep -v '@@HERMESKMS_0$' || true)
+nodes=$(sed -n 's/^\(HERMESKMS_[0-9]*\) {.*/\1/p' "$REPO/lib/libhermeskms.map" |
+	paste -sd '|')
+unversioned=$(printf '%s\n' "$exports" | grep -Ev "@@($nodes)\$" || true)
 if [ -n "$unversioned" ]; then
-	printf 'libhermeskms: exported outside HERMESKMS_0:\n%s\n' "$unversioned" >&2
+	printf 'libhermeskms: exported outside the nodes of the map (%s):\n%s\n' \
+		"$nodes" "$unversioned" >&2
 	exit 1
 fi
 exported=$(printf '%s\n' "$exports" | sed 's/@@.*//')

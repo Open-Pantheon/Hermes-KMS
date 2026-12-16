@@ -81,6 +81,36 @@ counts the frames published since. [buffer-lifetime.md](buffer-lifetime.md#readi
 explains how to choose the threshold. The call is a `WAIT_FRAME` with a zero
 timeout and counts as a timed-out wait in `GET_METRICS`.
 
+## Event loops
+
+On a driver with `HERMES_KMS_CAP_EVENTS` (UAPI 19), one thread can serve
+several outputs. Bind one device per output, call `hermeskms_subscribe()` on
+each, and add each `hermeskms_fd()` to an epoll set with `EPOLLPRI`. When one
+is ready, `hermeskms_fetch_events()` says what changed since the last fetch:
+
+```c
+struct drm_hermes_kms_events ev;
+
+hermeskms_subscribe(dev, HERMES_KMS_EVENT_FRAME_READY |
+		    HERMES_KMS_EVENT_CURSOR_UPDATED, last_frame, last_cursor);
+/* ... epoll_wait() reports EPOLLPRI on hermeskms_fd(dev) ... */
+if (hermeskms_fetch_events(dev, &ev) == 0) {
+	if (ev.events & (HERMES_KMS_EVENT_SESSION_REVOKED |
+			 HERMES_KMS_EVENT_DEVICE_REMOVED))
+		give_up(dev);		/* the subscription has ended */
+	else if (ev.events & HERMES_KMS_EVENT_FRAME_READY)
+		capture(dev);		/* hermeskms_acquire() */
+}
+```
+
+A fetch that reports `SESSION_REVOKED` or `DEVICE_REMOVED` ends the
+subscription. The library reports a removed card as `DEVICE_REMOVED` even once
+the driver refuses every ioctl with `ENODEV`, so the loop needs no special
+case. `hermeskms_bind()`, `hermeskms_unbind()` and selecting another output
+end the subscription too. `hermeskms_watch_connection()` waits for an output to
+connect without a session. On older drivers these calls fail with
+`-EOPNOTSUPP`. [events.md](events.md) says what each event means.
+
 ## Holds and older drivers
 
 Ordinary capture is the default. `HERMESKMS_ACQUIRE_HOLD` asks the driver to
@@ -112,9 +142,9 @@ again without the flag.
 - A device is used by one thread at a time. A frame may be released from any
   thread, and after `hermeskms_close()`, which leaves the descriptor open until
   the last frame is released.
-- The soname is `libhermeskms.so.0`. Every symbol is in the `HERMESKMS_0`
-  version node of [libhermeskms.map](../lib/libhermeskms.map); new functions
-  get a new node.
+- The soname is `libhermeskms.so.0`. The capture cycle is in the
+  `HERMESKMS_0` version node of [libhermeskms.map](../lib/libhermeskms.map),
+  the event calls in `HERMESKMS_1`; new functions get a new node.
 
 ## Tests
 
@@ -127,6 +157,7 @@ again without the flag.
   last driver without `RELEASE_FRAME`. The runner builds that driver from the
   parent of the commit that added the capability, so it needs the full git
   history. The test covers ordinary and held frames, expiry, receipts that
-  binding again makes stale, revocation, a device closed before its frames and
-  400 acquires racing a producer that flips every vblank. After each phase the
+  binding again makes stale, revocation, a device closed before its frames,
+  400 acquires racing a producer that flips every vblank, and event
+  subscriptions, which the older driver must refuse. After each phase the
   process must have exactly the descriptors it started with.

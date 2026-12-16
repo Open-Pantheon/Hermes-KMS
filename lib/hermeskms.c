@@ -220,6 +220,69 @@ int hermeskms_unbind(struct hermeskms_device *device)
 	return xioctl(device->fd, DRM_IOCTL_HERMES_KMS_SESSION_ACCESS, &request);
 }
 
+static int events(struct hermeskms_device *device,
+		  struct drm_hermes_kms_events *request)
+{
+	if (!device)
+		return -EINVAL;
+	if (!hermeskms_has_cap(device, HERMES_KMS_CAP_EVENTS))
+		return -EOPNOTSUPP;
+	return xioctl(device->fd, DRM_IOCTL_HERMES_KMS_EVENTS, request);
+}
+
+int hermeskms_subscribe(struct hermeskms_device *device, uint64_t mask,
+			uint64_t after_frame, uint64_t after_cursor)
+{
+	struct drm_hermes_kms_events request = {
+		.operation = HERMES_KMS_EVENTS_SUBSCRIBE,
+		.mask = mask,
+		.after_frame_sequence = after_frame,
+		.after_cursor_sequence = after_cursor,
+	};
+
+	return events(device, &request);
+}
+
+int hermeskms_watch_connection(struct hermeskms_device *device, uint64_t mask)
+{
+	struct drm_hermes_kms_events request = {
+		.operation = HERMES_KMS_EVENTS_SUBSCRIBE,
+		.flags = HERMES_KMS_EVENTS_PUBLIC,
+		.mask = mask,
+	};
+
+	return events(device, &request);
+}
+
+int hermeskms_fetch_events(struct hermeskms_device *device,
+			   struct drm_hermes_kms_events *reply)
+{
+	int ret;
+
+	if (!reply)
+		return -EINVAL;
+	memset(reply, 0, sizeof(*reply));
+	reply->operation = HERMES_KMS_EVENTS_FETCH;
+	ret = events(device, reply);
+	/* Past the unplug the DRM core refuses every ioctl with ENODEV. */
+	if (ret == -ENODEV) {
+		memset(reply, 0, sizeof(*reply));
+		reply->operation = HERMES_KMS_EVENTS_FETCH;
+		reply->events = HERMES_KMS_EVENT_DEVICE_REMOVED;
+		ret = 0;
+	}
+	return ret;
+}
+
+int hermeskms_unsubscribe(struct hermeskms_device *device)
+{
+	struct drm_hermes_kms_events request = {
+		.operation = HERMES_KMS_EVENTS_UNSUBSCRIBE,
+	};
+
+	return events(device, &request);
+}
+
 int hermeskms_wait_frame(struct hermeskms_device *device,
 			 uint64_t after_sequence, uint32_t timeout_ms,
 			 uint64_t *sequence)

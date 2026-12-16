@@ -45,7 +45,10 @@ subject to change between minor releases.
   where the driver has it and gives an ordinary frame where it does not, so
   one code path serves UAPI v17 and v18 drivers. `make check-lib` and the
   `libhermeskms` guest test, which also runs against the last driver without
-  `RELEASE_FRAME`, cover it. See [docs/libhermeskms.md](docs/libhermeskms.md).
+  `RELEASE_FRAME`, cover it. On UAPI v19 drivers `hermeskms_subscribe()` and
+  `hermeskms_fetch_events()` drive an event loop over several outputs, and
+  report a removed card as `HERMES_KMS_EVENT_DEVICE_REMOVED`. See
+  [docs/libhermeskms.md](docs/libhermeskms.md).
 - UAPI v18 adds optional primary-buffer retention. A DMA-BUF acquire with
   `HERMES_KMS_FRAME_REQUEST_HOLD` returns a receipt for `RELEASE_FRAME`.
   The replacing flip may wait one extra vblank. Consumers must discard

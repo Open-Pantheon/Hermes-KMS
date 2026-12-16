@@ -537,6 +537,56 @@ static void phase_close_early(void)
 	CHECK(count_fds() == base, "the last release closes the device");
 }
 
+static void phase_events(void)
+{
+	int base = count_fds();
+	struct drm_hermes_kms_events reply;
+	struct hermeskms_device *dev = consumer();
+	struct pollfd pfd;
+	int ret;
+
+	if (!dev)
+		return;
+	ret = hermeskms_subscribe(dev, HERMES_KMS_EVENT_FRAME_READY,
+				  HERMESKMS_FROM_NOW, HERMESKMS_FROM_NOW);
+	if (uapi < 19) {
+		EXPECT(ret, -EOPNOTSUPP, "subscribing needs CAP_EVENTS");
+		EXPECT(hermeskms_fetch_events(dev, &reply), -EOPNOTSUPP,
+		       "and so does fetching");
+		hermeskms_close(dev);
+		return;
+	}
+	EXPECT(ret, 0, "subscribe to frames");
+	EXPECT(flip(), 0, "flip");
+	pfd = (struct pollfd){ .fd = hermeskms_fd(dev), .events = POLLPRI };
+	CHECK(poll(&pfd, 1, 1000) == 1 && (pfd.revents & POLLPRI),
+	      "the frame makes the descriptor ready for POLLPRI");
+	EXPECT(hermeskms_fetch_events(dev, &reply), 0, "fetch the events");
+	CHECK(reply.events == HERMES_KMS_EVENT_FRAME_READY && reply.frame_sequence,
+	      "FRAME_READY at frame %" PRIu64, (uint64_t)reply.frame_sequence);
+	EXPECT(hermeskms_fetch_events(dev, &reply), 0, "fetch again");
+	CHECK(!reply.events, "nothing more happened");
+	EXPECT(hermeskms_watch_connection(dev, HERMES_KMS_EVENT_OUTPUT_CONNECTED |
+					       HERMES_KMS_EVENT_OUTPUT_DISCONNECTED),
+	       0, "watch the output's connection instead");
+	EXPECT(flip(), 0, "flip");
+	EXPECT(hermeskms_fetch_events(dev, &reply), 0, "fetch");
+	CHECK(!reply.events && !reply.frame_sequence,
+	      "a connection watch sees no frames");
+	EXPECT(hermeskms_unsubscribe(dev), 0, "unsubscribe");
+	EXPECT(hermeskms_fetch_events(dev, &reply), -ENOENT,
+	       "fetching without a subscription fails with -ENOENT");
+	EXPECT(hermeskms_subscribe(dev, 0, HERMESKMS_FROM_NOW, HERMESKMS_FROM_NOW), 0,
+	       "subscribe to revocation and removal only");
+	EXPECT(hermeskms_unbind(dev), 0, "unbind");
+	EXPECT(hermeskms_fetch_events(dev, &reply), -ENOENT,
+	       "unbinding ended the subscription");
+	EXPECT(hermeskms_subscribe(dev, 0, 0, 0), -EACCES,
+	       "an unbound device cannot subscribe");
+	hermeskms_close(dev);
+	CHECK(count_fds() == base, "closing the device leaves no descriptor behind");
+}
+
 static atomic_bool producing;
 
 static void *producer_main(void *arg)
@@ -699,6 +749,7 @@ int main(int argc, char **argv)
 	phase_stale();
 	phase_close_early();
 	phase_churn();
+	phase_events();
 	phase_revoke();
 	teardown();
 
