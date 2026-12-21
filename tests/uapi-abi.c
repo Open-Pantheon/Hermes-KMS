@@ -28,7 +28,7 @@
 	_Static_assert((unsigned long)(name) == (value), \
 		       "unexpected encoded ioctl value: " #name)
 
-_Static_assert(HERMES_KMS_UAPI_VERSION == 19,
+_Static_assert(HERMES_KMS_UAPI_VERSION == 20,
 	       "update the ABI test when intentionally changing the UAPI");
 
 /*
@@ -123,7 +123,8 @@ ASSERT_OFFSET(struct drm_hermes_kms_status, owner_pid, 152);
 ASSERT_OFFSET(struct drm_hermes_kms_status, bound_fd_count, 160);
 ASSERT_OFFSET(struct drm_hermes_kms_status, requested_refresh_millihz, 168);
 ASSERT_OFFSET(struct drm_hermes_kms_status, active_refresh_millihz, 172);
-ASSERT_OFFSET(struct drm_hermes_kms_status, reserved, 176);
+ASSERT_OFFSET(struct drm_hermes_kms_status, framebuffer_exporter, 176);
+ASSERT_OFFSET(struct drm_hermes_kms_status, reserved, 192);
 
 ASSERT_SIZE(struct drm_hermes_kms_identity, 144);
 ASSERT_OFFSET(struct drm_hermes_kms_identity, connector_id, 96);
@@ -147,7 +148,12 @@ ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, dma_buf_fd, 84);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, sync_file_fd, 100);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, damage_x1, 108);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, hold_id, 128);
-ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, reserved, 136);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, exporter, 136);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, reserved, 152);
+_Static_assert(HERMES_KMS_CAP_FRAME_ORIGIN == (1ULL << 25) &&
+	       HERMES_KMS_FRAME_IMPORTED == (1ULL << 9) &&
+	       HERMES_KMS_STATUS_FRAMEBUFFER_IMPORTED == (1ULL << 7) &&
+	       HERMES_KMS_EXPORTER_NAME_LEN == 16, "frame origin ABI");
 
 ASSERT_SIZE(struct drm_hermes_kms_wait_frame, 96);
 ASSERT_OFFSET(struct drm_hermes_kms_wait_frame, timeout_ms, 40);

@@ -5,7 +5,7 @@ reference consumer, but neither the capture interface nor its authorization
 model depends on that application, Steam, or any process name. It does not
 manage EVDI; EVDI remains a supported fallback for consumers that choose it.
 
-This document describes the development tree (UAPI v19). The 0.4.1 release
+This document describes the development tree (UAPI v20). The 0.4.1 release
 ships UAPI v14. [CHANGELOG.md](../CHANGELOG.md) tracks subsequent changes. See [references.md](references.md) for upstream mechanisms and
 [configfs.md](configfs.md) for the complete per-card configuration interface.
 
@@ -142,7 +142,12 @@ Do not refresh the baseline to hide a new failure.
 
 The driver never samples a scanout pixel: it latches the framebuffer, holds a
 reference, and re-exports the same buffer to the capture consumer, reporting
-the modifier verbatim through `ACQUIRE_FRAME`. Any layout the compositor's
+explicit modifiers verbatim through `ACQUIRE_FRAME`. An import made without
+`DRM_MODE_FB_MODIFIERS` reports `DRM_FORMAT_MOD_INVALID` to distinguish
+an implicit layout from explicit linear storage. Local dumb buffers remain
+linear. [Frame origin](nvidia.md#reader-contract) is captured with this state.
+
+Any layout the compositor's
 render GPU can produce is therefore acceptable, so the primary plane implements
 `format_mod_supported` and accepts every modifier. The one value refused is
 `DRM_FORMAT_MOD_INVALID` passed with `DRM_MODE_FB_MODIFIERS`: it names no layout,
@@ -1053,10 +1058,10 @@ UAPI v14 frame-associated HDR10 colour metadata. ABI checks cover native and
 ILP32 layouts when a multilib toolchain is available.
 
 The established end-to-end zero-copy validation is linear XRGB8888 through
-VAAPI. The NVIDIA consumer uses a CPU-copy fallback; the
-[experimental branch](https://github.com/Open-Pantheon/Hermes-KMS/tree/experimental/nvidia-zero-copy)
-adds GPU-origin/import/cache-coherence diagnostics rather than a validated
-production replacement. `huge_gem` remains an experiment.
+VAAPI. The NVIDIA consumer keeps its CPU-copy fallback. The
+[NVIDIA diagnostics](nvidia.md) cover GPU-origin scanout, pixel correctness
+and cache coherence. Live NVENC streaming still needs hardware validation.
+`huge_gem` remains an experiment.
 
 Runtime scripts cover the driver contracts in disposable VMs: configfs,
 independent modesets, concurrent Weston compositors, GNOME cursor capture,

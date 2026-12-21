@@ -274,6 +274,8 @@ static int print_caps(int fd)
 	       (caps.flags & HERMES_KMS_CAP_RELEASE_FRAME) ? "true" : "false");
 	printf("events=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_EVENTS) ? "true" : "false");
+	printf("frame_origin=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN) ? "true" : "false");
 	printf("damage_regions=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_DAMAGE_REGIONS) ? "true" : "false");
 	printf("refresh_millihz=%s\n",
@@ -579,6 +581,10 @@ static int print_frame(int fd, int argc, char **argv)
 	printf("size=%ux%u\n", frame.width, frame.height);
 	printf("format=0x%08x\n", frame.format);
 	printf("modifier=0x%016llx\n", (unsigned long long)frame.modifier);
+	if (caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN) {
+		printf("imported=%s\n", (frame.flags & HERMES_KMS_FRAME_IMPORTED) ? "true" : "false");
+		printf("exporter=%.*s\n", HERMES_KMS_EXPORTER_NAME_LEN, frame.exporter);
+	}
 	printf("plane_count=%u\n", frame.plane_count);
 	for (uint32_t i = 0; i < frame.plane_count && i < 4; i++) {
 		printf("plane_%u_pitch=%u\n", i, frame.pitch[i]);
@@ -641,6 +647,7 @@ static void print_status_modes(const struct drm_hermes_kms_status *status)
 
 static int print_status(int fd)
 {
+	struct drm_hermes_kms_caps caps = {0};
 	struct drm_hermes_kms_status status;
 
 	memset(&status, 0, sizeof(status));
@@ -689,6 +696,13 @@ static int print_status(int fd)
 	printf("framebuffer_format=0x%08x\n", status.framebuffer_format);
 	printf("framebuffer_modifier=0x%016llx\n",
 	       (unsigned long long)status.framebuffer_modifier);
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) == 0 &&
+	    (caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN)) {
+		printf("framebuffer_imported=%s\n",
+		       (status.flags & HERMES_KMS_STATUS_FRAMEBUFFER_IMPORTED) ? "true" : "false");
+		printf("framebuffer_exporter=%.*s\n", HERMES_KMS_EXPORTER_NAME_LEN,
+		       status.framebuffer_exporter);
+	}
 	printf("framebuffer_plane_count=%u\n", status.framebuffer_plane_count);
 	for (uint32_t i = 0; i < status.framebuffer_plane_count && i < 4; i++) {
 		printf("framebuffer_plane_%u_pitch=%u\n",

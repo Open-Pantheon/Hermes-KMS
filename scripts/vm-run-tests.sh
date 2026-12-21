@@ -27,6 +27,7 @@ TESTS=(
 	"configfs|modetest edid-decode udevadm|"
 	"connector-status||"
 	"export-stress|cc|"
+	"imported-scanout||"
 	"hdr|modetest edid-decode|"
 	"hdr-capture||"
 	"color-pipeline|ffmpeg ffprobe|"

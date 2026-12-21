@@ -28,6 +28,13 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- UAPI v20 reports PRIME imports and their exporter with each frame and in
+  status. An implicitly laid out import now reports `DRM_FORMAT_MOD_INVALID`.
+  The existing frame and status ioctl sizes are unchanged.
+- [NVIDIA scanout diagnostics](docs/nvidia.md) check GBM allocations, the
+  original DMA-BUF, complete EGL/CUDA images and cached imports across
+  processes. The KWin pairing preload retries explicit NVIDIA allocations
+  without physical scanout and the launcher preserves KWin's SHM workaround.
 - An OBS Studio source, "Hermes-KMS Display" (`make obs-plugin`), which connects
   a virtual display of its own or joins an existing session, and imports frames
   on the GPU with the cursor and HDR10. [docs/obs.md](docs/obs.md) also lists

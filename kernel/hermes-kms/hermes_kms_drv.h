@@ -392,6 +392,8 @@ struct hermes_kms_output {
 	u32 framebuffer_pitch[4];
 	u32 framebuffer_offset[4];
 	u64 framebuffer_modifier;
+	bool framebuffer_imported;
+	char framebuffer_exporter[HERMES_KMS_EXPORTER_NAME_LEN];
 	atomic64_t cursor_sequence;
 	u64 cursor_image_sequence;
 	u64 cursor_generation;

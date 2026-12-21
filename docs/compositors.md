@@ -41,6 +41,11 @@ With it, KWin allocates the card's buffers on the GPU and scans them out
 directly. On the test machine KWin scanned out a 2992x1344 10-bit `AB30`
 framebuffer in BT.2020/PQ with no CPU copy.
 
+For NVIDIA, see [scanout and capture](nvidia.md) before advertising tiled
+layouts. The pairing preload can retry an explicit render allocation when
+physical scanout is refused. The launcher also defaults
+`KWIN_DISABLE_UDMABUF_IMPORT=1` on NVIDIA for SHM clients.
+
 ### hermes-kms-kwin
 
 `/usr/lib/hermes-kms/hermes-kms-kwin` starts stock KWin that way:

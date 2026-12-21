@@ -1033,7 +1033,12 @@ static void phase_reserved(void)
 		"ACQUIRE_FRAME with reserved0");
 	memset(&frame, 0, sizeof(frame));
 	frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF;
-	frame.reserved[4] = 1;
+	frame.exporter[HERMES_KMS_EXPORTER_NAME_LEN - 1] = 1;
+	REFUSED(c, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame,
+		"ACQUIRE_FRAME with a nonzero output exporter");
+	memset(&frame, 0, sizeof(frame));
+	frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF;
+	frame.reserved[2] = 1;
 	REFUSED(c, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame,
 		"ACQUIRE_FRAME with its last reserved word");
 	memset(&frame2, 0, sizeof(frame2));

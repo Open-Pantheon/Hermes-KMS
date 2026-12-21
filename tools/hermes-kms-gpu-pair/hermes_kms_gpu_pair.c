@@ -9,7 +9,7 @@
  * never pairs with a PCI GPU. The output then falls back to a per-frame CPU
  * copy into an 8-bit dumb buffer, which also loses HDR's 10 bits.
  *
- * Preloaded into the compositor (LD_PRELOAD), this library answers two public
+ * Preloaded into the compositor (LD_PRELOAD), this library answers public
  * C calls for Hermes-KMS cards only:
  *
  *  - drmGetDevices2(): when called from the compositor itself (not from Mesa
@@ -22,6 +22,9 @@
  *    gbm_device_get_fd() still returns the card's fd for that device to the
  *    compositor, so its dumb buffers (cursors, software paths) keep being
  *    created on the card.
+ *  - gbm_bo_create_with_modifiers2(): only when KWin's explicit scanout
+ *    allocation on a routed NVIDIA device failed, retry the same layouts
+ *    without requiring the physical GPU to scan them out.
  *
  * The GPU is remembered by its PCI address, not by its node's name: names are
  * handed out in probe order, and renderD128 can be another GPU, or a Hermes-KMS
@@ -75,6 +78,7 @@
 #include <inttypes.h>
 
 #include <gbm.h>
+#include <drm_fourcc.h>
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
@@ -86,6 +90,7 @@ struct hkp_redirect {
 	struct gbm_device *gbm;
 	int card_fd;    /* the compositor's fd for the Hermes-KMS card */
 	int render_fd;  /* our fd for the GPU render node backing it */
+	bool nvidia;
 };
 static struct hkp_redirect hkp_redirects[HKP_MAX_REDIRECTS];
 
@@ -595,6 +600,8 @@ struct gbm_device *gbm_create_device(int fd)
 {
 	static hkp_gbm_create_fn real;
 	struct gbm_device *gbm;
+	drmVersionPtr version;
+	bool nvidia;
 	int render_fd;
 
 	if (!real)
@@ -613,10 +620,15 @@ struct gbm_device *gbm_create_device(int fd)
 		return real(fd);
 	}
 
+	version = drmGetVersion(render_fd);
+	nvidia = version && version->name && !strcmp(version->name, "nvidia-drm");
+	if (version)
+		drmFreeVersion(version);
+
 	pthread_mutex_lock(&hkp_lock);
 	for (int i = 0; i < HKP_MAX_REDIRECTS; i++) {
 		if (!hkp_redirects[i].gbm) {
-			hkp_redirects[i] = (struct hkp_redirect){ gbm, fd, render_fd };
+			hkp_redirects[i] = (struct hkp_redirect){ gbm, fd, render_fd, nvidia };
 			pthread_mutex_unlock(&hkp_lock);
 			hkp_log("GBM for Hermes-KMS card fd %d allocates on the GPU (render fd %d)", fd, render_fd);
 			return gbm;
@@ -632,6 +644,63 @@ struct gbm_device *gbm_create_device(int fd)
 	}
 	close(render_fd);
 	return real(fd);
+}
+
+static bool hkp_routed_nvidia(struct gbm_device *gbm)
+{
+	bool routed = false;
+
+	pthread_mutex_lock(&hkp_lock);
+	for (int i = 0; i < HKP_MAX_REDIRECTS; i++) {
+		if (hkp_redirects[i].gbm == gbm) {
+			routed = hkp_redirects[i].nvidia;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&hkp_lock);
+	return routed;
+}
+
+typedef struct gbm_bo *(*hkp_alloc_fn)(struct gbm_device *, uint32_t, uint32_t,
+				      uint32_t, const uint64_t *, unsigned int, uint32_t);
+
+/* The render node need not support physical scanout. The virtual KMS card
+ * imports the BO and KWin still tests the atomic commit. Never relax the
+ * modifier list or turn an implicit allocation into a linear one. */
+struct gbm_bo *hermes_kms_gpu_pair_alloc(hkp_alloc_fn alloc, bool routed_nvidia,
+					 struct gbm_device *gbm, uint32_t w, uint32_t h,
+					 uint32_t format, const uint64_t *mods,
+					 unsigned int count, uint32_t flags)
+{
+	const uint32_t both = GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING;
+	struct gbm_bo *bo = alloc(gbm, w, h, format, mods, count, flags);
+
+	if (bo || !routed_nvidia || (flags & both) != both || !mods || !count)
+		return bo;
+	for (unsigned int i = 0; i < count; i++)
+		if (mods[i] == DRM_FORMAT_MOD_INVALID)
+			return NULL;
+
+	bo = alloc(gbm, w, h, format, mods, count, flags & ~GBM_BO_USE_SCANOUT);
+	if (bo)
+		hkp_log("NVIDIA allocated %ux%u format %#x without physical scanout", w, h, format);
+	return bo;
+}
+
+__attribute__((visibility("default")))
+struct gbm_bo *gbm_bo_create_with_modifiers2(struct gbm_device *gbm,
+					    uint32_t w, uint32_t h, uint32_t format,
+					    const uint64_t *mods, unsigned int count,
+					    uint32_t flags)
+{
+	hkp_alloc_fn alloc = (hkp_alloc_fn)dlsym(RTLD_NEXT, "gbm_bo_create_with_modifiers2");
+
+	if (!alloc)
+		return NULL;
+	bool routed = hkp_caller_matches(__builtin_return_address(0)) &&
+		      hkp_routed_nvidia(gbm);
+
+	return hermes_kms_gpu_pair_alloc(alloc, routed, gbm, w, h, format, mods, count, flags);
 }
 
 __attribute__((visibility("default")))

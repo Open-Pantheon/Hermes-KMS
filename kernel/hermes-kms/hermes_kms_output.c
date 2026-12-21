@@ -48,6 +48,7 @@ int hermes_kms_ioctl_get_caps(struct drm_device *drm, void *data,
 			      HERMES_KMS_CAP_RELEASE_FRAME |
 			      HERMES_KMS_CAP_EVENTS |
 			      HERMES_KMS_CAP_DAMAGE_REGIONS |
+			      HERMES_KMS_CAP_FRAME_ORIGIN |
 			      HERMES_KMS_CAP_FRAME_COLOR |
 			      HERMES_KMS_CAP_SDR_ONLY_OUTPUT |
 			      HERMES_KMS_CAP_CURSOR_CAPTURE |
@@ -210,13 +211,7 @@ int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 		goto unlock_status;
 	}
 
-	if (output->output_enabled)
-		status->flags |= HERMES_KMS_STATUS_OUTPUT_ENABLED |
-				 HERMES_KMS_STATUS_CONNECTED;
-	if (hermes_kms_hotplug_events)
-		status->flags |= HERMES_KMS_STATUS_HOTPLUG_EVENTS_ENABLED;
-	if (output->owner_file)
-		status->flags |= HERMES_KMS_STATUS_SESSION_OWNED;
+	status->flags = hermes_kms_status_flags_locked(output);
 
 	status->requested_width = output->requested_width;
 	status->requested_height = output->requested_height;
@@ -240,10 +235,8 @@ int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 	status->session_id = output->session_id;
 	status->owner_pid = output->owner_pid ? output->owner_pid : -1;
 	status->bound_fd_count = output->bound_count;
-	if (output->framebuffer_id)
-		status->flags |= HERMES_KMS_STATUS_FRAME_VALID;
-	if (output->framebuffer)
-		status->flags |= HERMES_KMS_STATUS_DMABUF_EXPORT_READY;
+	memcpy(status->framebuffer_exporter, output->framebuffer_exporter,
+	       sizeof(status->framebuffer_exporter));
 
 	status->connector_id = output->connector.base.id;
 	status->crtc_id = output->crtc.base.id;

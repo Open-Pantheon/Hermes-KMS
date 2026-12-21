@@ -37,3 +37,5 @@ tests/color-pipeline
 tests/writeback
 tests/obs-source
 tools/obs-hermes-kms/hermes-kms.so
+tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test
+tools/hermes-import-cache-check/hermes-import-cache-check

@@ -9,6 +9,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <xf86drm.h>
+#include <gbm.h>
+#include <drm_fourcc.h>
 
 int hermes_kms_gpu_pair_rewrite(drmDevicePtr *devs, int count);
 int hermes_kms_gpu_pair_missing(drmDevicePtr *devs, int count);
@@ -87,8 +89,47 @@ static void test_renumbering(drmDevicePtr gpu, const char *hermes_node)
 	close(fd);
 }
 
+struct gbm_bo *hermes_kms_gpu_pair_alloc(__typeof__(&gbm_bo_create_with_modifiers2), bool,
+					 struct gbm_device *, uint32_t, uint32_t, uint32_t,
+					 const uint64_t *, unsigned int, uint32_t);
+
+static int calls, succeed_at;
+static uint64_t fake_bo;
+static uint32_t first_flags;
+static uint64_t layouts[] = { UINT64_C(0x0300000000e08014), DRM_FORMAT_MOD_LINEAR };
+
+static struct gbm_bo *fake_alloc(struct gbm_device *gbm, uint32_t w, uint32_t h,
+				 uint32_t format, const uint64_t *mods,
+				 unsigned int count, uint32_t flags)
+{
+	CHECK(gbm == NULL && w == 2560 && h == 1440 && format == DRM_FORMAT_XRGB8888);
+	CHECK(mods == layouts && count == 2);
+	CHECK(flags == (calls ? first_flags & ~GBM_BO_USE_SCANOUT : first_flags));
+	return ++calls == succeed_at ? (struct gbm_bo *)&fake_bo : NULL;
+}
+
+static void test_alloc(bool routed, uint32_t flags, int success, int attempts)
+{
+	calls = 0;
+	succeed_at = success;
+	first_flags = flags;
+	struct gbm_bo *bo = hermes_kms_gpu_pair_alloc(fake_alloc, routed, NULL, 2560, 1440,
+						     DRM_FORMAT_XRGB8888, layouts, 2, flags);
+	CHECK(calls == attempts);
+	CHECK(!!bo == (success > 0 && success <= attempts));
+}
+
 int main(void)
 {
+	const uint32_t flags = GBM_BO_USE_SCANOUT | GBM_BO_USE_RENDERING;
+	test_alloc(true, flags, 1, 1);
+	test_alloc(true, flags, 2, 2);
+	test_alloc(true, flags | GBM_BO_USE_LINEAR, 0, 2);
+	test_alloc(false, flags, 2, 1);
+	test_alloc(true, GBM_BO_USE_SCANOUT, 2, 1);
+	test_alloc(true, GBM_BO_USE_RENDERING, 2, 1);
+	layouts[1] = DRM_FORMAT_MOD_INVALID;
+	test_alloc(true, flags, 2, 1);
 	/* /dev/null (1:3) plays a Hermes-KMS card, /dev/zero (1:5) the GPU render node,
 	 * /dev/full (1:7) another platform device that is not Hermes-KMS. */
 	char root[] = "/tmp/hkp-sysfs-XXXXXX";

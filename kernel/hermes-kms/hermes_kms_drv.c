@@ -147,6 +147,8 @@ static_assert(HERMES_KMS_COLORSPACE_DEFAULT == DRM_MODE_COLORIMETRY_DEFAULT);
 static_assert(HERMES_KMS_COLORSPACE_BT2020_RGB == DRM_MODE_COLORIMETRY_BT2020_RGB);
 static_assert(sizeof(struct drm_hermes_kms_acquire_frame2) == 224);
 static_assert(sizeof(struct drm_hermes_kms_acquire_frame) == 176);
+static_assert(offsetof(struct drm_hermes_kms_status, framebuffer_exporter) == 176);
+static_assert(offsetof(struct drm_hermes_kms_acquire_frame, exporter) == 136);
 static_assert(offsetof(struct drm_hermes_kms_acquire_frame, hold_id) == 128);
 static_assert(sizeof(struct drm_hermes_kms_metrics) == 312);
 static_assert(sizeof(struct drm_hermes_kms_session_access) == 72);

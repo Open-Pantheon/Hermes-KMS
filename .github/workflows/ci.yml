@@ -42,7 +42,7 @@ jobs:
             udev
 
       - name: Run userspace regression checks
-        run: make check check-hdr-build
+        run: make check check-hdr-build check-gpu-pair check-kwin-helper
 
       # vm-obs-source-test.sh runs it; that needs a software GL that imports
       # DMA-BUFs, which the VM job's runner is not known to have.
@@ -81,7 +81,23 @@ jobs:
           systemd-analyze verify packaging/systemd/hermes-kms-displays.service
 
       - name: Build optional userspace tools
-        run: make -j2 tools
+        run: |
+          make -j2 tools
+          scanout=tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test
+          cache=tools/hermes-import-cache-check/hermes-import-cache-check
+          "$scanout" --help
+          "$cache" --help
+          expect_invalid() {
+            local rc=0
+            "$@" || rc=$?
+            test "$rc" -eq 2
+          }
+          expect_invalid "$scanout" --list-modifiers
+          expect_invalid "$scanout" --list-modifiers --gpu /dev/null --hold-seconds 5
+          expect_invalid "$scanout" --device /dev/null --gpu /dev/null --width 0
+          expect_invalid "$cache" --gpu /dev/null --rounds 1
+          expect_invalid "$cache" --gpu /dev/null --buffers 0
+          expect_invalid "$cache" --gpu /dev/null --modifiers tiled
 
       - name: Smoke-test staged runtime installation
         run: |
@@ -126,6 +142,8 @@ jobs:
           test ! -e tools/hermes-kmsctl/hermes-kmsctl
           test ! -e tools/hermes-sysmem-import-check/hermes-sysmem-import-check
           test ! -e tools/hermes-imported-scanout-test/hermes-imported-scanout-test
+          test ! -e tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test
+          test ! -e tools/hermes-import-cache-check/hermes-import-cache-check
 
       - name: Reject whitespace errors
         run: git diff --check

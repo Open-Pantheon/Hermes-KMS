@@ -126,19 +126,17 @@ static long hermes_kms_compat_acquire_frame(struct file *filp,
 {
 	struct drm_hermes_kms_acquire_frame_v10_compat frame32;
 	struct drm_hermes_kms_acquire_frame frame = { };
-	unsigned int i;
 	int ret;
 
 	if (copy_from_user(&frame32, compat_ptr(arg), sizeof(frame32)))
 		return -EFAULT;
 
 	/* The packed pre-v11 ABI has no receipt field. */
-	if ((frame32.flags & HERMES_KMS_FRAME_REQUEST_HOLD) || frame32.reserved[0])
+	if ((frame32.flags & HERMES_KMS_FRAME_REQUEST_HOLD) ||
+	    memchr_inv(frame32.reserved, 0, sizeof(frame32.reserved)))
 		return -EINVAL;
 	frame.flags = frame32.flags;
 	frame.reserved0 = frame32.reserved0;
-	for (i = 0; i < ARRAY_SIZE(frame.reserved); i++)
-		frame.reserved[i] = frame32.reserved[i + 1];
 
 	ret = drm_ioctl_kernel(filp, hermes_kms_ioctl_acquire_frame, &frame,
 			       DRM_RENDER_ALLOW);
@@ -149,7 +147,12 @@ static long hermes_kms_compat_acquire_frame(struct file *filp,
 	memcpy(&frame32, &frame,
 	       offsetof(struct drm_hermes_kms_acquire_frame_v10_compat,
 			damage_x2) + sizeof(frame32.damage_x2));
-	memset(frame32.reserved, 0, sizeof(frame32.reserved));
+	/* Match the LP64 tail, including the zero hold_id and exporter. */
+	static_assert(sizeof(frame32.reserved) == sizeof(frame) -
+		      offsetof(struct drm_hermes_kms_acquire_frame, hold_id));
+	memcpy(frame32.reserved, (const u8 *)&frame +
+	       offsetof(struct drm_hermes_kms_acquire_frame, hold_id),
+	       sizeof(frame32.reserved));
 	if (copy_to_user(compat_ptr(arg), &frame32, sizeof(frame32))) {
 		hermes_kms_close_frame_fds(&frame);
 		return -EFAULT;

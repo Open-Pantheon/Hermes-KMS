@@ -7,7 +7,7 @@
 set -u
 # Start from a clean environment: CI runners set XDG_CONFIG_HOME, and the
 # tests below set these where they need them.
-unset XDG_CONFIG_HOME XDG_RUNTIME_DIR KWIN_RESTART_COUNT KWIN_DRM_DEVICES KWIN_RENDER_NODES HERMES_KMS_PAIR_GPU LD_PRELOAD
+unset XDG_CONFIG_HOME XDG_RUNTIME_DIR KWIN_RESTART_COUNT KWIN_DRM_DEVICES KWIN_RENDER_NODES HERMES_KMS_PAIR_GPU LD_PRELOAD KWIN_DISABLE_UDMABUF_IMPORT
 
 here=$(cd "$(dirname "$0")" && pwd)
 helper=$here/hermes-kms-kwin
@@ -41,6 +41,7 @@ fi
 cat > "$t/bin/kwin_wayland" <<'EOF'
 #!/bin/sh
 echo "argv0=$0"
+echo "disable_udmabuf=${KWIN_DISABLE_UDMABUF_IMPORT-unset}"
 echo "args=$*"
 echo "KWIN_DRM_DEVICES=${KWIN_DRM_DEVICES-unset}"
 echo "KWIN_RENDER_NODES=${KWIN_RENDER_NODES-unset}"
@@ -51,7 +52,7 @@ p=$(tr '\0' '\n' < /proc/$$/environ | sed -n 's/^LD_PRELOAD=//p')
 echo "LD_PRELOAD=${p:-unset}"
 echo "XDG_SESSION_ID=${XDG_SESSION_ID-unset}"
 echo "PATH=$PATH"
-env | grep -qE '^HERMES_KMS_KWIN_(PATH|LOGIND|GPU|CARD|PRELOAD|SESSION|STOCK)=' && echo "leaked helper variables" || echo "no helper variables"
+env | grep -qE '^HERMES_KMS_KWIN_(PATH|LOGIND|GPU|CARD|PRELOAD|SESSION|STOCK|NVIDIA)=' && echo "leaked helper variables" || echo "no helper variables"
 EOF
 printf '#!/bin/sh\nexec kwin_wayland "$@"\n' > "$t/bin/kwin_wayland_wrapper"
 chmod 0755 "$t/bin/kwin_wayland" "$t/bin/kwin_wayland_wrapper"
@@ -78,6 +79,16 @@ has "PATH restored for KWin" "$t/out" "PATH=$base_path"
 has "helper variables removed" "$t/out" "no helper variables"
 [ "$(stat -c '%a' "$t/stage")" = 700 ] && ok "staging directory is private" || bad "staging directory mode $(stat -c '%a' "$t/stage")"
 cmp -s "$t/bin/kwin_wayland" "$t/stage/real/kwin_wayland" && ok "copy matches the installed binary" || bad "copy differs"
+
+has "ordinary GPU keeps KWin SHM policy" "$t/out" "disable_udmabuf=unset"
+gpu_sys="$t/sys/dev/char/$(num /dev/zero)/device"
+mkdir -p "$gpu_sys"
+ln -s /sys/bus/pci/drivers/nvidia "$gpu_sys/driver"
+run --card /dev/null --dir "$t/stage" $pre -- kwin_wayland > "$t/nv" 2>&1
+has "NVIDIA disables udmabuf SHM import" "$t/nv" "disable_udmabuf=1"
+KWIN_DISABLE_UDMABUF_IMPORT=0 run --card /dev/null --dir "$t/stage" $pre -- kwin_wayland > "$t/nv" 2>&1
+has "explicit SHM policy wins" "$t/nv" "disable_udmabuf=0"
+rm "$gpu_sys/driver"
 
 LD_PRELOAD=/usr/lib/other.so run --card /dev/null --gpu /dev/zero --dir "$t/stage" $pre --logind -- kwin_wayland > "$t/out2" 2>&1; expect "second run reuses the directory" $? 0
 has "explicit GPU" "$t/out2" "KWIN_DRM_DEVICES=/dev/zero:/dev/null"

@@ -17,6 +17,37 @@ void hermes_kms_clear_frame_locked(struct hermes_kms_output *output)
 	memset(output->framebuffer_pitch, 0, sizeof(output->framebuffer_pitch));
 	memset(output->framebuffer_offset, 0, sizeof(output->framebuffer_offset));
 	output->framebuffer_modifier = 0;
+	output->framebuffer_imported = false;
+	memset(output->framebuffer_exporter, 0, sizeof(output->framebuffer_exporter));
+}
+
+/*
+ * The framebuffer keeps the attachment and the exporting module alive.
+ * PRIME exporters often share the generic exp_name "drm". Prefer their
+ * module name, and never use the mutable, userspace-supplied buffer name.
+ */
+static void hermes_kms_set_frame_origin_locked(struct hermes_kms_output *output,
+					       struct drm_framebuffer *fb)
+{
+	struct drm_gem_object *obj = drm_gem_fb_get_obj(fb, 0);
+	struct dma_buf *buf;
+	const char *name;
+
+	output->framebuffer_modifier = fb->modifier;
+	output->framebuffer_imported = obj && obj->import_attach;
+	memset(output->framebuffer_exporter, 0, sizeof(output->framebuffer_exporter));
+	if (!output->framebuffer_imported)
+		return;
+
+	/* Plain ADDFB2 stores zero even for implicitly tiled imports. */
+	if (!(fb->flags & DRM_MODE_FB_MODIFIERS))
+		output->framebuffer_modifier = DRM_FORMAT_MOD_INVALID;
+
+	buf = obj->import_attach->dmabuf;
+	name = buf->owner ? module_name(buf->owner) : buf->exp_name;
+	if (name)
+		strscpy(output->framebuffer_exporter, name,
+			sizeof(output->framebuffer_exporter));
 }
 
 static void hermes_kms_set_frame_metadata_locked(struct hermes_kms_output *output,
@@ -34,7 +65,7 @@ static void hermes_kms_set_frame_metadata_locked(struct hermes_kms_output *outpu
 	output->framebuffer_width = fb->width;
 	output->framebuffer_height = fb->height;
 	output->framebuffer_format = fb->format->format;
-	output->framebuffer_modifier = fb->modifier;
+	hermes_kms_set_frame_origin_locked(output, fb);
 
 	if (fb->format->num_planes > ARRAY_SIZE(output->framebuffer_pitch))
 		plane_count = ARRAY_SIZE(output->framebuffer_pitch);
@@ -60,7 +91,7 @@ void hermes_kms_track_frame(struct hermes_kms_output *output,
 	struct drm_device *drm = &output->hdev->drm;
 	struct drm_framebuffer *old_fb;
 	u32 old_fb_id;
-	u64 sequence;
+	u64 sequence, logged_modifier = 0;
 	bool log_frame_connected = false;
 	bool log_frame_disconnected = false;
 	bool log_color_change = false;
@@ -136,6 +167,7 @@ void hermes_kms_track_frame(struct hermes_kms_output *output,
 	if (fb && !old_fb_id) {
 		output->last_logged_framebuffer_id = fb->base.id;
 		log_frame_connected = true;
+		logged_modifier = output->framebuffer_modifier;
 	} else if (!fb && old_fb_id) {
 		output->last_logged_framebuffer_id = 0;
 		log_frame_disconnected = true;
@@ -190,7 +222,7 @@ void hermes_kms_track_frame(struct hermes_kms_output *output,
 			 "%s first active scanout framebuffer: id=%u size=%ux%u format=0x%08x modifier=0x%016llx planes=%u sequence=%llu\n",
 			 output->output_name, fb->base.id, fb->width, fb->height,
 			 fb->format->format,
-			 (unsigned long long)fb->modifier, fb->format->num_planes,
+			 (unsigned long long)logged_modifier, fb->format->num_planes,
 			 (unsigned long long)sequence);
 	else if (log_frame_disconnected)
 		drm_info(drm, "%s cleared active scanout framebuffer\n",

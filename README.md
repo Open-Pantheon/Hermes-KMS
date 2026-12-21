@@ -11,7 +11,7 @@ is not tied to it — any program that speaks its DRM ioctl UAPI can consume fra
 
 ## Current state
 
-The development tree implements **UAPI v19**. The **v0.4.1** release
+The development tree implements **UAPI v20**. The **v0.4.1** release
 (2026-11-02) ships **UAPI v14**. See [the changelog](CHANGELOG.md) and the
 [0.4.1 release notes](docs/releases/v0.4.1.md) for fixes, package installation,
 and validation limits. CI builds passed, but not all GPU/HDR, reboot and
@@ -24,7 +24,7 @@ multi-session runtime tests have been completed against the release artifacts.
 | Runtime displays | Configfs creates cards with per-card modes, identity, HDR and access policy, including a `devices=0` runtime-only setup. |
 | Concurrent sessions | Multi-output, independent cards and host-compatible session pools are implemented with VM regressions. Real concurrent streaming and input isolation still need product-level validation. |
 | Access and brokers | Capture opens use `O_RDONLY`; private seatd services run with `SEATD_VTBOUND=0` so they do not take over the host VT. |
-| NVIDIA | Current Hermes uses a CPU scanout copy with hardware conversion/encoding. The separate `experimental/nvidia-zero-copy` branch contains diagnostic experiments, not a validated replacement path. |
+| NVIDIA | Current Hermes uses a CPU scanout copy with hardware conversion/encoding. See [NVIDIA scanout and capture](docs/nvidia.md) for the experimental KWin path, layout probes and NVENC validation steps. |
 
 Documentation: [driver design](docs/driver-design.md),
 [configfs attributes and examples](docs/configfs.md),
@@ -848,7 +848,7 @@ name `hermes-kms`. Do not use a private ioctl as the initial probe: private DRM
 command numbers have meaning only after the core driver identity is known and
 can overlap with another driver's commands.
 
-The development interface is UAPI v19. Its ioctls are:
+The development interface is UAPI v20. Its ioctls are:
 
 - `DRM_IOCTL_HERMES_KMS_GET_VERSION`
 - `DRM_IOCTL_HERMES_KMS_GET_IDENTITY`
@@ -1087,6 +1087,12 @@ that skipped some does not have to process the whole screen. See
 contracts, adding colour metadata for that exact primary state. Prefer it when
 `HERMES_KMS_CAP_FRAME_COLOR` is present. An HDR consumer must also resolve
 cursor colour semantics; see [the HDR contract](docs/hdr-capture.md).
+
+With `HERMES_KMS_CAP_FRAME_ORIGIN` (UAPI v20), check
+`HERMES_KMS_FRAME_IMPORTED` and the acquired frame's `exporter` to tell an
+import from a local allocation. An imported framebuffer without an explicit
+layout reports `DRM_FORMAT_MOD_INVALID`. Never assume it is linear. See the
+[reader contract](docs/nvidia.md#reader-contract).
 
 This hands userspace a shared buffer with no driver-side CPU readback. The
 reference consumer validates end-to-end zero-copy on VAAPI (XRGB8888, linear).

@@ -109,8 +109,8 @@ static const struct drm_plane_helper_funcs hermes_kms_plane_helper_funcs = {
  * Hermes-KMS latches the scanout framebuffer, holds a reference and hands the
  * very same buffer to the capture consumer; it never samples a pixel. Every
  * layout the compositor's render GPU can produce is therefore acceptable, and
- * ACQUIRE_FRAME reports the modifier verbatim so the encoder imports exactly
- * what was scanned out.
+ * ACQUIRE_FRAME preserves explicit modifiers. Implicit imports are reported
+ * as DRM_FORMAT_MOD_INVALID, since their actual layout is unknown.
  *
  * Without this hook the DRM core falls back to the plane's modifier list, and
  * a plane initialised with no list gets the core default of

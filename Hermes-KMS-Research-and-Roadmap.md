@@ -997,6 +997,8 @@ Todos os itens desta tabela foram implementados, medidos ou testados localmente.
 
 #### Validação externa pendente
 
+A [integração local da UAPI 20](docs/nvidia.md) traz os testes da branch experimental, identificação do exportador PRIME por frame, negociação de layouts e ajustes no pareamento do KWin. A comparação inclui Vibeshine DRM, NVIDIA DRM, Sunshine e NvFBC. A validação com NVENC continua em aberto.
+
 **P0 — NVIDIA com KWin e NVENC.** A validação exige uma máquina NVIDIA e pode seguir separadamente. O teste isolado já demonstrou que a GPU consegue produzir um buffer compatível. Falta verificar se o compositor entrega esse buffer ao Hermes-KMS durante o streaming.
 
 1. Em uma máquina NVIDIA, comparar o KWin original com o pareamento ativado, mantendo o mesmo modo de vídeo e a mesma carga. Registrar versões, formato, modificador e origem do DMA-BUF.

@@ -1,6 +1,6 @@
 # Hermes-KMS roadmap
 
-This roadmap covers the development tree (UAPI v19) following the
+This roadmap covers the development tree (UAPI v20) following the
 0.4.1 release (UAPI v14).
 Implemented driver features, VM coverage and end-to-end product validation are
 separate milestones. See [the changelog](../CHANGELOG.md) for release history.
@@ -152,11 +152,10 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 
 ## Separate experiments
 
-The [`experimental/nvidia-zero-copy`](https://github.com/Open-Pantheon/Hermes-KMS/tree/experimental/nvidia-zero-copy)
-branch adds GPU-origin scanout/passthrough probes, full-frame EGL/CUDA content
-checks, modifier inspection and cross-process import-cache coherence experiments.
-These tools do not establish that KWin allocates the same layout or that a full
-NVENC streaming path is correct. They are not part of `main`.
+The development tree integrates the [NVIDIA probes](nvidia.md), including
+GPU-origin scanout, full-frame EGL/CUDA comparisons, GBM layout checks and
+cross-process import-cache coherence. UAPI v20 reports the exporting driver.
+The open milestone is a live KWin session through NVENC on real hardware.
 
 `main` contains the opt-in `huge_gem` allocation experiment and system-memory
 import diagnostics. Huge-page allocation depends on kernel support and available

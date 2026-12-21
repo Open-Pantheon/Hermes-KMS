@@ -130,6 +130,8 @@ u64 hermes_kms_status_flags_locked(struct hermes_kms_output *output)
 		flags |= HERMES_KMS_STATUS_FRAME_VALID;
 	if (output->framebuffer)
 		flags |= HERMES_KMS_STATUS_DMABUF_EXPORT_READY;
+	if (output->framebuffer_imported)
+		flags |= HERMES_KMS_STATUS_FRAMEBUFFER_IMPORTED;
 
 	return flags;
 }
@@ -926,6 +928,7 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	    !(requested_flags & HERMES_KMS_FRAME_REQUEST_DMABUF))
 		return -EINVAL;
 	if (frame->hold_id || frame->reserved0 ||
+	    memchr_inv(frame->exporter, 0, sizeof(frame->exporter)) ||
 	    memchr_inv(frame->reserved, 0, sizeof(frame->reserved)))
 		return -EINVAL;
 
@@ -973,6 +976,9 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	if (color)
 		*color = output->frame_color;
 	frame->flags = HERMES_KMS_FRAME_METADATA_VALID;
+	if (output->framebuffer_imported)
+		frame->flags |= HERMES_KMS_FRAME_IMPORTED;
+	memcpy(frame->exporter, output->framebuffer_exporter, sizeof(frame->exporter));
 	frame->sequence = sequence;
 	frame->timestamp_ns = output->last_update_ns;
 	frame->modifier = output->framebuffer_modifier;

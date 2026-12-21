@@ -16,9 +16,10 @@
 extern "C" {
 #endif
 
-#define HERMES_KMS_UAPI_VERSION 19
+#define HERMES_KMS_UAPI_VERSION 20
 
 #define HERMES_KMS_NAME_LEN 32
+#define HERMES_KMS_EXPORTER_NAME_LEN 16
 
 #define HERMES_KMS_CAP_VIRTUAL_OUTPUT		(1ULL << 0)
 #define HERMES_KMS_CAP_OUTPUT_CONTROL		(1ULL << 1)
@@ -68,6 +69,13 @@ extern "C" {
 #define HERMES_KMS_CAP_EVENTS			(1ULL << 23)
 /* GET_DAMAGE returns the regions changed since a frame. */
 #define HERMES_KMS_CAP_DAMAGE_REGIONS		(1ULL << 24)
+/*
+ * UAPI 20. GET_STATUS and both ACQUIRE_FRAME ioctls report a PRIME import
+ * of plane zero and its DMA-BUF exporter. This identifies neither the GPU
+ * instance nor memory residency. An implicit imported layout is reported
+ * as DRM_FORMAT_MOD_INVALID. Never assume it is CPU-readable linear data.
+ */
+#define HERMES_KMS_CAP_FRAME_ORIGIN		(1ULL << 25)
 #define HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED	(1ULL << 32)
 #define HERMES_KMS_CAP_ZERO_COPY_TARGET		(1ULL << 33)
 /* The card has DRM writeback connectors (writeback=1); plain KMS from there. */
@@ -81,6 +89,7 @@ extern "C" {
 #define HERMES_KMS_STATUS_DMABUF_EXPORT_READY	(1ULL << 4)
 #define HERMES_KMS_STATUS_SESSION_OWNED		(1ULL << 5)
 #define HERMES_KMS_STATUS_HOTPLUG_EVENTS_ENABLED (1ULL << 6)
+#define HERMES_KMS_STATUS_FRAMEBUFFER_IMPORTED	(1ULL << 7)
 
 #define HERMES_KMS_FRAME_REQUEST_DMABUF		(1ULL << 0)
 #define HERMES_KMS_FRAME_METADATA_VALID		(1ULL << 1)
@@ -108,6 +117,8 @@ extern "C" {
  */
 #define HERMES_KMS_FRAME_REQUEST_HOLD		(1ULL << 7)
 #define HERMES_KMS_FRAME_HELD			(1ULL << 8)
+/* Output only, valid with CAP_FRAME_ORIGIN. */
+#define HERMES_KMS_FRAME_IMPORTED		(1ULL << 9)
 #define HERMES_KMS_MAX_FRAME_HOLDS		32U
 #define HERMES_KMS_RELEASE_FRAME_EXPIRED	(1U << 0)
 
@@ -232,7 +243,9 @@ struct drm_hermes_kms_status {
 	__u32 requested_refresh_millihz;
 	/* From the programmed mode clock and totals, zero without scanout. */
 	__u32 active_refresh_millihz;
-	__aligned_u64 reserved[4];
+	/* NUL-terminated exporting module or exporter name, empty if unknown. */
+	char framebuffer_exporter[HERMES_KMS_EXPORTER_NAME_LEN];
+	__aligned_u64 reserved[2];
 };
 
 struct drm_hermes_kms_identity {
@@ -314,7 +327,9 @@ struct drm_hermes_kms_acquire_frame {
 	__u32 damage_x2;
 	__u32 damage_y2;
 	__aligned_u64 hold_id; /* zero on input and unless FRAME_HELD */
-	__aligned_u64 reserved[5];
+	/* Same as framebuffer_exporter for this snapshot. Must be zero on input. */
+	char exporter[HERMES_KMS_EXPORTER_NAME_LEN];
+	__aligned_u64 reserved[3];
 };
 
 /*

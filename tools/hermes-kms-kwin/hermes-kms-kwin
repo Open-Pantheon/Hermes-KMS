@@ -206,13 +206,19 @@ if [ "$HERMES_KMS_KWIN_SESSION" = 1 ]; then
 	if [ -f "$crashed" ]; then
 		echo "hermes-kms-kwin: $(head -n 1 "$crashed"); starting KWin without the GPU pairing" >&2
 		stock=$HERMES_KMS_KWIN_STOCK
-		unset HERMES_KMS_KWIN_PATH HERMES_KMS_KWIN_LOGIND HERMES_KMS_KWIN_GPU HERMES_KMS_KWIN_CARD HERMES_KMS_KWIN_PRELOAD HERMES_KMS_KWIN_SESSION HERMES_KMS_KWIN_STOCK
+		unset HERMES_KMS_KWIN_PATH HERMES_KMS_KWIN_LOGIND HERMES_KMS_KWIN_GPU HERMES_KMS_KWIN_CARD HERMES_KMS_KWIN_PRELOAD HERMES_KMS_KWIN_SESSION HERMES_KMS_KWIN_STOCK HERMES_KMS_KWIN_NVIDIA
 		exec "$stock" "$@"
 	fi
 fi
+# Preserve KWin's NVIDIA SHM workaround even if it sees the virtual KMS
+# device when inspecting EGL. Respect an explicit user choice. Apply only
+# after the stock-KWin crash fallback above.
+if [ "$HERMES_KMS_KWIN_NVIDIA" = 1 ]; then
+	export KWIN_DISABLE_UDMABUF_IMPORT="${KWIN_DISABLE_UDMABUF_IMPORT-1}"
+fi
 export HERMES_KMS_PAIR_GPU="$HERMES_KMS_KWIN_GPU"
 export LD_PRELOAD="$HERMES_KMS_KWIN_PRELOAD${LD_PRELOAD:+ $LD_PRELOAD}"
-unset HERMES_KMS_KWIN_PATH HERMES_KMS_KWIN_LOGIND HERMES_KMS_KWIN_GPU HERMES_KMS_KWIN_CARD HERMES_KMS_KWIN_PRELOAD HERMES_KMS_KWIN_SESSION HERMES_KMS_KWIN_STOCK
+unset HERMES_KMS_KWIN_PATH HERMES_KMS_KWIN_LOGIND HERMES_KMS_KWIN_GPU HERMES_KMS_KWIN_CARD HERMES_KMS_KWIN_PRELOAD HERMES_KMS_KWIN_SESSION HERMES_KMS_KWIN_STOCK HERMES_KMS_KWIN_NVIDIA
 exec "${0%/*}/real/kwin_wayland" "$@"
 EOF
 chmod 0700 "$shim.new"
@@ -221,6 +227,11 @@ mv -f "$shim.new" "$shim"
 export HERMES_KMS_KWIN_PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"
 export HERMES_KMS_KWIN_LOGIND=$logind
 export HERMES_KMS_KWIN_GPU=$gpu
+driver=$(readlink "$sysfs/dev/char/$(dev_number "$gpu")/device/driver" 2>/dev/null || true)
+case ${driver##*/} in
+	nvidia) export HERMES_KMS_KWIN_NVIDIA=1 ;;
+	*) export HERMES_KMS_KWIN_NVIDIA=0 ;;
+esac
 export HERMES_KMS_KWIN_CARD=$card
 export HERMES_KMS_KWIN_PRELOAD=$preload
 export HERMES_KMS_KWIN_SESSION=$session
