@@ -130,6 +130,14 @@ int main(void)
 	assert(!hermes_mod_scanout_candidate(bl32 | (UINT64_C(1) << 40)));
 	assert(!hermes_mod_scanout_candidate(tegra));
 	assert(!hermes_mod_scanout_candidate(bl_compressed));
+	/* RTX 5060 Ti: test the original virtual layout even though the
+	 * physical scanout profile excludes compression. */
+	const uint64_t rtx5060 = UINT64_C(0x0300000000e08014);
+	assert(hermes_mod_parse("0x0300000000e08014", false, &request));
+	assert(request.source == MODIFIERS_EXACT && request.value == rtx5060);
+	assert(hermes_mod_decode_nvidia(rtx5060, &d) && d.compression == 1 &&
+	       d.log2_gob_height == 4 && d.page_kind == 8);
+	assert(!hermes_mod_scanout_candidate(rtx5060));
 	assert(hermes_mod_suggest_scanout(render, 5, out, &total) == 1 &&
 	       out[0] == bl32 && total == 0);
 	uint64_t many[20], suggested[HERMES_MAX_EXTRA_SCANOUT_MODIFIERS];

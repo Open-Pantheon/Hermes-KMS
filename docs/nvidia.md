@@ -42,6 +42,33 @@ when the virtual card obscures the render GPU. It affects SHM clients across
 the launched compositor, including on other displays. They may incur a CPU
 upload. Ordinary DMA-BUF clients keep their GPU import path.
 
+## Four checks for KWin 6.8
+
+| Layer | Evidence to collect |
+| --- | --- |
+| Device discovery | Check the compositor's open primary nodes and the two-call `drmGetDevices2` result. A merged entry can hide a session card even when sysfs lists it. |
+| GPU pairing | [KWin's matching rule](https://github.com/KDE/kwin/blob/148a2a2e3f8a8b611928b2c79a185c54428e23f2/src/core/gpumanager.cpp#L176-L199) excludes PCI renderers for platform devices. Check the paired PCI address and which eligible renderer KWin selected. |
+| GBM allocation | [KWin's no-copy path](https://github.com/KDE/kwin/blob/148a2a2e3f8a8b611928b2c79a185c54428e23f2/src/backends/drm/drm_egl_layer_surface.cpp#L419-L486) uses the target allocator. Check the GBM routing log and the active frame's imported flag, exporter and layout. A GPU-rendered desktop can still end up in a local dumb BO. |
+| DRM import | Check [PRIME and ADDFB2](https://github.com/KDE/kwin/blob/148a2a2e3f8a8b611928b2c79a185c54428e23f2/src/backends/drm/drm_gpu.cpp#L982-L1024), then the actual commit, returned DMA-BUF identity and pixels. |
+
+On 2026-12-21, KWin 6.8.4 had the host Hermes card open with the pairing
+library loaded. Its output was disabled. A separate RX 6700 XT probe compared
+stock libdrm with the current preload scoped to that probe. Enumeration went
+from one to five Hermes cards, `drmDevicesEqual` for the host card and AMD
+changed from 0 to 1, and the underlying GBM fd changed from `card2` to
+`renderD128`. The stock run also logged permission errors opening Hermes's
+render node. Both runs registered and removed 1920×1080 linear framebuffers
+for AR24, XR24, AR30, XR30, AB30 and XB30 without a modeset. This leaves
+KWin's live swapchain and NVIDIA residency untested.
+
+**RTX 5060 Ti exception.** The [earlier isolated test](https://github.com/Open-Pantheon/Hermes-KMS/blob/ba43692a761ca8b0a68c1cce19709e502ef25982/docs/kwin-nvidia-prime-scanout.md#confirmed-behavior-on-rtx-5060-ti)
+passed with `0x0300000000e08014` (16 GOBs, compression field 1). The
+conservative physical-scanout suggestion below excludes it. If the GPU
+still advertises this layout for ARGB8888, include it as a separate virtual
+control with `--modifiers 0x0300000000e08014` in both probes. Never clear
+its compression bits. An exact test can succeed while `--modifiers plane`
+cannot select it. Check the consumer before advertising it on a test card.
+
 ## Lessons from nvdriver and Nova
 
 The two Rust projects cover different parts of the stack. In Linux 7.4,
