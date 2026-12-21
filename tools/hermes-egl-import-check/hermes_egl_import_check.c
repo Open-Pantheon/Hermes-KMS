@@ -934,16 +934,13 @@ int main(int argc, char **argv)
 	attribs[a++] = frame.offset[0];
 	attribs[a++] = EGL_DMA_BUF_PLANE0_PITCH_EXT;
 	attribs[a++] = frame.pitch[0];
-	// Only pass modifier attributes when the driver reported a valid
-	// modifier AND the EGL implementation advertises the modifier
-	// extension; otherwise omit them entirely.
-	if (!has_modifiers && frame.modifier != DRM_FORMAT_MOD_LINEAR &&
-	    frame.modifier != DRM_FORMAT_MOD_INVALID) {
-		fprintf(stderr, "FAIL: cannot import an explicit tiled layout without EGL modifiers\n");
+	// Explicit linear is a layout too. Only implicit frames omit both halves.
+	if (!has_modifiers && frame.modifier != DRM_FORMAT_MOD_INVALID) {
+		fprintf(stderr, "FAIL: cannot preserve an explicit layout without EGL modifiers\n");
 		st.egl_import = ST_FAIL;
 		goto out;
 	}
-	if (frame.modifier != DRM_FORMAT_MOD_INVALID && has_modifiers) {
+	if (frame.modifier != DRM_FORMAT_MOD_INVALID) {
 		attribs[a++] = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT;
 		attribs[a++] = (EGLAttrib) (frame.modifier & 0xFFFFFFFFu);
 		attribs[a++] = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT;

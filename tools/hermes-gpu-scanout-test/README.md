@@ -1,6 +1,6 @@
 # GPU-origin passthrough experiment
 
-`hermes-gpu-scanout-test` allocates an explicitly modified GBM BO on the selected
+`hermes-gpu-scanout-test` allocates a GBM BO on the selected
 GPU and renders a deterministic, page-varying SDR pattern into it with GL. No
 CPU pixel upload, source `mmap`, dumb buffer or udmabuf is used. It then:
 
@@ -30,7 +30,8 @@ validate concurrent compositor/consumer scheduling or benchmark latency.
 ## Build and run
 
 Needs libdrm, GBM (with `gbm_bo_create_with_modifiers2`), desktop GL 3.3 and EGL
-with GBM, surfaceless/no-config contexts and DMA-BUF modifier import. NVIDIA's
+with GBM, surfaceless/no-config contexts and DMA-BUF import. Only explicit
+tests require the EGL modifier extension. NVIDIA's
 GBM backend and DRM KMS must be available. The tool reports the loaded NVIDIA
 kernel module's version and flavour (`nvidia driver: 610.57.04 (open kernel
 module)`), DRM driver, GL vendor/renderer and allocated layout. It rejects non-NVIDIA drivers by default;
@@ -70,6 +71,14 @@ reproduce that:
 - `--modifiers plane` uses the intersection of EGL candidates and the primary
   plane's layouts for ARGB8888. An empty intersection rules out that direct path.
 - `--modifiers linear` only allows linear storage.
+- `--modifiers 0xHEX` pins a single explicit modifier from the GPU's renderable
+  ARGB8888 list. It can probe layouts outside the virtual plane's advertised
+  set. Use the same token with [the cache checker](../hermes-import-cache-check/README.md).
+- `--modifiers implicit` uses plain `gbm_bo_create`, plain ADDFB2 and EGL
+  import without modifier attributes on both sides. It requires a single
+  memory plane and `CAP_FRAME_ORIGIN`. The GBM query is logged for diagnosis.
+  The captured modifier must be `DRM_FORMAT_MOD_INVALID`, even if GBM can
+  describe the allocation locally.
 
 `--list-modifiers` needs no DRM master and changes no output. It reports
 the EGL candidates for the driver's six 8-bit and 10-bit formats, including
@@ -77,7 +86,8 @@ NVIDIA block-linear details. For each non-external-only layout it tries an
 actual GBM allocation at the requested size. It checks for one plane and the
 requested modifier. With `--device` it intersects those results with the
 primary plane. The proposed `scanout_modifiers=` value lists up to 15 extras
-across formats. Check the encoder before using a candidate. The original
+across formats. [NVIDIA suggestions](../../docs/nvidia.md#lessons-from-nvdriver-and-nova)
+exclude compressed and unrecognized layouts. Check the encoder before using a candidate. The original
 experimental consumer needs the [updated UAPI definitions](../../docs/nvidia.md#reader-contract).
 
 ```sh

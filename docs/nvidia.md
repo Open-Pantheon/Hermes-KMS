@@ -42,6 +42,45 @@ when the virtual card obscures the render GPU. It affects SHM clients across
 the launched compositor, including on other displays. They may incur a CPU
 upload. Ordinary DMA-BUF clients keep their GPU import path.
 
+## Lessons from nvdriver and Nova
+
+The two Rust projects cover different parts of the stack. In Linux 7.4,
+[Nova DRM](https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/nova/driver.rs#L89-L105)
+exposes render and GEM operations. Its [GEM object](https://github.com/torvalds/linux/blob/v7.4/drivers/gpu/drm/nova/gem.rs#L21-L51)
+illustrates handle lookup and reference lifetime. That code provides no
+KMS-to-NVENC example.
+
+In nvdriver at `2cef8910`, the [Rust display code](https://github.com/nvdriver/nvdriver/blob/2cef8910ff05d82c671f9ec2a82ccf5faff56442/src/nvidia/src/gpu/nvdisp_pushbuf.rs#L969-L991)
+tracks block height, pitch and memory aperture separately. The [DRM side in C](https://github.com/nvdriver/nvdriver/blob/2cef8910ff05d82c671f9ec2a82ccf5faff56442/kernel-open/nvidia-drm/nvidia_rs_drm.c#L621-L638)
+builds a modifier list from device capabilities. Three details matter here.
+
+1. **Probe each layout.** Both [nvdriver](https://github.com/nvdriver/nvdriver/blob/2cef8910ff05d82c671f9ec2a82ccf5faff56442/kernel-open/nvidia-drm/nvidia_rs_drm.c#L3452-L3472)
+   and [NVIDIA DRM](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/f6913565e860631c94879f463d0f3e0a7e7da9e2/kernel-open/nvidia-drm/nvidia-drm-fb.c#L176-L193)
+   reject explicit compressed block-linear surfaces for physical scanout.
+   The [NVIDIA list](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/f6913565e860631c94879f463d0f3e0a7e7da9e2/kernel-open/nvidia-drm/nvidia-drm-drv.c#L946-L962)
+   uses block heights from 32 GOBs down to 1. The probe now limits NVIDIA
+   suggestions to uncompressed block-linear layouts in that range with
+   reserved bits clear. All six RGB formats have 32 bits per pixel, so the
+   [GB20x sector layouts for 8 and 16 bpp](https://github.com/torvalds/linux/blob/v7.4/include/uapi/drm/drm_fourcc.h#L992-L1007)
+   are excluded. It keeps the GPU's actual modifier bits. The kernel
+   still accepts other layouts for virtual scanout. Test those individually.
+2. **Keep implicit exchange implicit.** [nvdriver's modeset code](https://github.com/nvdriver/nvdriver/blob/2cef8910ff05d82c671f9ec2a82ccf5faff56442/kernel-open/nvidia-modeset/nvidia_rs_modeset.c#L7628-L7648)
+   can consult its own allocation metadata when the modifier is missing.
+   Hermes-KMS has no such knowledge of a foreign BO. Follow the
+   [Linux DMA-BUF exchange rules](https://docs.kernel.org/userspace-api/dma-buf-alloc-exchange.html)
+   and preserve explicit linear as zero. Allocate a separate BO for the
+   implicit test. Dropping the modifier on an explicitly allocated BO
+   invalidates the experiment.
+3. **Separate registration from scanout.** [nvdriver can register an FB](https://github.com/nvdriver/nvdriver/blob/2cef8910ff05d82c671f9ec2a82ccf5faff56442/kernel-open/nvidia-drm/nvidia_rs_drm.c#L3501-L3517)
+   even when its physical engine cannot scan out a scatterlist with multiple
+   DMA segments. Hermes-KMS passes the original DMA-BUF back to the consumer.
+   Imposing the same physical restriction here would lose viable imports.
+   Record PRIME import, ADDFB2, the actual commit and consumer pixels separately.
+
+Record the loaded kernel module and GPU PCI address with each result.
+[nvdriver can also report `nvidia-drm`](https://github.com/nvdriver/nvdriver/blob/2cef8910ff05d82c671f9ec2a82ccf5faff56442/kernel-open/nvidia-drm/nvidia_rs_drm.c#L103-L106)
+to DRM clients. A driver name alone is insufficient to identify the stack.
+
 ## Reader contract
 
 Check `HERMES_KMS_CAP_FRAME_ORIGIN` in GET_CAPS. UAPI 20 uses capability bit
@@ -83,6 +122,25 @@ probe=tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test
 tools/hermes-import-cache-check/hermes-import-cache-check --gpu "$gpu"
 ```
 
+For a controlled comparison, copy one value from **GBM single-plane ARGB8888**
+into `mod`. The union printed at the end can include 10-bit-only layouts.
+Keep the dimensions, GPU and format fixed. These cache checks leave the
+desktop alone.
+
+```sh
+cache=tools/hermes-import-cache-check/hermes-import-cache-check
+for layout in linear implicit "${mod:?set mod to an advertised ARGB8888 hex value}"; do
+    "$cache" --gpu "$gpu" --modifiers "$layout"
+done
+```
+
+On the dedicated test card in step 2, repeat with `--modifiers "$mod"`
+and `--modifiers implicit`. Exact mode tests what the virtual driver accepts
+even outside its advertised list. Compare with `--modifiers plane` to see
+what the compositor could negotiate. If the exact cache test fails, isolate
+GBM/EGL first. If both probes pass but KWin reports a local BO, investigate
+the compositor's allocation and fallback decision before changing the encoder.
+
 1. Compare GBM allocations with the primary plane for each required fourcc.
    A zero intersection rules out that explicit path. The proposed extras
    are a union across formats. Test the encoder before using any of them.
@@ -104,6 +162,9 @@ tools/hermes-import-cache-check/hermes-import-cache-check --gpu "$gpu"
    VRAM use before and after. Keep the fallback until these tests pass.
 
 The VM regression covers implicit import, explicit linear re-registration of
-the same DMA-BUF, then a switch to local storage. A Radeon RX 6700 XT control
-run at 2560×1440 found 117/117 current cached samples and 117/117 correct
-fresh imports across three buffers. Neither test validates live NVIDIA capture.
+the same DMA-BUF, then a switch to local storage. On a Radeon RX 6700 XT
+at 2560×1440, default EGL selection used two memory planes. The three
+single-plane tiled modifiers, explicit linear and implicit allocation each
+gave 117/117 current cached samples and 117/117 correct fresh imports across
+three buffers. The control checks cross-process GL sampling. NVIDIA GPU
+residency, compositor behavior and NVENC still require a separate hardware run.

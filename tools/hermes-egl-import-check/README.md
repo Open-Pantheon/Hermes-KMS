@@ -25,6 +25,11 @@ from <exporter>` for a PRIME import, `Hermes-KMS dumb buffer` for the
 driver's own system-memory buffer. That tells a linear GPU-origin scanout from
 a dumb buffer, which the modifier alone cannot.
 
+Explicit layouts, including linear, require EGL DMA-BUF modifier support.
+Only an implicit layout (`DRM_FORMAT_MOD_INVALID`) omits both modifier
+attributes. Compare the [producer and cache tests](../../docs/nvidia.md#reproduce-on-a-dedicated-session)
+with the same allocation mode.
+
 The tool follows the driver's synchronization contract: a successful
 ACQUIRE_FRAME only means the frame was exported, so the checker waits on the
 returned sync file (the framebuffer's write fence) before reading anything,

@@ -22,9 +22,11 @@ would make cached images stale, so this has to be measured per driver.
 No Hermes-KMS card or compositor is involved:
 
 1. The tool forks before touching EGL. The **child** opens `--gpu`, allocates
-   `--buffers` modified GBM BOs (any renderable layout, or linear with
-   `--modifiers linear`) and sends their DMA-BUFs to the parent over a
-   socket (`SCM_RIGHTS`).
+   `--buffers` GBM BOs and sends their DMA-BUFs to the parent over a socket
+   (`SCM_RIGHTS`). The default `--modifiers egl` lets GBM pick a renderable
+   layout. Use `linear` or an exact hexadecimal token to constrain it.
+   `implicit` uses plain GBM allocation and omits modifier attributes for
+   every EGL import, including the producer's render target.
 2. For every round and buffer, the parent asks the child to render the
    `hermes-gpu-scanout-test` shader pattern with a new seed into that buffer.
    The child finishes the work (`glFinish`) before acknowledging.
@@ -52,11 +54,18 @@ whether the driver retains memory per import.
 make tools/hermes-import-cache-check/hermes-import-cache-check
 tools/hermes-import-cache-check/hermes-import-cache-check --gpu /dev/dri/renderDN
 tools/hermes-import-cache-check/hermes-import-cache-check --gpu /dev/dri/renderDN --modifiers linear
+tools/hermes-import-cache-check/hermes-import-cache-check --gpu /dev/dri/renderDN --modifiers implicit
 tools/hermes-import-cache-check/hermes-import-cache-check --gpu /dev/dri/renderDN --churn 2000
 ```
 
+For a comparable scanout test, take an exact `0x...` value from the
+[single-plane ARGB8888 list](../hermes-gpu-scanout-test/README.md#which-layout-and-what-a-compositor-could-choose)
+at the same resolution. Use `--modifiers` with that value on both tools.
+Default EGL selection can pick a different layout with auxiliary planes.
+
 Needs libdrm, GBM with `gbm_bo_create_with_modifiers2`, EGL with GBM,
-surfaceless/no-config contexts and DMA-BUF modifier import, and desktop GL
+surfaceless/no-config contexts and DMA-BUF import (including the modifier
+extension for explicit layouts), and desktop GL
 3.3. Non-NVIDIA GPUs are rejected unless `--allow-other-gpu` is given (useful
 as a control on AMD/Intel); software rasterizers are always rejected. The
 default 2560x1440 frame is larger than the 2 MiB boundary of the known NVIDIA

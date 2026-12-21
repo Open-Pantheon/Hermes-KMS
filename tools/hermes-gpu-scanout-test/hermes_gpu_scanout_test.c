@@ -24,7 +24,7 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include "../hermes_session.h"
-#include "modifiers.h"
+#include "gpu_buffer.h"
 #include "../hermes_nvidia_version.h"
 #include "pattern.h"
 
@@ -36,27 +36,6 @@
 #define SEED HERMES_GPU_PATTERN_SEED
 static volatile sig_atomic_t interrupted;
 static void stop(int sig) { interrupted = sig; }
-
-/*
- * Where the allocation's candidate modifiers come from:
- *   egl    every layout the GPU can render into (the original experiment);
- *   plane  those also in the Hermes-KMS primary plane's IN_FORMATS, which is
- *          what KWin's dma-buf multi-GPU import can choose from;
- *   linear linear only, what KWin can choose under the default plane list.
- */
-enum modifier_source { MODIFIERS_EGL, MODIFIERS_PLANE, MODIFIERS_LINEAR };
-
-struct modifier_list {
-	uint64_t *mods;
-	size_t count;
-};
-
-static void modifier_list_free(struct modifier_list *list)
-{
-	free(list->mods);
-	list->mods = NULL;
-	list->count = 0;
-}
 
 struct gpu {
 	struct gbm_device *gbm;
@@ -102,7 +81,7 @@ static void usage(FILE *f, const char *name)
 		"  --hold-seconds N       retain static scanout for 0..3600 seconds\n"
 		"  --session-file PATH    publish mode-0600 capture credential during hold\n"
 		"  --modifiers SRC        allocate from egl (default), plane (GPU layouts the\n"
-		"                         card's IN_FORMATS lists, as KWin would) or linear\n"
+		"                         card's IN_FORMATS lists), linear, 0xHEX or implicit\n"
 		"  --list-modifiers       print GPU/plane layouts and a scanout_modifiers=\n"
 		"                         value, then exit without touching any output\n"
 		"  --allow-other-gpu      permit a non-NVIDIA hardware control test\n"
@@ -240,26 +219,10 @@ static int render_pattern(struct gpu *g, uint32_t w, uint32_t h)
 static int import_image(struct gpu *g, int slot, uint32_t w, uint32_t h,
 	const int fd[4])
 {
-	static const EGLint keys[4][5] = {
-		{EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT,
-		 EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT},
-		{EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT,
-		 EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT},
-		{EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT,
-		 EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT},
-		{EGL_DMA_BUF_PLANE3_FD_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT,
-		 EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT}
-	};
-	EGLint a[48] = {EGL_WIDTH, (EGLint)w, EGL_HEIGHT, (EGLint)h,
-		EGL_LINUX_DRM_FOURCC_EXT, FORMAT};
-	size_t n = 6;
-	for (unsigned int i = 0; i < g->planes; i++) {
-		if (g->pitch[i] > INT_MAX || g->offset[i] > INT_MAX) return -1;
-		EGLint values[5] = {fd[i], (EGLint)g->offset[i], (EGLint)g->pitch[i],
-			(EGLint)(uint32_t)g->modifier, (EGLint)(uint32_t)(g->modifier >> 32)};
-		for (unsigned int k = 0; k < 5; k++) { a[n++] = keys[i][k]; a[n++] = values[k]; }
-	}
-	a[n] = EGL_NONE;
+	EGLint a[HERMES_EGL_ATTRS];
+
+	if (!dma_buf_attributes(a, w, h, FORMAT, fd, g->pitch, g->offset, g->planes, g->modifier))
+		return -1;
 	g->image[slot] = g->create_image(g->display, EGL_NO_CONTEXT,
 		EGL_LINUX_DMA_BUF_EXT, NULL, a);
 	if (g->image[slot] == EGL_NO_IMAGE_KHR) {
@@ -293,7 +256,7 @@ static int import_image(struct gpu *g, int slot, uint32_t w, uint32_t h,
 
 static int cleanup_gpu(struct gpu *g);
 
-static int init_egl(struct gpu *g, int fd, int allow_other)
+static int init_egl(struct gpu *g, int fd, int allow_other, bool implicit)
 {
 	drmVersionPtr version = drmGetVersion(fd);
 	int nvidia = version && version->name && strcmp(version->name, "nvidia-drm") == 0;
@@ -308,7 +271,8 @@ static int init_egl(struct gpu *g, int fd, int allow_other)
 	g->display = get_display(EGL_PLATFORM_GBM_KHR, g->gbm, NULL);
 	if (g->display == EGL_NO_DISPLAY || !eglInitialize(g->display, NULL, NULL)) return -1;
 	const char *extensions = eglQueryString(g->display, EGL_EXTENSIONS);
-	if (!has_extension(extensions, "EGL_EXT_image_dma_buf_import_modifiers") ||
+	if (!has_extension(extensions, implicit ? "EGL_EXT_image_dma_buf_import" :
+			   "EGL_EXT_image_dma_buf_import_modifiers") ||
 	    !has_extension(extensions, "EGL_KHR_no_config_context") ||
 	    !has_extension(extensions, "EGL_KHR_surfaceless_context")) return -1;
 	g->create_image = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
@@ -327,62 +291,19 @@ static int init_egl(struct gpu *g, int fd, int allow_other)
 	return 0;
 }
 
-/*
- * The GPU's modifiers for `format`, split the way compositors use them:
- * renderable layouts can be EGL render targets, external-only ones can only
- * be sampled through GL_TEXTURE_EXTERNAL_OES. INVALID is never listed.
- */
-static int query_render_modifiers(struct gpu *g, uint32_t format,
-	struct modifier_list *renderable, struct modifier_list *external_only)
-{
-	PFNEGLQUERYDMABUFMODIFIERSEXTPROC query =
-		(PFNEGLQUERYDMABUFMODIFIERSEXTPROC)eglGetProcAddress("eglQueryDmaBufModifiersEXT");
-	EGLint count = 0, returned = 0;
-	int result = -1;
-
-	renderable->mods = NULL; renderable->count = 0;
-	if (external_only) { external_only->mods = NULL; external_only->count = 0; }
-	if (!query || !query(g->display, (EGLint)format, 0, NULL, NULL, &count) ||
-	    count < 1 || count > 4096) return -1;
-	EGLuint64KHR *mods = calloc((size_t)count, sizeof(*mods));
-	EGLBoolean *external = calloc((size_t)count, sizeof(*external));
-	renderable->mods = calloc((size_t)count, sizeof(*renderable->mods));
-	if (external_only) external_only->mods = calloc((size_t)count, sizeof(*external_only->mods));
-	if (mods && external && renderable->mods && (!external_only || external_only->mods) &&
-	    query(g->display, (EGLint)format, count, mods, external, &returned) &&
-	    returned > 0 && returned <= count) {
-		for (int i = 0; i < returned; i++) {
-			if (mods[i] == DRM_FORMAT_MOD_INVALID) continue;
-			if (!external[i]) renderable->mods[renderable->count++] = mods[i];
-			else if (external_only) external_only->mods[external_only->count++] = mods[i];
-		}
-		result = 0;
-	}
-	free(mods); free(external);
-	if (result) {
-		modifier_list_free(renderable);
-		if (external_only) modifier_list_free(external_only);
-	}
-	return result;
-}
-
-static int allocate_bo(struct gpu *g, uint32_t w, uint32_t h, const struct modifier_list *candidates)
+static int allocate_bo(struct gpu *g, uint32_t w, uint32_t h,
+		       const struct modifier_list *candidates, bool implicit)
 {
 	char text[192];
 
-	if (!candidates->count) { fprintf(stderr, "FAIL: no candidate modifiers to allocate from\n"); return -1; }
-	g->bo = gbm_bo_create_with_modifiers2(g->gbm, w, h, FORMAT, candidates->mods,
-		(unsigned int)candidates->count, GBM_BO_USE_RENDERING);
-	if (!g->bo) { fprintf(stderr, "FAIL: no explicitly modified, renderable GBM BO\n"); return -1; }
+	g->bo = allocate_render_bo(g->gbm, w, h, FORMAT, candidates, implicit, &g->modifier);
+	if (!g->bo) {
+		fprintf(stderr, "FAIL: GBM render allocation\n");
+		return -1;
+	}
 	int planes = gbm_bo_get_plane_count(g->bo);
 	if (planes < 1 || planes > 4) return -1;
 	g->planes = (unsigned int)planes;
-	g->modifier = gbm_bo_get_modifier(g->bo);
-	if (g->modifier == DRM_FORMAT_MOD_INVALID) return -1;
-	if (!hermes_mod_contains(candidates->mods, candidates->count, g->modifier)) {
-		fprintf(stderr, "FAIL: GBM chose modifier 0x%016" PRIx64 " outside the candidates\n", g->modifier);
-		return -1;
-	}
 	hermes_mod_describe(g->modifier, text, sizeof(text));
 	printf("GPU-origin BO: %ux%u ARGB8888 modifier=0x%016" PRIx64 " (%s) planes=%u\n",
 		w, h, g->modifier, text, g->planes);
@@ -396,63 +317,33 @@ static int allocate_bo(struct gpu *g, uint32_t w, uint32_t h, const struct modif
 	return import_image(g, 0, w, h, g->fd);
 }
 
-/*
- * The candidate modifiers for `source`, printed. For `plane` an empty
- * intersection is the finding itself: KWin's dma-buf import would find no
- * common layout and fall back to a CPU copy into a dumb buffer.
- */
-static int choose_candidates(struct gpu *g, int card, enum modifier_source source,
-	struct modifier_list *candidates)
+/* Only the plane experiment constrains the producer to IN_FORMATS. */
+static int choose_candidates(struct gpu *g, int card, struct modifier_request request,
+			     struct modifier_list *candidates)
 {
-	struct modifier_list renderable = {0}, plane = {0};
-	int result = -1;
+	struct modifier_list plane = {0};
 
-	candidates->mods = NULL; candidates->count = 0;
-	if (query_render_modifiers(g, FORMAT, &renderable, NULL)) {
-		fprintf(stderr, "FAIL: eglQueryDmaBufModifiersEXT(ARGB8888)\n");
+	if (render_candidates(g->display, FORMAT, request, candidates))
 		return -1;
-	}
-	print_modifiers("GPU renderable ARGB8888 modifiers", renderable.mods, renderable.count);
-	switch (source) {
-	case MODIFIERS_EGL:
-		*candidates = renderable;
-		renderable.mods = NULL;
-		result = candidates->count ? 0 : -1;
-		break;
-	case MODIFIERS_PLANE:
+	if (request.source == MODIFIERS_PLANE) {
 		if (read_plane_modifiers(card, FORMAT, &plane)) {
 			fprintf(stderr, "FAIL: cannot read the Hermes-KMS primary plane's IN_FORMATS\n");
-			break;
+			return -1;
 		}
+		print_modifiers("GPU renderable ARGB8888 modifiers", candidates->mods, candidates->count);
 		print_modifiers("Hermes-KMS plane IN_FORMATS (ARGB8888)", plane.mods, plane.count);
-		candidates->mods = calloc(renderable.count + 1, sizeof(*candidates->mods));
-		if (!candidates->mods) break;
-		candidates->count = hermes_mod_intersect(renderable.mods, renderable.count,
-			plane.mods, plane.count, candidates->mods, renderable.count, NULL);
-		if (!candidates->count)
-			fprintf(stderr, "FAIL: no layout is both renderable here and advertised by the plane;\n"
-				"      no direct scanout candidate for this format\n");
-		result = candidates->count ? 0 : -1;
-		break;
-	case MODIFIERS_LINEAR:
-		if (!hermes_mod_contains(renderable.mods, renderable.count, DRM_FORMAT_MOD_LINEAR)) {
-			fprintf(stderr, "FAIL: this GPU cannot render into linear ARGB8888 through EGL\n");
-			break;
+		/* The result is a subsequence. Compact in place. */
+		candidates->count = hermes_mod_intersect(candidates->mods, candidates->count,
+			plane.mods, plane.count, candidates->mods, candidates->count, NULL);
+		modifier_list_free(&plane);
+		if (!candidates->count) {
+			fprintf(stderr, "FAIL: no renderable layout advertised by the plane\n");
+			return -1;
 		}
-		candidates->mods = calloc(1, sizeof(*candidates->mods));
-		if (!candidates->mods) break;
-		candidates->mods[0] = DRM_FORMAT_MOD_LINEAR;
-		candidates->count = 1;
-		result = 0;
-		break;
 	}
-	if (!result)
+	if (request.source != MODIFIERS_IMPLICIT)
 		print_modifiers("allocation candidates", candidates->mods, candidates->count);
-	else
-		modifier_list_free(candidates);
-	modifier_list_free(&renderable);
-	modifier_list_free(&plane);
-	return result;
+	return 0;
 }
 
 static bool can_allocate(struct gpu *g, uint32_t w, uint32_t h,
@@ -500,13 +391,13 @@ static int list_modifiers(const char *card_path, const char *gpu_path, int allow
 		}
 	}
 	gpu_fd = open(gpu_path, O_RDWR | O_CLOEXEC);
-	if (gpu_fd < 0 || drmGetNodeTypeFromFd(gpu_fd) != DRM_NODE_RENDER || init_egl(&g, gpu_fd, allow_other)) {
+	if (gpu_fd < 0 || drmGetNodeTypeFromFd(gpu_fd) != DRM_NODE_RENDER || init_egl(&g, gpu_fd, allow_other, false)) {
 		fprintf(stderr, "FAIL: EGL/GL setup on %s\n", gpu_path);
 		goto out;
 	}
 	for (size_t f = 0; f < sizeof(formats) / sizeof(formats[0]); f++) {
 		struct modifier_list renderable = {0}, external = {0}, plane = {0};
-		if (query_render_modifiers(&g, formats[f].format, &renderable, &external)) {
+		if (query_render_modifiers(g.display, formats[f].format, &renderable, &external)) {
 			printf("%s: not importable on this GPU\n", formats[f].name);
 			continue;
 		}
@@ -547,9 +438,15 @@ static int list_modifiers(const char *card_path, const char *gpu_path, int allow
 		fprintf(stderr, "FAIL: no supported single-plane GBM allocations at %ux%u\n", w, h);
 		goto out;
 	}
+	for (size_t i = 0; i < suggestion_count; i++) {
+		if (hermes_mod_vendor(suggestion_input[i]) == HERMES_MOD_VENDOR_NVIDIA) {
+			printf("NVIDIA suggestions use uncompressed block-linear layouts with 1 to 32 GOBs.\n");
+			break;
+		}
+	}
 	size_t count = hermes_mod_suggest_scanout(suggestion_input, suggestion_count, suggested, &dropped);
 	if (!count) {
-		printf("\nNo extra single-plane layouts passed the allocation probe.\n");
+		printf("\nNo additional layouts recommended for the starting profile.\n");
 	} else {
 		printf("\nSuggested Hermes-KMS parameter (%zu extra layout%s%s):\n  scanout_modifiers=",
 			count, count == 1 ? "" : "s", dropped ? ", truncated to the kernel limit" : "");
@@ -618,7 +515,7 @@ int main(int argc, char **argv)
 	const char *card_path = NULL, *gpu_path = NULL, *session_path = NULL;
 	uint32_t w = 2560, h = 1440, hold = 0;
 	int allow_other = 0, list = 0, opt;
-	enum modifier_source source = MODIFIERS_EGL;
+	struct modifier_request request = {0};
 	static const struct option options[] = {
 		{"device", required_argument, NULL, 'd'}, {"gpu", required_argument, NULL, 'g'},
 		{"width", required_argument, NULL, 'w'}, {"height", required_argument, NULL, 'h'},
@@ -637,17 +534,14 @@ int main(int argc, char **argv)
 		case 'a': allow_other = 1; break;
 		case 'l': list = 1; break;
 		case 'm':
-			if (!strcmp(optarg, "egl")) source = MODIFIERS_EGL;
-			else if (!strcmp(optarg, "plane")) source = MODIFIERS_PLANE;
-			else if (!strcmp(optarg, "linear")) source = MODIFIERS_LINEAR;
-			else goto invalid;
+			if (!hermes_mod_parse(optarg, true, &request)) goto invalid;
 			break;
 		case '?': if (!strcmp(argv[optind - 1], "--help")) { usage(stdout, argv[0]); return 0; } goto invalid;
 		default: goto invalid;
 		}
 	}
 	if (list) {
-		if (!gpu_path || optind != argc || session_path || hold || source != MODIFIERS_EGL)
+		if (!gpu_path || optind != argc || session_path || hold || request.source != MODIFIERS_EGL)
 			goto invalid;
 		hermes_nvidia_print_version(stdout);
 		return list_modifiers(card_path, gpu_path, allow_other, w, h);
@@ -686,11 +580,17 @@ int main(int argc, char **argv)
 		HERMES_KMS_STATUS_SCANOUT_ACTIVE | HERMES_KMS_STATUS_FRAME_VALID))) {
 		fprintf(stderr, "FAIL: card is not idle; no output changed\n"); goto out;
 	}
+	bool implicit = request.source == MODIFIERS_IMPLICIT;
+	if (implicit && !(caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN)) {
+		fprintf(stderr, "FAIL: implicit scanout requires CAP_FRAME_ORIGIN\n");
+		goto out;
+	}
 	// Finish GPU setup before publishing any connected output.
 	gpu_fd = open(gpu_path, O_RDWR | O_CLOEXEC);
 	if (gpu_fd < 0 || drmGetNodeTypeFromFd(gpu_fd) != DRM_NODE_RENDER ||
-	    init_egl(&g, gpu_fd, allow_other) || choose_candidates(&g, card, source, &candidates) ||
-	    allocate_bo(&g, w, h, &candidates) || render_pattern(&g, w, h)) goto out;
+	    init_egl(&g, gpu_fd, allow_other, implicit) ||
+	    choose_candidates(&g, card, request, &candidates) ||
+	    allocate_bo(&g, w, h, &candidates, implicit) || render_pattern(&g, w, h)) goto out;
 	glGenTextures(1, &g.tex[2]);
 	glBindTexture(GL_TEXTURE_2D, g.tex[2]);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
@@ -699,11 +599,24 @@ int main(int argc, char **argv)
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g.tex[2], 0);
 	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE || verify_pixels(&g, 0, w, h)) goto out;
 	for (unsigned int i = 0; i < g.planes; i++)
-		if (drmPrimeFDToHandle(card, g.fd[i], &handles[i])) goto out;
-	uint64_t modifiers[4] = {0};
-	for (unsigned int i = 0; i < g.planes; i++) modifiers[i] = g.modifier;
-	if (drmModeAddFB2WithModifiers(card, w, h, FORMAT, handles, g.pitch, g.offset,
-		modifiers, &fb, DRM_MODE_FB_MODIFIERS)) goto out;
+		if (drmPrimeFDToHandle(card, g.fd[i], &handles[i])) {
+			perror("FAIL: PRIME import into Hermes-KMS");
+			goto out;
+		}
+	if (g.modifier == DRM_FORMAT_MOD_INVALID) {
+		if (drmModeAddFB2(card, w, h, FORMAT, handles, g.pitch, g.offset, &fb, 0)) {
+			perror("FAIL: implicit ADDFB2");
+			goto out;
+		}
+	} else {
+		uint64_t modifiers[4] = {0};
+		for (unsigned int i = 0; i < g.planes; i++) modifiers[i] = g.modifier;
+		if (drmModeAddFB2WithModifiers(card, w, h, FORMAT, handles, g.pitch, g.offset,
+			modifiers, &fb, DRM_MODE_FB_MODIFIERS)) {
+			perror("FAIL: explicit ADDFB2");
+			goto out;
+		}
+	}
 	if (interrupted || ioctl(card, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &output)) goto out;
 	owned = 1;
 	if (ioctl(card, DRM_IOCTL_HERMES_KMS_GET_STATUS, &status)) goto out;
@@ -713,7 +626,14 @@ int main(int argc, char **argv)
 	for (int i = 0; i < connector->count_modes; i++)
 		if (connector->modes[i].hdisplay == w && connector->modes[i].vdisplay == h &&
 		    connector->modes[i].vrefresh == 60) { mode = &connector->modes[i]; break; }
-	if (!mode || drmModeSetCrtc(card, status.crtc_id, fb, 0, 0, &status.connector_id, 1, mode)) goto out;
+	if (!mode) {
+		fprintf(stderr, "FAIL: requested 60 Hz mode unavailable\n");
+		goto out;
+	}
+	if (drmModeSetCrtc(card, status.crtc_id, fb, 0, 0, &status.connector_id, 1, mode)) {
+		perror("FAIL: scanout rejected after successful ADDFB2");
+		goto out;
+	}
 	scanout = 1;
 	if (hermes_session_get_owner_token(card, &credentials)) goto out;
 	render = hermes_session_open_bound_render_credentials(&credentials, NULL, 0, NULL);

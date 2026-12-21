@@ -45,7 +45,7 @@
 #include <EGL/eglext.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
-#include "../hermes-gpu-scanout-test/modifiers.h"
+#include "../hermes-gpu-scanout-test/gpu_buffer.h"
 #include "../hermes_nvidia_version.h"
 #include "../hermes-gpu-scanout-test/pattern.h"
 
@@ -71,7 +71,8 @@ struct command {
 struct options {
 	const char *gpu_path;
 	uint32_t buffers, rounds, width, height, churn;
-	bool linear, allow_other, fresh;
+	struct modifier_request request;
+	bool allow_other, fresh;
 };
 
 struct egl {
@@ -142,7 +143,7 @@ static void usage(FILE *f, const char *name)
 		"  --buffers N        producer buffers kept imported, 1..%u (default 3)\n"
 		"  --rounds N         renders per buffer, 2..10000 (default 40)\n"
 		"  --width N --height N  default 2560x1440 (beyond the 2 MiB boundary)\n"
-		"  --modifiers SRC    egl (default: any renderable layout) or linear\n"
+		"  --modifiers SRC    egl (default), linear, 0xHEX or implicit\n"
 		"  --no-fresh         skip the fresh-import comparison\n"
 		"  --churn N          afterwards, import/sample/destroy one buffer N times\n"
 		"                     (the per-frame pattern); watch the GPU's memory use\n"
@@ -152,7 +153,7 @@ static void usage(FILE *f, const char *name)
 		name, MAX_BUFFERS);
 }
 
-static int init_egl(struct egl *e, int fd, bool allow_other, bool quiet)
+static int init_egl(struct egl *e, int fd, const struct options *o, bool quiet)
 {
 	drmVersionPtr version = drmGetVersion(fd);
 	bool nvidia = version && version->name && !strcmp(version->name, "nvidia-drm");
@@ -161,7 +162,7 @@ static int init_egl(struct egl *e, int fd, bool allow_other, bool quiet)
 		printf("GPU DRM driver: %s\n", version && version->name ? version->name : "unknown");
 	if (version)
 		drmFreeVersion(version);
-	if (!nvidia && !allow_other) {
+	if (!nvidia && !o->allow_other) {
 		fprintf(stderr, "FAIL: GPU is not nvidia-drm (use --allow-other-gpu for a control run)\n");
 		return -1;
 	}
@@ -176,10 +177,11 @@ static int init_egl(struct egl *e, int fd, bool allow_other, bool quiet)
 	if (e->display == EGL_NO_DISPLAY || !eglInitialize(e->display, NULL, NULL))
 		return -1;
 	const char *extensions = eglQueryString(e->display, EGL_EXTENSIONS);
-	if (!has_extension(extensions, "EGL_EXT_image_dma_buf_import_modifiers") ||
+	if (!has_extension(extensions, o->request.source == MODIFIERS_IMPLICIT ?
+			   "EGL_EXT_image_dma_buf_import" : "EGL_EXT_image_dma_buf_import_modifiers") ||
 	    !has_extension(extensions, "EGL_KHR_no_config_context") ||
 	    !has_extension(extensions, "EGL_KHR_surfaceless_context")) {
-		fprintf(stderr, "FAIL: EGL lacks dma-buf modifiers, no-config or surfaceless contexts\n");
+		fprintf(stderr, "FAIL: EGL lacks the required DMA-BUF import support, no-config or surfaceless contexts\n");
 		return -1;
 	}
 	e->create_image = (PFNEGLCREATEIMAGEKHRPROC)eglGetProcAddress("eglCreateImageKHR");
@@ -197,9 +199,9 @@ static int init_egl(struct egl *e, int fd, bool allow_other, bool quiet)
 	if (!quiet)
 		printf("GL vendor: %s; renderer: %s\n", vendor ? vendor : "unknown",
 		       renderer ? renderer : "unknown");
-	if (!vendor || !renderer || (!allow_other && !strstr(vendor, "NVIDIA")) ||
+	if (!vendor || !renderer || (!o->allow_other && !strstr(vendor, "NVIDIA")) ||
 	    strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe")) {
-		fprintf(stderr, "FAIL: not a hardware%s GL renderer\n", allow_other ? "" : " NVIDIA");
+		fprintf(stderr, "FAIL: not a hardware%s GL renderer\n", o->allow_other ? "" : " NVIDIA");
 		return -1;
 	}
 	return 0;
@@ -227,32 +229,12 @@ static int import_buffer(struct egl *e, struct import *out, uint32_t w, uint32_t
 			 const int *fds, const uint32_t *pitch, const uint32_t *offset,
 			 uint32_t planes, uint64_t modifier)
 {
-	static const EGLint keys[MAX_PLANES][5] = {
-		{EGL_DMA_BUF_PLANE0_FD_EXT, EGL_DMA_BUF_PLANE0_OFFSET_EXT, EGL_DMA_BUF_PLANE0_PITCH_EXT,
-		 EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT},
-		{EGL_DMA_BUF_PLANE1_FD_EXT, EGL_DMA_BUF_PLANE1_OFFSET_EXT, EGL_DMA_BUF_PLANE1_PITCH_EXT,
-		 EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT},
-		{EGL_DMA_BUF_PLANE2_FD_EXT, EGL_DMA_BUF_PLANE2_OFFSET_EXT, EGL_DMA_BUF_PLANE2_PITCH_EXT,
-		 EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT},
-		{EGL_DMA_BUF_PLANE3_FD_EXT, EGL_DMA_BUF_PLANE3_OFFSET_EXT, EGL_DMA_BUF_PLANE3_PITCH_EXT,
-		 EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT, EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT},
-	};
-	EGLint a[48] = {EGL_WIDTH, (EGLint)w, EGL_HEIGHT, (EGLint)h, EGL_LINUX_DRM_FOURCC_EXT, FORMAT};
-	size_t n = 6;
+	EGLint a[HERMES_EGL_ATTRS];
 
 	memset(out, 0, sizeof(*out));
 	out->image = EGL_NO_IMAGE_KHR;
-	for (uint32_t i = 0; i < planes; i++) {
-		if (pitch[i] > INT_MAX || offset[i] > INT_MAX)
-			return -1;
-		const EGLint values[5] = {fds[i], (EGLint)offset[i], (EGLint)pitch[i],
-			(EGLint)(uint32_t)modifier, (EGLint)(uint32_t)(modifier >> 32)};
-		for (unsigned int k = 0; k < 5; k++) {
-			a[n++] = keys[i][k];
-			a[n++] = values[k];
-		}
-	}
-	a[n] = EGL_NONE;
+	if (!dma_buf_attributes(a, w, h, FORMAT, fds, pitch, offset, planes, modifier))
+		return -1;
 	out->image = e->create_image(e->display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, a);
 	if (out->image == EGL_NO_IMAGE_KHR) {
 		fprintf(stderr, "FAIL: eglCreateImage: 0x%x\n", eglGetError());
@@ -394,41 +376,25 @@ static int run_producer(int sock, const struct options *o)
 	}
 	gpu_fd = open(o->gpu_path, O_RDWR | O_CLOEXEC);
 	if (gpu_fd < 0 || drmGetNodeTypeFromFd(gpu_fd) != DRM_NODE_RENDER ||
-	    init_egl(&e, gpu_fd, o->allow_other, true))
+	    init_egl(&e, gpu_fd, o, true))
 		goto out;
 
-	/* Renderable candidates, as the scanout experiment allocates them. */
-	PFNEGLQUERYDMABUFMODIFIERSEXTPROC query =
-		(PFNEGLQUERYDMABUFMODIFIERSEXTPROC)eglGetProcAddress("eglQueryDmaBufModifiersEXT");
-	EGLint count = 0, returned = 0;
-	if (!query || !query(e.display, FORMAT, 0, NULL, NULL, &count) || count < 1 || count > 4096)
+	struct modifier_list candidates = {0};
+	bool implicit = o->request.source == MODIFIERS_IMPLICIT;
+
+	if (render_candidates(e.display, FORMAT, o->request, &candidates))
 		goto out;
-	EGLuint64KHR *mods = calloc((size_t)count, sizeof(*mods));
-	EGLBoolean *external = calloc((size_t)count, sizeof(*external));
-	uint64_t *candidates = calloc((size_t)count, sizeof(*candidates));
-	size_t ncandidates = 0;
-	if (mods && external && candidates &&
-	    query(e.display, FORMAT, count, mods, external, &returned) && returned > 0 && returned <= count)
-		for (EGLint i = 0; i < returned; i++)
-			if (!external[i] && mods[i] != DRM_FORMAT_MOD_INVALID &&
-			    (!o->linear || mods[i] == DRM_FORMAT_MOD_LINEAR))
-				candidates[ncandidates++] = mods[i];
-	free(mods);
-	free(external);
-	if (!ncandidates) {
-		fprintf(stderr, "FAIL: no renderable %s ARGB8888 layout on this GPU\n", o->linear ? "linear" : "modified");
-		free(candidates);
-		goto out;
-	}
 	for (uint32_t b = 0; b < o->buffers; b++) {
-		bo[b] = gbm_bo_create_with_modifiers2(e.gbm, o->width, o->height, FORMAT, candidates,
-			(unsigned int)ncandidates, GBM_BO_USE_RENDERING);
-		if (!bo[b])
+		uint64_t modifier;
+
+		bo[b] = allocate_render_bo(e.gbm, o->width, o->height, FORMAT, &candidates,
+					   implicit, &modifier);
+		if (!bo[b]) {
+			fprintf(stderr, "FAIL: GBM render allocation for buffer %u\n", b);
 			break;
+		}
 		int planes = gbm_bo_get_plane_count(bo[b]);
-		uint64_t modifier = gbm_bo_get_modifier(bo[b]);
 		if (planes < 1 || planes > (int)MAX_PLANES ||
-		    !hermes_mod_contains(candidates, ncandidates, modifier) ||
 		    (b && ((uint32_t)planes != hello.planes || modifier != hello.modifier))) {
 			fprintf(stderr, "FAIL: buffer %u layout differs from buffer 0 or is unusable\n", b);
 			gbm_bo_destroy(bo[b]);
@@ -451,7 +417,7 @@ static int run_producer(int sock, const struct options *o)
 			break;
 		imported++;
 	}
-	free(candidates);
+	modifier_list_free(&candidates);
 	if (imported != o->buffers)
 		goto out;
 	program = pattern_program();
@@ -624,9 +590,7 @@ int main(int argc, char **argv)
 		case 'n': o.fresh = false; break;
 		case 'a': o.allow_other = true; break;
 		case 'm':
-			if (!strcmp(optarg, "egl")) o.linear = false;
-			else if (!strcmp(optarg, "linear")) o.linear = true;
-			else goto invalid;
+			if (!hermes_mod_parse(optarg, false, &o.request)) goto invalid;
 			break;
 		case '?':
 			if (!strcmp(argv[optind - 1], "--help")) { usage(stdout, argv[0]); return 0; }
@@ -697,7 +661,7 @@ int main(int argc, char **argv)
 	       hello.buffers, hello.width, hello.height, hello.modifier, text, hello.planes);
 
 	gpu_fd = open(o.gpu_path, O_RDWR | O_CLOEXEC);
-	if (gpu_fd < 0 || init_egl(&e, gpu_fd, o.allow_other, false))
+	if (gpu_fd < 0 || init_egl(&e, gpu_fd, &o, false))
 		goto out;
 	glGenTextures(1, &target_tex);
 	glBindTexture(GL_TEXTURE_2D, target_tex);

@@ -19,6 +19,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define HERMES_MOD_LINEAR UINT64_C(0)
@@ -26,6 +27,43 @@
 #define HERMES_MOD_VENDOR_NVIDIA 0x03u
 /* Kernel limit for the scanout_modifiers= module parameter. */
 #define HERMES_MAX_EXTRA_SCANOUT_MODIFIERS 15u
+
+enum modifier_source {
+	MODIFIERS_EGL, MODIFIERS_PLANE, MODIFIERS_EXACT, MODIFIERS_IMPLICIT
+};
+
+struct modifier_request {
+	enum modifier_source source;
+	uint64_t value;
+};
+
+/* A numeric token always means an explicit layout, including zero. */
+static inline bool hermes_mod_parse(const char *arg, bool allow_plane,
+				    struct modifier_request *request)
+{
+	struct modifier_request r = { .source = MODIFIERS_EGL };
+
+	if (!strcmp(arg, "implicit"))
+		r.source = MODIFIERS_IMPLICIT;
+	else if (allow_plane && !strcmp(arg, "plane"))
+		r.source = MODIFIERS_PLANE;
+	else if (!strcmp(arg, "linear"))
+		r.source = MODIFIERS_EXACT;
+	else if (!strncmp(arg, "0x", 2)) {
+		const char *digits = arg + 2;
+		size_t n = strlen(digits);
+
+		if (!n || n > 16 || strspn(digits, "0123456789abcdefABCDEF") != n)
+			return false;
+		r.value = (uint64_t)strtoull(digits, NULL, 16);
+		if (r.value == HERMES_MOD_INVALID)
+			return false;
+		r.source = MODIFIERS_EXACT;
+	} else if (strcmp(arg, "egl"))
+		return false;
+	*request = r;
+	return true;
+}
 
 static inline unsigned int hermes_mod_vendor(uint64_t modifier)
 {
@@ -85,6 +123,7 @@ static inline void hermes_mod_describe(uint64_t modifier, char *buf, size_t len)
 			 "NVIDIA block-linear: %u-GOB blocks, page kind 0x%02x, gob kind %u, sector layout %u%s, compression %u%s",
 			 1u << bl.log2_gob_height, bl.page_kind, bl.gob_kind,
 			 bl.sector_layout,
+			 bl.sector_layout >= 4 ? " (reserved)" :
 			 bl.sector_layout >= 2 ? " (GB20x 8/16 bpp)" : "",
 			 bl.compression,
 			 bl.reserved_bits_set ? ", reserved bits set" : "");
@@ -138,11 +177,26 @@ static inline size_t hermes_mod_intersect(const uint64_t *a, size_t na,
 }
 
 /*
- * The extra layouts to publish through scanout_modifiers=: every modifier the
- * render GPU can render into (non-external-only), except linear (always
- * advertised) and INVALID, deduplicated, in the driver's preference order,
- * truncated to the kernel's limit. `*dropped` receives how many did not fit.
+ * Keep the NVIDIA starting profile within the uncompressed block heights
+ * advertised by nvidia-drm. Other layouts remain visible and testable.
+ * All six packed RGB formats tested here are 32 bpp. Sector layouts 2
+ * and 3 are specific to GB20x 8/16 bpp. Higher values and GOB generation
+ * 3 are reserved. Never rewrite the GPU's modifier to make it fit.
  */
+static inline bool hermes_mod_scanout_candidate(uint64_t modifier)
+{
+	struct hermes_nvidia_block_linear bl;
+
+	if (modifier == HERMES_MOD_LINEAR || modifier == HERMES_MOD_INVALID)
+		return false;
+	if (hermes_mod_vendor(modifier) != HERMES_MOD_VENDOR_NVIDIA)
+		return true;
+	return hermes_mod_decode_nvidia(modifier, &bl) && !bl.reserved_bits_set &&
+	       bl.compression == 0 && bl.log2_gob_height <= 5 &&
+	       bl.gob_kind < 3 && bl.sector_layout <= 1;
+}
+
+/* Deduplicate in driver order. Only count overflow in *dropped. */
 static inline size_t hermes_mod_suggest_scanout(const uint64_t *render,
 						size_t count, uint64_t *out,
 						size_t *dropped)
@@ -150,8 +204,7 @@ static inline size_t hermes_mod_suggest_scanout(const uint64_t *render,
 	size_t written = 0, skipped = 0;
 
 	for (size_t i = 0; i < count; i++) {
-		if (render[i] == HERMES_MOD_LINEAR || render[i] == HERMES_MOD_INVALID ||
-		    hermes_mod_contains(out, written, render[i]))
+		if (!hermes_mod_scanout_candidate(render[i]))
 			continue;
 		bool repeated = false;
 		for (size_t j = 0; j < i; j++)

@@ -56,6 +56,20 @@ int main(void)
 	struct hermes_nvidia_block_linear d;
 	char text[160];
 
+	struct modifier_request request;
+	assert(hermes_mod_parse("implicit", false, &request) && request.source == MODIFIERS_IMPLICIT);
+	assert(hermes_mod_parse("linear", true, &request) &&
+	       request.source == MODIFIERS_EXACT && request.value == HERMES_MOD_LINEAR);
+	assert(hermes_mod_parse("0x03000000006FE014", false, &request) &&
+	       request.source == MODIFIERS_EXACT && request.value == bl32);
+	assert(hermes_mod_parse("0x0", false, &request) && request.value == 0);
+	assert(hermes_mod_parse("plane", true, &request) && request.source == MODIFIERS_PLANE);
+	assert(hermes_mod_parse("egl", false, &request) && request.source == MODIFIERS_EGL);
+	const char *bad_args[] = {"", "plane", "0x", "0x-1", "0x 1", "0x12g", "0x10,0x20",
+			     "0x01000000000000000", "0x00ffffffffffffff"};
+	for (size_t i = 0; i < sizeof(bad_args) / sizeof(*bad_args); i++)
+		assert(!hermes_mod_parse(bad_args[i], false, &request));
+
 	/* Fixed vector against the kernel macro, then field round trips. */
 	assert(bl32 == UINT64_C(0x03000000006fe014));
 	assert(hermes_mod_decode_nvidia(bl32, &d));
@@ -99,12 +113,28 @@ int main(void)
 	assert(hermes_mod_intersect(render, 5, plane_tuned, 4, out, 1, &total) == 1 &&
 	       total == 3);
 
-	/* Suggestions exclude linear/INVALID, dedupe and respect the limit. */
-	assert(hermes_mod_suggest_scanout(render, 5, out, &total) == 2 &&
-	       out[0] == bl32 && out[1] == bl_compressed && total == 0);
+	/* In-place intersection for the plane probe still includes compressed layouts. */
+	uint64_t compact[] = {amd, bl32, bl_compressed, bl32, HERMES_MOD_INVALID};
+	assert(hermes_mod_intersect(compact, 5, plane_tuned, 4, compact, 5, NULL) == 2 &&
+	       compact[0] == bl32 && compact[1] == bl_compressed);
+
+	/* Suggestions are narrower than the layouts available for testing. */
+	assert(hermes_mod_scanout_candidate(bl32));
+	assert(hermes_mod_scanout_candidate(amd));
+	assert(hermes_mod_scanout_candidate(block_linear(0, 1, 2, 0xfe, 5)));
+	assert(!hermes_mod_scanout_candidate(block_linear(0, 1, 2, 0xfe, 6)));
+	assert(!hermes_mod_scanout_candidate(block_linear(0, 1, 3, 0xfe, 4)));
+	assert(!hermes_mod_scanout_candidate(bl_gb20x_8bpp));
+	assert(!hermes_mod_scanout_candidate(block_linear(0, 3, 2, 0x06, 4)));
+	assert(hermes_mod_scanout_candidate(block_linear(0, 1, 2, 0x06, 4)));
+	assert(!hermes_mod_scanout_candidate(bl32 | (UINT64_C(1) << 40)));
+	assert(!hermes_mod_scanout_candidate(tegra));
+	assert(!hermes_mod_scanout_candidate(bl_compressed));
+	assert(hermes_mod_suggest_scanout(render, 5, out, &total) == 1 &&
+	       out[0] == bl32 && total == 0);
 	uint64_t many[20], suggested[HERMES_MAX_EXTRA_SCANOUT_MODIFIERS];
 	for (unsigned i = 0; i < 20; i++)
-		many[i] = block_linear(i % 2, 1, 2, 0x70 + i, 4);
+		many[i] = block_linear(0, 1, 2, 0x70 + i, 4);
 	assert(hermes_mod_suggest_scanout(many, 20, suggested, &total) ==
 		       HERMES_MAX_EXTRA_SCANOUT_MODIFIERS &&
 	       total == 5);

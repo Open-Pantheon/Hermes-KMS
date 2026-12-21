@@ -100,6 +100,9 @@ jobs:
           expect_invalid "$cache" --gpu /dev/null --rounds 1
           expect_invalid "$cache" --gpu /dev/null --buffers 0
           expect_invalid "$cache" --gpu /dev/null --modifiers tiled
+          expect_invalid "$cache" --gpu /dev/null --modifiers 0x00ffffffffffffff
+          expect_invalid "$scanout" --device /dev/null --gpu /dev/null --modifiers 0x10000000000000000
+          expect_invalid "$scanout" --list-modifiers --gpu /dev/null --modifiers implicit
 
       - name: Smoke-test staged runtime installation
         run: |

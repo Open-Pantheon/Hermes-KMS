@@ -92,6 +92,10 @@ help:
 	@printf '\nSee docs/installation.md and docs/testing.md for dependencies and VM tests.\n'
 
 GPU_CHECKS := check-nvidia-version check-frame-verify check-gpu-pattern check-gpu-modifiers
+ifneq ($(strip $(EGL_CHECK_LIBS)),)
+GPU_CHECKS += check-gpu-buffer
+check-gpu-buffer: CFLAGS += $(EGL_CHECK_CFLAGS)
+endif
 check: check-release-version check-uapi check-mode check-session check-edid check-edid-conformity check-damage check-lib $(GPU_CHECKS)
 
 .PHONY: $(GPU_CHECKS)
@@ -463,11 +467,11 @@ tools/hermes-kms-import-check/hermes-kms-import-check: tools/hermes-kms-import-c
 	@test -n "$(IMPORT_CHECK_LIBS)" || { printf 'missing libva/libva-drm/libdrm pkg-config metadata\n' >&2; exit 1; }
 	$(CC) $(CFLAGS) $(UAPI_CFLAGS) $(IMPORT_CHECK_CFLAGS) -o $@ $< $(IMPORT_CHECK_LIBS)
 
-tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test: tools/hermes-gpu-scanout-test/hermes_gpu_scanout_test.c tools/hermes-gpu-scanout-test/modifiers.h tools/hermes-gpu-scanout-test/pattern.h tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h tools/hermes_nvidia_version.h
+tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test: tools/hermes-gpu-scanout-test/hermes_gpu_scanout_test.c tools/hermes-gpu-scanout-test/gpu_buffer.h tools/hermes-gpu-scanout-test/modifiers.h tools/hermes-gpu-scanout-test/pattern.h tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h tools/hermes_nvidia_version.h
 	@test -n "$(EGL_CHECK_LIBS)" || { printf 'missing libdrm/gbm/egl/gl pkg-config metadata\n' >&2; exit 1; }
 	$(CC) $(CFLAGS) -std=c11 -Werror $(UAPI_CFLAGS) $(EGL_CHECK_CFLAGS) -o $@ $< $(EGL_CHECK_LIBS)
 
-tools/hermes-import-cache-check/hermes-import-cache-check: tools/hermes-import-cache-check/hermes_import_cache_check.c tools/hermes-gpu-scanout-test/modifiers.h tools/hermes-gpu-scanout-test/pattern.h tools/hermes_nvidia_version.h
+tools/hermes-import-cache-check/hermes-import-cache-check: tools/hermes-import-cache-check/hermes_import_cache_check.c tools/hermes-gpu-scanout-test/gpu_buffer.h tools/hermes-gpu-scanout-test/modifiers.h tools/hermes-gpu-scanout-test/pattern.h tools/hermes_nvidia_version.h
 	@test -n "$(EGL_CHECK_LIBS)" || { printf 'missing libdrm/gbm/egl/gl pkg-config metadata\n' >&2; exit 1; }
 	$(CC) $(CFLAGS) -std=c11 -Werror $(EGL_CHECK_CFLAGS) -o $@ $< $(EGL_CHECK_LIBS)
 
