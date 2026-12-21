@@ -33,6 +33,8 @@ jobs:
             libdrm-dev \
             libegl-dev \
             libgbm-dev \
+            libobs-dev \
+            libwayland-dev \
             libgl-dev \
             libva-dev \
             libxml2-utils \
@@ -41,6 +43,11 @@ jobs:
 
       - name: Run userspace regression checks
         run: make check check-hdr-build
+
+      # vm-obs-source-test.sh runs it; that needs a software GL that imports
+      # DMA-BUFs, which the VM job's runner is not known to have.
+      - name: Build the OBS Studio source
+        run: make obs-plugin tests/obs-source
 
       - name: Check tag against the source version
         if: github.ref_type == 'tag'
@@ -53,11 +60,13 @@ jobs:
         run: |
           mapfile -t shell_files < <(
             git ls-files '*.sh' hermes-kms.install \
-              scripts/hermes-kms-setup scripts/hermes-kms-seatd-instance
+              scripts/hermes-kms-setup scripts/hermes-kms-seatd-instance \
+              scripts/hermes-kms-display
           )
           bash -n "${shell_files[@]}"
           bash -n PKGBUILD
           dash -n scripts/hermes-kms-setup
+          dash -n scripts/hermes-kms-display
           dash -n tools/hermes-kms-kwin/hermes-kms-kwin
           xmllint --noout packaging/polkit/io.github.mroz59.hermes-kms.policy
           udevadm verify udev/72-hermes-kms-session-seats.rules
@@ -68,6 +77,8 @@ jobs:
           sudo install -Dm0755 scripts/hermes-kms-seatd-instance \
             /usr/lib/hermes-kms/hermes-kms-seatd-instance
           systemd-analyze verify packaging/systemd/hermes-kms-seatd@.service
+          sudo install -Dm0755 scripts/hermes-kms-display /usr/bin/hermes-kms-display
+          systemd-analyze verify packaging/systemd/hermes-kms-displays.service
 
       - name: Build optional userspace tools
         run: make -j2 tools
@@ -190,6 +201,8 @@ jobs:
           test -f "$core_dir/usr/include/drm/hermes_kms_drm.h"
           test -f "$core_dir/usr/include/hermes-kms/hermes_session.h"
           test -x "$core_dir/usr/bin/hermes-kms-unload"
+          test -x "$core_dir/usr/bin/hermes-kms-display"
+          test -f "$core_dir/usr/lib/systemd/system/hermes-kms-displays.service"
           cmp hermes-kms-core.install "$core_dir/.INSTALL"
           grep -Fqx 'depend = dkms' "$core_dir/.PKGINFO"
           grep -Fqx 'depend = acl' "$core_dir/.PKGINFO"

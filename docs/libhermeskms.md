@@ -81,6 +81,28 @@ counts the frames published since. [buffer-lifetime.md](buffer-lifetime.md#readi
 explains how to choose the threshold. The call is a `WAIT_FRAME` with a zero
 timeout and counts as a timed-out wait in `GET_METRICS`.
 
+## Reading only what changed
+
+`hermeskms_frame_damage(frame, last_read, &damage)` says which regions differ
+from the frame the consumer read last, for a consumer that keeps a copy of the
+screen or encodes part of it:
+
+```c
+struct drm_hermes_kms_get_damage damage;
+
+if (!hermeskms_frame_damage(frame, last_read, &damage) &&
+    (damage.flags & HERMES_KMS_DAMAGE_VALID))
+	copy_regions(damage.rects, damage.rect_count);	/* 0: nothing changed */
+else
+	copy_everything();
+last_read = hermeskms_frame_info(frame)->sequence;
+```
+
+Update `last_read` only when the read can be used (below). On a driver without
+`HERMES_KMS_CAP_DAMAGE_REGIONS` the call answers from the frame's own rectangle
+when `last_read` is the frame before, and with the whole frame otherwise.
+[damage.md](damage.md) has the details.
+
 ## Event loops
 
 On a driver with `HERMES_KMS_CAP_EVENTS` (UAPI 19), one thread can serve
@@ -144,7 +166,8 @@ again without the flag.
   the last frame is released.
 - The soname is `libhermeskms.so.0`. The capture cycle is in the
   `HERMESKMS_0` version node of [libhermeskms.map](../lib/libhermeskms.map),
-  the event calls in `HERMESKMS_1`; new functions get a new node.
+  the event and damage calls in `HERMESKMS_1`. Once a release has shipped a
+  node, new functions get a new one.
 
 ## Tests
 
@@ -158,6 +181,7 @@ again without the flag.
   parent of the commit that added the capability, so it needs the full git
   history. The test covers ordinary and held frames, expiry, receipts that
   binding again makes stale, revocation, a device closed before its frames,
-  400 acquires racing a producer that flips every vblank, and event
-  subscriptions, which the older driver must refuse. After each phase the
+  400 acquires racing a producer that flips every vblank, event
+  subscriptions, which the older driver must refuse, and damage, which it must
+  answer from the frame's own rectangle. After each phase the
   process must have exactly the descriptors it started with.

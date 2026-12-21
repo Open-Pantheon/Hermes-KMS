@@ -75,6 +75,38 @@ acquire implementation. Revocation prevents new exports but cannot recall fds
 already returned. Wait for the producer fence before sampling, and close every
 returned fd even when conversion or encoding fails.
 
+## From frame colour to bitstream
+
+An encoder takes the colour description as ITU-T H.273 code points, and the
+static metadata as HEVC SEI messages or AV1 metadata OBUs. Everything it needs
+is in the acquired frame:
+
+| Frame colour | Primaries | Transfer | Matrix for YCbCr |
+| --- | --- | --- | --- |
+| `colorspace` Default, no HDR metadata or EOTF 0 | 1 (BT.709) | 13 (sRGB) | 1 (BT.709) |
+| `colorspace` BT.2020 RGB, EOTF 2 | 9 (BT.2020) | 16 (PQ) | 9 (BT.2020 non-constant luminance) |
+
+The RGB samples are full range. The encoded range is the encoder's choice, and
+usually the narrow one; signal whichever was used.
+
+The units and order of the static metadata differ between the two sides:
+
+| Field | `hdr_output_metadata` | HEVC SEI |
+| --- | --- | --- |
+| Chromaticities | 1/50000 | 1/50000 |
+| Order of the primaries | Any; red has the largest x, green the largest y | Green, blue, red |
+| Maximum mastering luminance | 1 cd/m² | 1/10000 cd/m² |
+| Minimum mastering luminance | 1/10000 cd/m² | 1/10000 cd/m² |
+| MaxCLL and MaxFALL | 1 cd/m² | 1 cd/m² |
+
+Zero means unspecified. Leave out a message whose values are all zero: some
+encoders write one by themselves, as x265 does with the content light level
+unless it is given `cll=0`.
+
+Check the converter as well as the description. With ten-bit RGB input,
+FFmpeg 9.1's `scale` filter puts white at luma code 943 instead of 940, while
+its `zscale` filter is exact to rounding.
+
 ## Consumer integration and production release gates
 
 [Hermes's integration](https://github.com/Open-Pantheon/Hermes/blob/main/docs/hermes_kms_hdr.md)
@@ -122,6 +154,22 @@ parser-version-dependent; see [EDID conformity](driver-design.md#edid-conformity
 VM. It covers ten-bit SDR, metadata-only HDR commits, TEST_ONLY, rejection of
 malformed/unsupported state, nonblocking transitions, old ABI access and token
 revocation. No compositor or hardware encoder is required for this test.
+
+`scripts/vm-color-pipeline-test.sh` follows the samples through an encoder. In
+one session it commits a known picture in seven colour states: SDR in eight
+and ten bits, PQ in eight and ten bits and in both channel orders, new metadata
+on the same framebuffer, and SDR again. For each one it checks that
+
+- every captured pixel is the one that was drawn;
+- HEVC encoded from the capture, using only what the driver reported, carries
+  the committed primaries, transfer, matrix, range and static metadata;
+- the decoded flat colours and the grey ramp are what the BT.709 or BT.2020
+  equations give, within one ten-bit code, with all 877 narrow-range greys
+  present in the ten-bit states.
+
+It also converts with the wrong matrix, and through eight bits, and requires
+both to be caught. The encoder is x265 on the CPU, so a GPU's converter and
+encoder, and a compositor's own output, still need the validation above.
 
 References: [Linux DRM/KMS connector properties and atomic state](https://docs.kernel.org/gpu/drm-kms.html),
 [the public HDR metadata definitions in `drm_mode.h`](https://github.com/torvalds/linux/blob/master/include/uapi/drm/drm_mode.h),

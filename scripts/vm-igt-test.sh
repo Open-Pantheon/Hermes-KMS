@@ -51,9 +51,14 @@ TESTS=(
 	kms_setmode
 	kms_vblank:invalid,crtc-id,ts-continuation-idle,ts-continuation-modeset
 )
+# These need the optional writeback connector, and run after the module is
+# loaded again with it.
+WRITEBACK_TESTS=(
+	kms_writeback
+)
 
 if [ "$LIST" -eq 1 ]; then
-	for entry in "${TESTS[@]}"; do
+	for entry in "${TESTS[@]}" "${WRITEBACK_TESTS[@]}"; do
 		printf '%s\n' "${entry%%:*}"
 	done
 	exit 0
@@ -85,15 +90,20 @@ trap cleanup EXIT
 modprobe drm_shmem_helper 2>/dev/null || true
 modprobe configfs 2>/dev/null || true
 # One output, connected at load: IGT's KMS tests need a connector with modes.
-insmod "$KO" initial_enabled=1 hotplug_events=0 outputs=1
-sleep 0.5
-card=
-for node in /sys/class/drm/card[0-9]*; do
-	[ "$(basename "$(readlink "$node/device/driver" 2>/dev/null)")" = hermes-kms ] || continue
-	card=/dev/dri/$(basename "$node")
-	break
-done
-[ -n "$card" ] || { printf 'no Hermes-KMS card appeared\n' >&2; exit 1; }
+load()
+{
+	local node
+
+	insmod "$KO" initial_enabled=1 hotplug_events=0 outputs=1 "$@"
+	sleep 0.5
+	card=
+	for node in /sys/class/drm/card[0-9]*; do
+		[ "$(basename "$(readlink "$node/device/driver" 2>/dev/null)")" = hermes-kms ] || continue
+		card=/dev/dri/$(basename "$node")
+		break
+	done
+	[ -n "$card" ] || { printf 'no Hermes-KMS card appeared\n' >&2; exit 1; }
+}
 
 # IGT makes the fences of its fence subtests with sw_sync, which a kernel
 # built without CONFIG_SW_SYNC lacks; it skips them there, so they are left
@@ -107,25 +117,37 @@ if [ ! -e /dev/sw_sync ] && [ ! -e /sys/kernel/debug/sync/sw_sync ]; then
 	compared() { grep -vE '^[^ ]+ [^ ]*fence[^ ]* '; }
 fi
 
-for entry in "${TESTS[@]}"; do
-	test=${entry%%:*}
-	args=(--device "drm:$card")
-	[ "$entry" = "$test" ] || args+=(--run-subtest "${entry#*:}")
-	timeout -k 10s 300s "$igt/$test" "${args[@]}" >"$TMP/$test.log" 2>&1 || true
-	# "Subtest NAME: RESULT (time)" and "Dynamic subtest NAME: RESULT (time)";
-	# a dynamic subtest is named after the subtest that started it.
-	awk -v test="$test" '
-		/^Starting subtest: / { parent = substr($0, 19); next }
-		/^(Dynamic s|S)ubtest [^:]+: [A-Z]+/ {
-			dynamic = /^Dynamic/
-			line = $0
-			sub(/^(Dynamic s|S)ubtest /, "", line)
-			name = substr(line, 1, index(line, ":") - 1)
-			result = substr(line, index(line, ":") + 2)
-			sub(/ .*/, "", result)
-			print test, (dynamic ? parent "/" : "") name, result
-		}' "$TMP/$test.log"
-done | sort >"$TMP/results.txt"
+run_tests()
+{
+	local entry test args
+
+	for entry in "$@"; do
+		test=${entry%%:*}
+		args=(--device "drm:$card")
+		[ "$entry" = "$test" ] || args+=(--run-subtest "${entry#*:}")
+		timeout -k 10s 300s "$igt/$test" "${args[@]}" >"$TMP/$test.log" 2>&1 || true
+		# "Subtest NAME: RESULT (time)" and "Dynamic subtest NAME: RESULT (time)";
+		# a dynamic subtest is named after the subtest that started it.
+		awk -v test="$test" '
+			/^Starting subtest: / { parent = substr($0, 19); next }
+			/^(Dynamic s|S)ubtest [^:]+: [A-Z]+/ {
+				dynamic = /^Dynamic/
+				line = $0
+				sub(/^(Dynamic s|S)ubtest /, "", line)
+				name = substr(line, 1, index(line, ":") - 1)
+				result = substr(line, index(line, ":") + 2)
+				sub(/ .*/, "", result)
+				print test, (dynamic ? parent "/" : "") name, result
+			}' "$TMP/$test.log"
+	done
+}
+
+load
+run_tests "${TESTS[@]}" >"$TMP/unsorted.txt"
+rmmod hermes_kms
+load writeback=1
+run_tests "${WRITEBACK_TESTS[@]}" >>"$TMP/unsorted.txt"
+sort "$TMP/unsorted.txt" >"$TMP/results.txt"
 
 if [ "$UPDATE" -eq 1 ]; then
 	{
@@ -142,7 +164,7 @@ if ! diff -u <(grep -v '^#' "$BASELINE" | compared) <(compared <"$TMP/results.tx
 	>"$TMP/diff.txt"; then
 	printf 'IGT: results differ from %s:\n' "${BASELINE#"$REPO"/}" >&2
 	cat "$TMP/diff.txt" >&2
-	for entry in "${TESTS[@]}"; do
+	for entry in "${TESTS[@]}" "${WRITEBACK_TESTS[@]}"; do
 		test=${entry%%:*}
 		grep -qE "^[+-]$test " "$TMP/diff.txt" || continue
 		printf '\n--- %s ---\n' "$test" >&2

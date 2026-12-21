@@ -45,10 +45,15 @@ The module, `hermes_kms.ko`, is built from these files in `kernel/hermes-kms/`:
 | `hermes_kms_output.c` | `GET_VERSION`, `GET_CAPS`, `SELECT_OUTPUT`, `GET_STATUS`, `GET_METRICS`, `GET_IDENTITY` and `SET_OUTPUT` |
 | `hermes_kms_session.c` | Output ownership, session and consumer tokens, bindings, `SESSION_ACCESS`, open and close |
 | `hermes_kms_capture.c` | Frame waits, DMA-BUF and sync_file export, held frames, `ACQUIRE_FRAME`, `RELEASE_FRAME` and `ACQUIRE_CURSOR` |
+| `hermes_kms_damage.c` | Damage regions: reading `FB_DAMAGE_CLIPS` at a commit, and `GET_DAMAGE` |
 | `hermes_kms_events.c` | `EVENTS` subscriptions and the `EPOLLPRI` readiness of `poll()` |
 | `hermes_kms_compat.c` | 32-bit entry points for the pre-v11 layouts |
 | `hermes_kms_debugfs.c` | The `hermes_kms_stats` debugfs file |
 | `hermes_kms_configfs.c` | Runtime card creation through configfs |
+| `hermes_kms_writeback.c` | The optional [writeback connector](writeback.md) |
+| `hermes_kms_trace.c`, `hermes_kms_trace.h` | The [tracepoints](#tracepoints) |
+| `hermes_kms_kunit.c` | KUnit tests; compiled only with `HERMES_KMS_KUNIT=1`, never in a packaged build |
+| `hermes_kms_damage.h` | The bounded region list and its history, shared with the host test |
 | `hermes_kms_edid.h` | EDID construction, shared with the userspace EDID tests |
 
 Module parameters that other units read are prefixed `hermes_kms_` in the
@@ -521,8 +526,9 @@ session helper plus its userspace-only tests are MIT-licensed. The kernel ABI
 does not import Hermes application policy, and an independent program can use
 the documented ioctls or MIT helper without becoming a Hermes application.
 
-For example, a real DRM writeback connector would require a new, explicit UAPI
-extension; the driver does not advertise a placeholder capability for it.
+Where the kernel already has an interface for something, the driver uses that
+one: the optional [writeback connector](writeback.md) is plain KMS, and adds
+only a capability bit here.
 
 Static driver output names are `HERMES-1` through `HERMES-N`; runtime cards
 default to `VIRTUAL-*` and support a custom prefix. DRM connector names can still
@@ -830,6 +836,15 @@ subscription, which needs no access, sees only connection changes and stays
 off the frame wakeup path. [events.md](events.md) has the semantics, the
 alternatives that were weighed, and the locking.
 
+`DRM_IOCTL_HERMES_KMS_GET_DAMAGE` (`HERMES_KMS_CAP_DAMAGE_REGIONS`) says what
+changed between two frames. `ACQUIRE_FRAME`'s rectangle covers one step and is
+void after a gap; the driver also keeps up to 16 regions for each of the last 16
+frames and merges the ones asked for. The query names both sequences, so it
+needs no state per descriptor and does not race the next flip. The history lives
+under the output's state lock with the frame metadata, is allocated per existing
+output, and is dropped whenever the output loses its framebuffer.
+[damage.md](damage.md) has the contract and what it saves.
+
 `DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR` returns a coherent cursor-state snapshot.
 Without request flags it is metadata-only;
 `HERMES_KMS_CURSOR_REQUEST_DMABUF` and
@@ -889,6 +904,40 @@ and latency telemetry, not as a stable persisted session log. The same counters
 are also readable as text at
 `/sys/kernel/debug/dri/<n>/hermes_kms_stats`.
 
+## Tracepoints
+
+Counters say how often something happened. The `hermes_kms` trace events say
+when, on the same clock as the compositor's, the scheduler's and the GPU
+driver's own events, so one trace shows a frame from commit to encoder:
+
+```bash
+sudo trace-cmd record -e hermes_kms -e dma_fence -e sched_switch sleep 5
+sudo perf trace -e 'hermes_kms:*'
+```
+
+| Event | When | What it carries |
+| --- | --- | --- |
+| `frame_commit` | A frame became visible to capture, or with `fb=0` the output went dark | Sequence, framebuffer, size, format, modifier, number of damage rectangles (-1: the whole frame) |
+| `frame_acquire` | `ACQUIRE_FRAME` found a frame | Sequence, the frame's age, what was requested, hold id, result |
+| `buffer_export` | A frame or cursor plane was handed out as a DMA-BUF | Framebuffer, plane, DMA-BUF inode and size, whether it was already exported |
+| `buffer_release` | A held frame stopped being held | Sequence, hold id, and whether it was released, expired or cancelled |
+| `session_create` | An output got an owner | Session id |
+| `session_revoke` | Consumers lost their access | Whether the session ended, every binding or one token was revoked; token id, consumers affected |
+| `vblank_overrun` | The software vblank fired whole periods late | Periods missed, period length |
+| `output_hotplug` | The output connected or disconnected | State, requested mode, whether userspace got a uevent |
+| `writeback` | A [writeback](writeback.md) job ended | Framebuffer, size, format, duration, error |
+
+Every event names its output by `card`, the N of `/dev/dri/cardN`, and
+`output`, the index on that card. The process is the one tracefs prints: for
+`frame_commit` that can be a kernel worker finishing a nonblocking commit. The
+inode is the DMA-BUF's, as in the consumer's `/proc/PID/fdinfo` and in
+`/sys/kernel/debug/dma_buf/bufinfo`, which is how to follow a buffer into the
+process that imported it.
+
+Session and token ids are the counters the UAPI reports. Token values, which
+grant access, are never traced. The event names and fields are for diagnosis
+and can change between releases; they are not part of the UAPI.
+
 ## Encoder Import Preflight
 
 `tools/hermes-kms-import-check/hermes-kms-import-check` validates the next stage
@@ -925,6 +974,8 @@ The module supports these topology and initial-state parameters:
   `HDR_OUTPUT_METADATA` and `Colorspace` connector properties, all together;
   default on when the mode range includes 640×480 at 60 Hz, load-time only
   for static cards; per-card configurable in configfs)
+- `writeback` (default off; adds a [writeback connector](writeback.md) to each
+  output; per-card configurable in configfs)
 - `huge_gem` (experimental, default off; huge-page-backed local dumb buffers
   where the target kernel exposes `drm_gem_huge_mnt_create()`; not a validated
   NVIDIA import fix and not an allocator for imported GPU buffers)
@@ -1042,6 +1093,6 @@ Do not record a new failure in the baseline to make the test pass.
 
 Remaining work includes real concurrent streams/input isolation, broader GPU
 format/modifier import and HDR client/display validation, NV12/P010 scanout,
-encoder use of damage, a real writeback connector and compositor recovery beyond
+encoder use of damage and compositor recovery beyond
 owner-fd disconnect/hotplug. See [roadmap.md](roadmap.md),
 [hdr-capture.md](hdr-capture.md) and [references.md](references.md).

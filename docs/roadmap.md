@@ -70,6 +70,9 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   and card, nothing carried from an ended session into the next, forged-token
   accounting, controller uids, configfs removal under a running capture, and
   an eight-thread stress of every session operation on the sanitizer kernel.
+- Damage regions. `GET_DAMAGE` returns what changed between any two of the last
+  16 frames as up to 16 rectangles, so a consumer that skipped frames need not
+  process the whole screen. See [damage.md](damage.md).
 - UAPI v19 event notifications. `EVENTS` subscriptions make a descriptor
   report `EPOLLPRI`, so one event loop serves every output. `FETCH` coalesces
   frames, cursor, connection, mode and colour changes into flags, and never
@@ -103,9 +106,17 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   ioctl layouts. Driver/VM tests cover atomic metadata delivery, authorization,
   malformed state and nonblocking transitions. Full GPU/client HDR validation
   remains an integration task; see [hdr-capture.md](hdr-capture.md).
+- An optional DRM writeback connector (`writeback=1`), which copies the composed
+  picture on the CPU through the standard KMS interface. Capture stays the way
+  to stream. See [writeback.md](writeback.md).
+- An [OBS Studio source](obs.md) on libhermeskms, tested in a real libobs with a
+  software renderer; real GPUs and desktops are still to be tried.
 - Generic runtime display profiles: per-card modes, physical size, HDR,
   modifiers, custom EDID identity/output prefix and stable serial selection.
   `devices=0` supports runtime-only use. See [configfs.md](configfs.md).
+- Saved displays, restored at boot with the same EDID and settings by
+  `hermes-kms-display` and a systemd unit. See
+  [display-profiles.md](display-profiles.md).
 - Read-only capture ACLs so Chromium/Electron do not select the capture-only
   render node as a renderer, while active-seat/private users retain capture.
 - VT-free private seat brokers (`SEATD_VTBOUND=0`), preserving the host VT.
@@ -154,11 +165,10 @@ reproduction steps are in the [EGL checker guide](../tools/hermes-egl-import-che
 
 ## Out of scope (for now)
 
-- A real DRM writeback connector. Doing this properly needs writeback-connector
-  plumbing, not placeholder flags.
 - Managing EVDI. EVDI stays a parallel fallback in Hermes, not something
   Hermes-KMS wraps.
 - Deciding which application or sandbox should receive a session token. That is
   userspace policy transported over the consuming project's trusted IPC.
 
-See [driver-design.md](driver-design.md) for the architecture.
+See [driver-design.md](driver-design.md) for the architecture, and
+[upstreaming.md](upstreaming.md) for what could go into Linux and when.

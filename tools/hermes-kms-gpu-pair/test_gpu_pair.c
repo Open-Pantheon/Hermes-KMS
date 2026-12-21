@@ -15,9 +15,77 @@ int hermes_kms_gpu_pair_missing(drmDevicePtr *devs, int count);
 int hermes_kms_gpu_pair_unfold(drmDevicePtr *devs, int count, int max);
 #include <stdbool.h>
 bool hermes_kms_gpu_pair_strip_preload(const char *in, char *out, size_t size);
+bool hermes_kms_gpu_pair_choose(drmDevicePtr *devs, int count, char *path, size_t size);
+bool hermes_kms_gpu_pair_verify(int fd);
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+
+/* Stands in for libdrm's: the PCI bus of whatever GPU is behind a descriptor. */
+static int opened_bus;
+
+int drmGetDevice2(int fd, uint32_t flags, drmDevicePtr *device)
+{
+	struct fake {
+		drmDevice dev;
+		drmPciBusInfo bus;
+	} *fake;
+
+	(void)fd;
+	(void)flags;
+	if (opened_bus < 0)
+		return -ENODEV;
+	fake = calloc(1, sizeof(*fake));
+	if (!fake)
+		return -ENOMEM;
+	fake->bus.bus = (uint8_t)opened_bus;
+	fake->dev.bustype = DRM_BUS_PCI;
+	fake->dev.businfo.pci = &fake->bus;
+	*device = &fake->dev;
+	return 0;
+}
+
+/* Nodes renumbered between the compositor's device list and its GBM device.
+ * `gpu` has been reported to it; `hermes_node` is a Hermes-KMS card. */
+static void test_renumbering(drmDevicePtr gpu, const char *hermes_node)
+{
+	drmPciBusInfo other_bus = { .bus = (uint8_t)(gpu->businfo.pci->bus + 1) };
+	char *was = gpu->nodes[DRM_NODE_RENDER];
+	char *other_nodes[DRM_NODE_MAX] = { 0 };
+	drmDevice other = { .nodes = other_nodes, .available_nodes = 1 << DRM_NODE_RENDER, .bustype = DRM_BUS_PCI };
+	drmDevicePtr both[] = { &other, gpu }, gone[] = { &other };
+	char path[64];
+	int fd;
+
+	/* Another GPU now has the paired one's name. Neither an explicit name nor
+	 * being first in the list makes it the GPU the compositor was told about. */
+	other.businfo.pci = &other_bus;
+	other_nodes[DRM_NODE_RENDER] = was;
+	gpu->nodes[DRM_NODE_RENDER] = "/dev/random";
+	for (int explicit = 0; explicit < 2; explicit++) {
+		if (explicit)
+			setenv("HERMES_KMS_PAIR_GPU", was, 1);
+		CHECK(hermes_kms_gpu_pair_choose(both, 2, path, sizeof(path)));
+		CHECK(strcmp(path, "/dev/random") == 0);
+		CHECK(!hermes_kms_gpu_pair_choose(gone, 1, path, sizeof(path)));
+	}
+	unsetenv("HERMES_KMS_PAIR_GPU");
+	gpu->nodes[DRM_NODE_RENDER] = was;
+
+	/* Renumbered between the lookup and the open: the descriptor tells. */
+	fd = open(was, O_RDWR);
+	opened_bus = gpu->businfo.pci->bus;
+	CHECK(hermes_kms_gpu_pair_verify(fd));
+	opened_bus = other_bus.bus;
+	CHECK(!hermes_kms_gpu_pair_verify(fd));
+	opened_bus = -1;
+	CHECK(!hermes_kms_gpu_pair_verify(fd));
+	close(fd);
+	opened_bus = gpu->businfo.pci->bus;
+	fd = open(hermes_node, O_RDWR);
+	CHECK(!hermes_kms_gpu_pair_verify(fd));
+	close(fd);
+}
 
 int main(void)
 {
@@ -63,6 +131,16 @@ int main(void)
 	drmDevice hermes = { .nodes = hermes_nodes, .available_nodes = 1 << DRM_NODE_PRIMARY, .bustype = DRM_BUS_PLATFORM };
 	drmDevice other = { .nodes = other_nodes, .available_nodes = 1 << DRM_NODE_PRIMARY, .bustype = DRM_BUS_PLATFORM };
 	drmDevicePtr list[] = { &hermes, &other, &gpu };
+	char chosen[64];
+	int unpaired = open("/dev/zero", O_RDWR);
+
+	/* Nothing reported yet: the configured node, or the first GPU. */
+	CHECK(hermes_kms_gpu_pair_choose(list, 3, chosen, sizeof(chosen)) && !strcmp(chosen, "/dev/zero"));
+	setenv("HERMES_KMS_PAIR_GPU", "/dev/random", 1);
+	CHECK(hermes_kms_gpu_pair_choose(list, 3, chosen, sizeof(chosen)) && !strcmp(chosen, "/dev/random"));
+	unsetenv("HERMES_KMS_PAIR_GPU");
+	CHECK(hermes_kms_gpu_pair_verify(unpaired));
+	close(unpaired);
 
 	CHECK(hermes_kms_gpu_pair_rewrite(list, 3) == 1);
 	CHECK(hermes.bustype == DRM_BUS_PCI);
@@ -71,6 +149,11 @@ int main(void)
 	CHECK(drmDevicesEqual(&hermes, &gpu) == 1);
 	CHECK(other.bustype == DRM_BUS_PLATFORM);
 	CHECK(drmDevicesEqual(&other, &gpu) == 0);
+	/* The card is on the GPU's bus now, and first in the list. */
+	hermes_nodes[DRM_NODE_RENDER] = "/dev/null";
+	hermes.available_nodes |= 1 << DRM_NODE_RENDER;
+	CHECK(hermes_kms_gpu_pair_choose(list, 3, chosen, sizeof(chosen)) && !strcmp(chosen, "/dev/zero"));
+	test_renumbering(&gpu, "/dev/null");
 
 	/* An explicit GPU that isn't in the list: nothing changes. */
 	drmDevice hermes2 = { .nodes = hermes_nodes, .available_nodes = 1 << DRM_NODE_PRIMARY, .bustype = DRM_BUS_PLATFORM };

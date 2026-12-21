@@ -66,8 +66,11 @@ extern "C" {
 #define HERMES_KMS_CAP_RELEASE_FRAME		(1ULL << 22)
 /* EVENTS subscriptions and EPOLLPRI readiness for event loops (uapi >= 19). */
 #define HERMES_KMS_CAP_EVENTS			(1ULL << 23)
+/* GET_DAMAGE returns the regions changed since a frame. */
+#define HERMES_KMS_CAP_DAMAGE_REGIONS		(1ULL << 24)
 #define HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED	(1ULL << 32)
 #define HERMES_KMS_CAP_ZERO_COPY_TARGET		(1ULL << 33)
+/* The card has DRM writeback connectors (writeback=1); plain KMS from there. */
 #define HERMES_KMS_CAP_WRITEBACK_CONNECTOR	(1ULL << 34)
 #define HERMES_KMS_CAP_SYNC_FILE		(1ULL << 35)
 
@@ -714,6 +717,53 @@ struct drm_hermes_kms_events {
 	__aligned_u64 reserved[4];
 };
 
+/*
+ * GET_DAMAGE (CAP_DAMAGE_REGIONS): what changed on the bound output after
+ * frame after_sequence, the last one the caller read, up to and including
+ * frame sequence, the one it just acquired. It needs the access ACQUIRE_FRAME
+ * needs (EACCES otherwise). The frame's own damage_x1.. fields describe one
+ * step with one rectangle around everything; this describes up to
+ * HERMES_KMS_DAMAGE_FRAMES steps with several.
+ *
+ * With DAMAGE_VALID in flags, every pixel that changed lies in one of the
+ * first rect_count rects: half-open, in framebuffer pixels, in no particular
+ * order, and possibly overlapping. rect_count 0 then means nothing changed.
+ * The regions come from the compositor's FB_DAMAGE_CLIPS, merged to fit, so
+ * they can include pixels that did not change.
+ *
+ * Without DAMAGE_VALID the whole frame must be treated as changed. That is so
+ * when a frame in between came without damage or with another colour state,
+ * when the caller is more than HERMES_KMS_DAMAGE_FRAMES frames behind, and
+ * when after_sequence predates the output's current run of frames, so a
+ * session never sees what changed in the one before it.
+ *
+ * The answer for a pair of sequences does not depend on when it is asked for,
+ * as long as the frames are remembered: a flip between ACQUIRE_FRAME and
+ * GET_DAMAGE does no harm.
+ *
+ * Input: the two sequences, everything else zero. A sequence that is not
+ * published yet, or before after_sequence, fails with EINVAL.
+ */
+#define HERMES_KMS_MAX_DAMAGE_RECTS	16U
+#define HERMES_KMS_DAMAGE_FRAMES	16U
+#define HERMES_KMS_DAMAGE_VALID		(1U << 0)
+
+struct drm_hermes_kms_damage_rect {
+	__u32 x1;
+	__u32 y1;
+	__u32 x2;
+	__u32 y2;
+};
+
+struct drm_hermes_kms_get_damage {
+	__aligned_u64 after_sequence;
+	__aligned_u64 sequence;
+	__u32 flags;
+	__u32 rect_count;
+	struct drm_hermes_kms_damage_rect rects[HERMES_KMS_MAX_DAMAGE_RECTS];
+	__aligned_u64 reserved[4];
+};
+
 #define DRM_HERMES_KMS_GET_VERSION	0x00
 #define DRM_HERMES_KMS_GET_CAPS		0x01
 #define DRM_HERMES_KMS_GET_STATUS	0x02
@@ -729,6 +779,7 @@ struct drm_hermes_kms_events {
 #define DRM_HERMES_KMS_ACQUIRE_FRAME2	0x0c
 #define DRM_HERMES_KMS_RELEASE_FRAME	0x0d
 #define DRM_HERMES_KMS_EVENTS		0x0e
+#define DRM_HERMES_KMS_GET_DAMAGE	0x0f
 
 #define DRM_IOCTL_HERMES_KMS_RELEASE_FRAME \
 	DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_RELEASE_FRAME, \
@@ -768,6 +819,9 @@ struct drm_hermes_kms_events {
 #define DRM_IOCTL_HERMES_KMS_EVENTS \
 	DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_EVENTS, \
 		 struct drm_hermes_kms_events)
+#define DRM_IOCTL_HERMES_KMS_GET_DAMAGE \
+	DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_GET_DAMAGE, \
+		 struct drm_hermes_kms_get_damage)
 
 #if defined(__cplusplus)
 }

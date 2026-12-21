@@ -3,10 +3,21 @@ hermes_kms-y := hermes_kms_drv.o hermes_kms_session.o \
 	hermes_kms_connector.o hermes_kms_frame.o hermes_kms_cursor.o \
 	hermes_kms_vblank.o hermes_kms_crtc.o hermes_kms_plane.o \
 	hermes_kms_modeset.o hermes_kms_output.o hermes_kms_capture.o \
-	hermes_kms_events.o \
-	hermes_kms_compat.o hermes_kms_debugfs.o hermes_kms_configfs.o
+	hermes_kms_events.o hermes_kms_damage.o \
+	hermes_kms_compat.o hermes_kms_debugfs.o hermes_kms_configfs.o \
+	hermes_kms_trace.o hermes_kms_writeback.o
+
+# The unit tests, which run when the module loads. Never in a packaged build:
+# scripts/vm-kunit-test.sh loads a module built with this.
+ifeq ($(HERMES_KMS_KUNIT),1)
+hermes_kms-y += hermes_kms_kunit.o
+ccflags-y += -DHERMES_KMS_KUNIT
+endif
 
 ccflags-y += -Wall -I$(src)/../../include/uapi
+
+# define_trace.h includes hermes_kms_trace.h again, by name.
+CFLAGS_hermes_kms_trace.o := -I$(src)
 
 # Linux 7.2 dropped signal_on_any from dma_fence_array_create(). Check the
 # actual header so stable or distribution backports pick the right signature.

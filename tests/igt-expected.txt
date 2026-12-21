@@ -134,3 +134,9 @@ kms_vblank ts-continuation-idle SUCCESS
 kms_vblank ts-continuation-idle/pipe-A-Virtual-1 SUCCESS
 kms_vblank ts-continuation-modeset SUCCESS
 kms_vblank ts-continuation-modeset/pipe-A-Virtual-1 SUCCESS
+kms_writeback writeback-check-output SUCCESS
+kms_writeback writeback-check-output-XRGB2101010 SUCCESS
+kms_writeback writeback-fb-id SUCCESS
+kms_writeback writeback-fb-id-XRGB2101010 SUCCESS
+kms_writeback writeback-invalid-parameters SUCCESS
+kms_writeback writeback-pixel-formats SUCCESS

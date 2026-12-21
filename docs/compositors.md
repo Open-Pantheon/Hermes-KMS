@@ -85,6 +85,9 @@ Requirements and limits:
   one card. Hermes does this with an owner-only node in a private `/dev`
   namespace, mounted over the card's `/dev/dri/cardN` name, because KWin
   reopens that name for DRM lease clients such as Xwayland.
+- **One GPU.** The preload allocates only on the GPU it reported to KWin,
+  recognized by its PCI address even if its render node was renumbered since.
+  If that GPU is gone, KWin takes its unmodified path.
 - **No real-time scheduling.** The copy has no `CAP_SYS_NICE`, so KWin cannot
   raise its own scheduling priority.
 - **Environment.** KWin passes its environment to what it starts. The preload

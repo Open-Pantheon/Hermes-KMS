@@ -1,4 +1,7 @@
-/* Symbols exported by libhermeskms.so.0. Add new ones in a new version node. */
+/*
+ * Symbols exported by libhermeskms.so.0. A node is closed once a release has
+ * shipped it; add later symbols in a new one.
+ */
 HERMESKMS_0 {
 	global:
 		hermeskms_open;
@@ -23,11 +26,12 @@ HERMESKMS_0 {
 		*;
 };
 
-/* UAPI 19 event notifications. */
+/* Event notifications and damage regions. */
 HERMESKMS_1 {
 	global:
 		hermeskms_subscribe;
 		hermeskms_watch_connection;
 		hermeskms_fetch_events;
 		hermeskms_unsubscribe;
+		hermeskms_frame_damage;
 } HERMESKMS_0;

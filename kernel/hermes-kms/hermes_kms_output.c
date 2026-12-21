@@ -47,11 +47,14 @@ int hermes_kms_ioctl_get_caps(struct drm_device *drm, void *data,
 			      HERMES_KMS_CAP_REFRESH_MILLIHZ |
 			      HERMES_KMS_CAP_RELEASE_FRAME |
 			      HERMES_KMS_CAP_EVENTS |
+			      HERMES_KMS_CAP_DAMAGE_REGIONS |
 			      HERMES_KMS_CAP_FRAME_COLOR |
 			      HERMES_KMS_CAP_SDR_ONLY_OUTPUT |
 			      HERMES_KMS_CAP_CURSOR_CAPTURE |
 			      HERMES_KMS_CAP_ZERO_COPY_TARGET |
 		      HERMES_KMS_CAP_SYNC_FILE;
+	if (hdev->display.writeback)
+		caps->flags |= HERMES_KMS_CAP_WRITEBACK_CONNECTOR;
 	if (hermes_kms_live_device_count() > 1)
 		caps->flags |= HERMES_KMS_CAP_MULTI_DEVICE;
 	if (hermes_kms_session_devices)
@@ -151,7 +154,8 @@ unlock_context:
 }
 
 /* Mirror drm_mode_vrefresh() scan factors, rounding only at millihertz. */
-static u32 hermes_kms_mode_millihz(const struct drm_display_mode *mode)
+VISIBLE_IF_TESTED u32
+hermes_kms_mode_millihz(const struct drm_display_mode *mode)
 {
 	u64 pixels = (u64)mode->htotal * mode->vtotal;
 	u64 clock = (u64)mode->clock * 1000000;

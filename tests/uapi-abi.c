@@ -285,6 +285,22 @@ ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_EVENTS,
 	     DRM_HERMES_KMS_EVENTS, _IOC_READ | _IOC_WRITE, 112,
 	     0xc070644eUL);
 
+_Static_assert(HERMES_KMS_CAP_DAMAGE_REGIONS == (1ULL << 24),
+	       "damage-regions capability moved");
+_Static_assert(HERMES_KMS_MAX_DAMAGE_RECTS == 16 && HERMES_KMS_DAMAGE_FRAMES == 16,
+	       "damage limits changed");
+_Static_assert(HERMES_KMS_DAMAGE_VALID == 1, "damage-valid flag moved");
+ASSERT_SIZE(struct drm_hermes_kms_damage_rect, 16);
+ASSERT_SIZE(struct drm_hermes_kms_get_damage, 312);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, sequence, 8);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, flags, 16);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, rect_count, 20);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, rects, 24);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, reserved, 280);
+ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_GET_DAMAGE,
+	     DRM_HERMES_KMS_GET_DAMAGE, _IOC_READ | _IOC_WRITE, 312,
+	     0xc138644fUL);
+
 int main(void)
 {
 	return 0;

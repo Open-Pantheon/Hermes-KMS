@@ -5,6 +5,7 @@
  */
 
 #include "hermes_kms_drv.h"
+#include "hermes_kms_trace.h"
 
 /*
  * The account that may connect, disconnect and reconfigure outputs.
@@ -237,6 +238,9 @@ void hermes_kms_clear_owner_locked(struct hermes_kms_output *output)
 				 output->tokens[0].value[1];
 
 	hermes_kms_cancel_holds(output, true, -1);
+	if (output->session_id)
+		trace_session_revoke(output, HERMES_KMS_REVOKE_SESSION, 0,
+				     output->bound_count);
 	output->owner_file = NULL;
 	output->owner_pid = 0;
 	output->session_id = 0;
@@ -248,7 +252,7 @@ void hermes_kms_clear_owner_locked(struct hermes_kms_output *output)
 }
 
 /* An all-zero token would read as a free slot. */
-static void hermes_kms_new_token_value(u64 value[2])
+VISIBLE_IF_TESTED void hermes_kms_new_token_value(u64 value[2])
 {
 	do {
 		get_random_bytes(value, 2 * sizeof(*value));
@@ -265,8 +269,8 @@ static void hermes_kms_new_token_locked(struct hermes_kms_output *output)
  * Caller holds output->state_lock. Drop every binding made with the token in
  * @slot, waking nobody yet, and say how many there were.
  */
-static u32 hermes_kms_revoke_slot_locked(struct hermes_kms_output *output,
-					 unsigned int slot)
+VISIBLE_IF_TESTED u32
+hermes_kms_revoke_slot_locked(struct hermes_kms_output *output, unsigned int slot)
 {
 	struct hermes_kms_token *token = &output->tokens[slot];
 	u32 dropped = token->bound_count;
@@ -279,8 +283,8 @@ static u32 hermes_kms_revoke_slot_locked(struct hermes_kms_output *output,
 }
 
 /* Caller holds output->state_lock. The slot of a live token, or -ENOENT. */
-static int hermes_kms_token_slot_locked(struct hermes_kms_output *output,
-					u64 token_id)
+VISIBLE_IF_TESTED int
+hermes_kms_token_slot_locked(struct hermes_kms_output *output, u64 token_id)
 {
 	unsigned int i;
 
@@ -297,8 +301,9 @@ static int hermes_kms_token_slot_locked(struct hermes_kms_output *output,
  * Caller holds output->state_lock. The slot whose token is @value, or -1.
  * Every live slot is compared, in constant time each.
  */
-static int hermes_kms_match_token_locked(struct hermes_kms_output *output,
-					 const u64 value[2])
+VISIBLE_IF_TESTED int
+hermes_kms_match_token_locked(struct hermes_kms_output *output,
+			      const u64 value[2])
 {
 	int found = -1;
 	unsigned int i;
@@ -326,6 +331,7 @@ void hermes_kms_start_session_locked(struct hermes_kms_output *output,
 	output->owner_pid = task_tgid_nr(current);
 	output->session_id = hermes_kms_next_session_id_locked(output);
 	atomic64_inc(&output->authorization_generation);
+	trace_session_create(output);
 }
 
 /*
@@ -374,6 +380,8 @@ static int hermes_kms_session_owner_op(struct hermes_kms_device *hdev,
 		 * bind again immediately, which is not a revocation at all. The
 		 * consumer tokens go, and the session token is replaced.
 		 */
+		trace_session_revoke(output, HERMES_KMS_REVOKE_BINDINGS, 0,
+				     output->bound_count);
 		hermes_kms_clear_tokens_locked(output);
 		hermes_kms_new_token_locked(output);
 		hermes_kms_cancel_holds(output, false, -1);
@@ -416,6 +424,8 @@ static int hermes_kms_session_owner_op(struct hermes_kms_device *hdev,
 			goto unlock;
 		}
 		bound = hermes_kms_revoke_slot_locked(output, slot);
+		trace_session_revoke(output, HERMES_KMS_REVOKE_TOKEN, token_id,
+				     bound);
 		if (!slot) {
 			hermes_kms_new_token_locked(output);
 		} else {

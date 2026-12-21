@@ -29,6 +29,8 @@ TESTS=(
 	"export-stress|cc|"
 	"hdr|modetest edid-decode|"
 	"hdr-capture||"
+	"color-pipeline|ffmpeg ffprobe|"
+	"writeback|udevadm|"
 	"multi-device|modetest|"
 	"multi-output|modetest|"
 	"sdr-only||"
@@ -36,15 +38,21 @@ TESTS=(
 	"session-isolation||"
 	"libhermeskms|git|"
 	"events||"
+	"damage||"
+	"flip-events||"
+	"kunit||"
+	"tracepoints||"
 	"session-pool|seatd udevadm|"
 	"uapi-v7-compat|cc|"
 	"multi-compositor|weston seatd|"
 	"wlroots|labwc seatd|"
+	"obs-source|weston udevadm|"
 	"pacing|cc|"
 	"capture-bench||"
 	"igt||"
 	"setup-helper|python3 seatd|"
 	"systemd-broker|seatd|--systemd"
+	"display-profiles|udevadm|--systemd"
 )
 
 usage()
@@ -108,7 +116,13 @@ printf '==> building the module and tools for %s\n' "$kernel_release"
 make -s KDIR="$kdir" clean >/dev/null
 make -s -j"$(nproc)" KDIR="$kdir" KERNELRELEASE="$kernel_release" modules
 make -s -j"$(nproc)" tools lib tests/hdr-capture tests/capture-bench \
-	tests/session-isolation tests/libhermeskms tests/events
+	tests/session-isolation tests/libhermeskms tests/events tests/damage tests/color-pipeline tests/writeback \
+	tests/flip-events
+
+# vm-obs-source-test.sh skips itself where libobs's development files are missing.
+if will_run obs-source && pkg-config --exists libobs wayland-client 2>/dev/null; then
+	make -s obs-plugin tests/obs-source
+fi
 
 # vm-libhermeskms-test.sh also runs the library against the last driver
 # without RELEASE_FRAME: the parent of the commit that added it to the UAPI.
@@ -125,6 +139,18 @@ if will_run libhermeskms && command -v git >/dev/null; then
 	mkdir -p "$compat"
 	git archive "$first^" | tar -x -C "$compat"
 	make -s -C "$compat" -j"$(nproc)" KDIR="$kdir" KERNELRELEASE="$kernel_release" modules
+fi
+
+# vm-kunit-test.sh loads a module of its own, with the unit tests in it. It
+# skips itself on a kernel without KUnit.
+if will_run kunit && grep -q '^CONFIG_KUNIT=[ym]' "$kdir/.config"; then
+	printf '==> building the module with its unit tests\n'
+	rm -rf -- build/kunit
+	mkdir -p build/kunit
+	cp -a Makefile include kernel build/kunit/
+	make -s -C build/kunit KDIR="$kdir" clean >/dev/null
+	make -s -C build/kunit -j"$(nproc)" KDIR="$kdir" KERNELRELEASE="$kernel_release" \
+		HERMES_KMS_KUNIT=1 modules
 fi
 
 rm -rf -- "$log_dir"

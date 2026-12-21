@@ -509,7 +509,27 @@ static ssize_t hermes_kms_config_##name##_store(struct config_item *item,  \
 
 HERMES_KMS_CONFIG_BOOL_ATTR(initial_enabled)
 HERMES_KMS_CONFIG_BOOL_ATTR(non_desktop)
-HERMES_KMS_CONFIG_BOOL_SHOW(hdr_enable)
+HERMES_KMS_CONFIG_BOOL_ATTR(writeback)
+
+/*
+ * An inherited HDR default is dropped at probe when the mode range excludes the
+ * CTA baseline. Show that, so that writing back what was read builds the same
+ * card instead of asking for the HDR its range cannot carry.
+ */
+static ssize_t hermes_kms_config_hdr_enable_show(struct config_item *item,
+						 char *page)
+{
+	struct hermes_kms_config_device *cfg = to_hermes_kms_config_device(item);
+	bool value;
+
+	mutex_lock(&cfg->lock);
+	value = cfg->display.hdr_enable &&
+		(cfg->hdr_explicit ||
+		 hermes_kms_hdr_range_supported(&cfg->display));
+	mutex_unlock(&cfg->lock);
+
+	return sysfs_emit(page, "%u\n", value);
+}
 
 static ssize_t hermes_kms_config_hdr_enable_store(struct config_item *item,
 						 const char *page, size_t count)
@@ -725,6 +745,7 @@ CONFIGFS_ATTR(hermes_kms_config_, color_depth);
 CONFIGFS_ATTR(hermes_kms_config_, initial_enabled);
 CONFIGFS_ATTR(hermes_kms_config_, non_desktop);
 CONFIGFS_ATTR(hermes_kms_config_, hdr_enable);
+CONFIGFS_ATTR(hermes_kms_config_, writeback);
 CONFIGFS_ATTR(hermes_kms_config_, serial_base);
 CONFIGFS_ATTR(hermes_kms_config_, manufacturer);
 CONFIGFS_ATTR(hermes_kms_config_, monitor_name);
@@ -754,6 +775,7 @@ static struct configfs_attribute *hermes_kms_config_attrs[] = {
 	&hermes_kms_config_attr_initial_enabled,
 	&hermes_kms_config_attr_non_desktop,
 	&hermes_kms_config_attr_hdr_enable,
+	&hermes_kms_config_attr_writeback,
 	&hermes_kms_config_attr_serial_base,
 	&hermes_kms_config_attr_manufacturer,
 	&hermes_kms_config_attr_monitor_name,
@@ -790,7 +812,7 @@ static const struct config_item_type hermes_kms_config_device_type = {
 };
 
 /* Stable across boots and independent of the order configfs cards appear. */
-static u32 hermes_kms_serial_from_name(const char *name)
+VISIBLE_IF_TESTED u32 hermes_kms_serial_from_name(const char *name)
 {
 	u32 hash = 2166136261u;
 	const unsigned char *p = (const unsigned char *)name;

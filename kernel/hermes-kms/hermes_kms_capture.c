@@ -5,6 +5,7 @@
  */
 
 #include "hermes_kms_drv.h"
+#include "hermes_kms_trace.h"
 
 /*
  * One hold per DRM file. context->lock serializes receipts, including the
@@ -12,8 +13,10 @@
  * protects both lists and the deferred event. Never acquire a mutex under
  * it. Limit the total per output so expiry in interrupt context is bounded.
  */
-static void hermes_kms_unlink_hold(struct hermes_kms_hold *hold)
+static void hermes_kms_unlink_hold(struct hermes_kms_hold *hold,
+				   enum hermes_kms_release_reason reason)
 {
+	trace_buffer_release(hold->output, hold->sequence, hold->id, reason);
 	list_del_init(&hold->link);
 	hold->output->active_frame_holds--;
 }
@@ -31,7 +34,7 @@ bool hermes_kms_drop_hold(struct hermes_kms_file *context)
 	spin_lock_irq(&drm->event_lock);
 	active = !list_empty(&hold->link);
 	if (active)
-		hermes_kms_unlink_hold(hold);
+		hermes_kms_unlink_hold(hold, HERMES_KMS_RELEASED);
 	hold->id = 0;
 	spin_unlock_irq(&drm->event_lock);
 	return active;
@@ -43,7 +46,7 @@ void hermes_kms_expire_readers(struct hermes_kms_output *output)
 	struct hermes_kms_hold *hold, *next;
 
 	list_for_each_entry_safe(hold, next, &output->retiring_readers, link) {
-		hermes_kms_unlink_hold(hold);
+		hermes_kms_unlink_hold(hold, HERMES_KMS_RELEASE_EXPIRED);
 		output->expired_hold_count++;
 	}
 }
@@ -63,7 +66,8 @@ void hermes_kms_cancel_holds(struct hermes_kms_output *output,
 			if (hold->slot < 0 && !include_owner)
 				continue;
 			if (slot < 0 || hold->slot == slot)
-				hermes_kms_unlink_hold(hold);
+				hermes_kms_unlink_hold(hold,
+						       HERMES_KMS_RELEASE_CANCELLED);
 		}
 	}
 	spin_unlock_irq(&drm->event_lock);
@@ -496,11 +500,13 @@ static void hermes_kms_export_cache_insert(struct hermes_kms_export_cache *cache
  * an extra reference owned by the caller (released via dma_buf_put,
  * typically through the installed fd). Caller must hold export_lock.
  */
-static struct dma_buf *
-hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
+VISIBLE_IF_TESTED struct dma_buf *
+hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_output *output,
+				   struct hermes_kms_export_cache *cache,
 				   struct drm_framebuffer *fb,
 				   unsigned int index)
 {
+	bool cursor = cache == &output->cursor_export_cache;
 	struct drm_gem_object *obj;
 	struct dma_buf *dmabuf;
 	unsigned int i;
@@ -516,6 +522,8 @@ hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
 		if (entry->obj == obj) {
 			entry->last_used = cache->clock;
 			get_dma_buf(entry->dmabuf);
+			trace_buffer_export(output, fb->base.id, index, cursor,
+					    true, entry->dmabuf);
 			return entry->dmabuf;
 		}
 	}
@@ -555,6 +563,7 @@ hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
 	}
 
 	hermes_kms_export_cache_insert(cache, obj, dmabuf);
+	trace_buffer_export(output, fb->base.id, index, cursor, false, dmabuf);
 	return dmabuf;
 }
 
@@ -592,7 +601,7 @@ static int hermes_kms_export_frame_dmabufs(struct hermes_kms_output *output,
 		int fd;
 
 		dmabuf = hermes_kms_get_plane_dmabuf_locked(
-			&output->frame_export_cache, fb, i);
+			output, &output->frame_export_cache, fb, i);
 		if (IS_ERR(dmabuf)) {
 			ret = PTR_ERR(dmabuf);
 			break;
@@ -1063,6 +1072,8 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	}
 
 out_put_fb:
+	trace_frame_acquire(output, sequence, ktime_get_ns() - frame->timestamp_ns,
+			    requested_flags, frame->hold_id, ret);
 	drm_framebuffer_put(fb);
 	mutex_unlock(&context->lock);
 	return ret;
@@ -1145,7 +1156,7 @@ static int hermes_kms_export_cursor_dmabufs(
 		int fd;
 
 		dmabuf = hermes_kms_get_plane_dmabuf_locked(
-			&output->cursor_export_cache, fb, i);
+			output, &output->cursor_export_cache, fb, i);
 		if (IS_ERR(dmabuf)) {
 			ret = PTR_ERR(dmabuf);
 			break;

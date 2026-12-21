@@ -31,3 +31,9 @@ lib/libhermeskms.so
 lib/libhermeskms.so.0
 tests/libhermeskms
 tests/events
+tests/damage
+tests/flip-events
+tests/color-pipeline
+tests/writeback
+tests/obs-source
+tools/obs-hermes-kms/hermes-kms.so

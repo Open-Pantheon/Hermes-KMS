@@ -11,6 +11,7 @@ bool hermes_kms_hotplug_events = true;
 static bool non_desktop;
 static bool hdr_enable = true;
 static unsigned int hdr_reference_peak_nits;
+static bool writeback;
 bool hermes_kms_insecure_legacy_unbound_access;
 static unsigned int initial_width = HERMES_KMS_DEFAULT_WIDTH;
 static unsigned int initial_height = HERMES_KMS_DEFAULT_HEIGHT;
@@ -43,6 +44,9 @@ MODULE_PARM_DESC(hdr_enable,
 module_param(hdr_reference_peak_nits, uint, 0444);
 MODULE_PARM_DESC(hdr_reference_peak_nits,
 		 "Virtual HDR display reference peak and full-frame luminance in nits (100-10000, 0 leaves the EDID values unspecified)");
+module_param(writeback, bool, 0444);
+MODULE_PARM_DESC(writeback,
+		 "Add a DRM writeback connector to each output, which copies the composed picture with the CPU (default false)");
 /*
  * Load-time only, deliberately. At 0600 root could widen every output's capture
  * access on a live system, silently and mid-session: hermes_kms_file_has_access
@@ -271,6 +275,9 @@ static const struct drm_ioctl_desc hermes_kms_ioctls[] = {
 			  DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_EVENTS,
 			  hermes_kms_ioctl_events,
+			  DRM_RENDER_ALLOW),
+	DRM_IOCTL_DEF_DRV(HERMES_KMS_GET_DAMAGE,
+			  hermes_kms_ioctl_get_damage,
 			  DRM_RENDER_ALLOW),
 };
 
@@ -527,6 +534,7 @@ void hermes_kms_default_display_config(
 		.non_desktop = non_desktop,
 		.hdr_enable = hdr_enable,
 		.hdr_reference_peak_nits = hdr_reference_peak_nits,
+		.writeback = writeback,
 	};
 	memcpy(display->modifiers, hermes_kms_plane_modifiers,
 	       sizeof(display->modifiers));
@@ -628,6 +636,13 @@ static int hermes_kms_probe(struct platform_device *pdev)
 
 		output->hdev = hdev;
 		output->index = i;
+		output->damage_history = drmm_kzalloc(drm,
+						      sizeof(*output->damage_history),
+						      GFP_KERNEL);
+		if (!output->damage_history) {
+			ret = -ENOMEM;
+			goto err_free_identities;
+		}
 		/*
 		 * Names and EDID serials must stay globally distinct across
 		 * cards that appear and disappear independently, so take them

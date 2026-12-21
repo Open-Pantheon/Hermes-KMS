@@ -28,6 +28,42 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- An OBS Studio source, "Hermes-KMS Display" (`make obs-plugin`), which connects
+  a virtual display of its own or joins an existing session, and imports frames
+  on the GPU with the cursor and HDR10. [docs/obs.md](docs/obs.md) also lists
+  the steps for other hosts.
+- An optional DRM writeback connector per output (`writeback=1`, or the configfs
+  attribute; `HERMES_KMS_CAP_WRITEBACK_CONNECTOR`). A commit can have the
+  composed picture, cursor included, copied by the CPU into a linear
+  framebuffer in `XRGB8888`, `XRGB2101010` or `XBGR2101010`, with a completion
+  fence. It passes IGT's `kms_writeback`. Off by default, and capture is
+  unchanged. See [docs/writeback.md](docs/writeback.md).
+- `scripts/vm-flip-events-test.sh` checks that each flip gets one event across
+  changes of refresh rate and size and with the output going off and on.
+- `hermes-kms-display` creates, saves and restores configfs displays, and
+  `hermes-kms-displays.service` restores the saved ones at boot. A restored
+  display has the same EDID and settings, whatever the module's parameters are
+  by then. See [docs/display-profiles.md](docs/display-profiles.md).
+- `scripts/vm-color-pipeline-test.sh` compares captured SDR and HDR10 pixels with
+  what was drawn, encodes them as HEVC from the colour state the driver reports,
+  and checks the bitstream's colour description and the decoded colours.
+  [docs/hdr-capture.md](docs/hdr-capture.md#from-frame-colour-to-bitstream) has
+  the mapping from a frame's colour to H.273 code points and HEVC metadata.
+- Tracepoints in the `hermes_kms` group for frame commits, acquires, DMA-BUF
+  exports, hold releases, sessions, revocations, late vblanks and hotplugs, to
+  see a frame next to the compositor's and the GPU's events. They never carry a
+  session token. See [docs/driver-design.md](docs/driver-design.md#tracepoints).
+- KUnit tests for exact modes, what the kernel's EDID parser makes of a card,
+  damage clips, session tokens and the DMA-BUF export cache. They are built
+  into the module only with `HERMES_KMS_KUNIT=1`; `scripts/vm-kunit-test.sh`
+  runs them in a guest.
+- `GET_DAMAGE` (`HERMES_KMS_CAP_DAMAGE_REGIONS`) returns what changed between
+  two frames up to 16 apart, as up to 16 rectangles. A consumer that skipped
+  frames had to process the whole screen; it now gets the regions of every
+  frame in between. `hermeskms_frame_damage()` wraps it and falls back to the
+  frame's own rectangle on older drivers. The history ends with the session.
+  With Weston, a reader taking every fourth frame processes 2 to 23 % of the
+  screen instead of all of it. See [docs/damage.md](docs/damage.md).
 - UAPI v19 adds event notifications for event loops (`HERMES_KMS_CAP_EVENTS`,
   `DRM_IOCTL_HERMES_KMS_EVENTS`). A descriptor that subscribes reports
   `EPOLLPRI` while something changed on its output, so one epoll loop can
@@ -131,8 +167,8 @@ subject to change between minor releases.
   device. The KWin preload stays the supported path for 10-bit output.
 
 ### Changed
-- The kernel module is built from fifteen source files sharing
-  `hermes_kms_drv.h` instead of one 6,900-line `hermes_kms.c`; the
+- The kernel module is built from one source file per subsystem, sharing
+  `hermes_kms_drv.h`, instead of one 6,900-line `hermes_kms.c`; the
   [driver design](docs/driver-design.md#source-layout) lists what each holds.
   The module name, its parameters and the UAPI are unchanged. The version
   defines moved to the header with the rest.
@@ -143,6 +179,13 @@ subject to change between minor releases.
 
 ### Fixed
 
+- The GPU-pairing preload allocates only on the GPU it reported to the
+  compositor. It remembers that GPU's PCI address and checks the render node
+  after opening it. Before, a node renumbered in between could lead it to
+  another GPU. If the paired GPU is gone, KWin takes its unmodified path.
+- A configfs card's `hdr_enable` reads as 0 when the inherited HDR default does
+  not fit its mode range. It read as 1 while the card advertised SDR, and
+  writing that 1 back made the card fail to enable.
 - The preferred mode now uses the nearest kHz pixel clock for the requested
   refresh at every width. Previously only widths rounded down by CVT got
   this correction, so 1920×1080 at 144 Hz could run at 143.905 Hz.

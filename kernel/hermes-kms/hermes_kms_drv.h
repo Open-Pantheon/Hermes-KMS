@@ -55,6 +55,7 @@
 
 #include <drm/hermes_kms_drm.h>
 
+#include "hermes_kms_damage.h"
 #include "hermes_kms_edid.h"
 
 #include <drm/drm_atomic.h>
@@ -84,6 +85,7 @@
 #include <drm/drm_print.h>
 #include <drm/drm_prime.h>
 #include <drm/drm_vblank.h>
+#include <drm/drm_writeback.h>
 #if HERMES_KMS_HAVE_DRM_VBLANK_TIMER
 #include <drm/drm_vblank_helper.h>
 #endif
@@ -202,7 +204,7 @@ struct hermes_kms_display_config {
 	u32 initial_width, initial_height, initial_refresh_hz;
 	u32 physical_width_mm, physical_height_mm, color_depth;
 	u32 hdr_reference_peak_nits;
-	bool initial_enabled, non_desktop, hdr_enable;
+	bool initial_enabled, non_desktop, hdr_enable, writeback;
 	u32 serial_base;
 	char manufacturer[4];
 	char monitor_name[14];
@@ -277,6 +279,20 @@ struct hermes_kms_token {
 	atomic64_t generation;
 };
 
+/* Why a held frame stopped being held; names in hermes_kms_trace.h. */
+enum hermes_kms_release_reason {
+	HERMES_KMS_RELEASED,		/* by its consumer, or by closing or unbinding */
+	HERMES_KMS_RELEASE_EXPIRED,	/* the flip would not wait any longer */
+	HERMES_KMS_RELEASE_CANCELLED,	/* the session or its access ended */
+};
+
+/* Whose access a revocation took away. */
+enum hermes_kms_revoke_scope {
+	HERMES_KMS_REVOKE_SESSION,	/* the session is over */
+	HERMES_KMS_REVOKE_BINDINGS,	/* every consumer of a session that goes on */
+	HERMES_KMS_REVOKE_TOKEN,	/* the consumers of one token */
+};
+
 struct hermes_kms_hold {
 	struct list_head link;
 	struct hermes_kms_output *output;
@@ -310,6 +326,7 @@ struct hermes_kms_output {
 	struct drm_plane primary;
 	struct drm_plane cursor;
 	struct drm_connector connector;
+	struct drm_writeback_connector writeback; /* If display.writeback. */
 	struct mutex state_lock;
 	wait_queue_head_t frame_wait;
 	/*
@@ -406,16 +423,18 @@ struct hermes_kms_output {
 	u64 cursor_acquire_count;
 	u64 cursor_wait_count;
 	/*
-	 * Damage region computed from FB_DAMAGE_CLIPS and latched with the primary
-	 * framebuffer at atomic_flush. damage_valid is cleared when the compositor
-	 * provides no damage (treat the whole frame as dirty). Protected by
-	 * state_lock.
+	 * Bounding box of the last commit's FB_DAMAGE_CLIPS, latched with the
+	 * primary framebuffer at atomic_flush. damage_valid is cleared when the
+	 * compositor provides no damage (treat the whole frame as dirty).
+	 * damage_history has the regions inside it, and those of the frames
+	 * before. Protected by state_lock.
 	 */
 	bool framebuffer_damage_valid;
 	u32 framebuffer_damage_x1;
 	u32 framebuffer_damage_y1;
 	u32 framebuffer_damage_x2;
 	u32 framebuffer_damage_y2;
+	struct hermes_kms_damage_history *damage_history;
 	u64 color_state_change_count;
 	/* CRTC enables and disables, a mode change being both; state_lock. */
 	u64 mode_change_count;
@@ -656,6 +675,8 @@ bool hermes_kms_build_output_edid(struct hermes_kms_output *output,
 				  u32 serial);
 bool hermes_kms_hotplug_event(struct hermes_kms_output *output);
 void hermes_kms_reprobe_modes(struct hermes_kms_output *output);
+int hermes_kms_prune_modes(struct drm_connector *connector,
+			   const struct hermes_kms_display_config *display);
 int hermes_kms_connector_init(struct hermes_kms_output *output);
 
 /* hermes_kms_frame.c */
@@ -663,7 +684,7 @@ void hermes_kms_clear_frame_locked(struct hermes_kms_output *output);
 void hermes_kms_track_frame(struct hermes_kms_output *output,
 			    struct drm_framebuffer *fb,
 			    const struct drm_hermes_kms_frame_color *color,
-			    const struct drm_rect *damage,
+			    const struct hermes_kms_damage *damage,
 			    bool notify);
 
 /* hermes_kms_cursor.c */
@@ -685,6 +706,9 @@ void hermes_kms_disable_vblank(struct drm_crtc *crtc);
 
 /* hermes_kms_crtc.c */
 int hermes_kms_crtc_init(struct hermes_kms_output *output);
+
+/* hermes_kms_writeback.c: the optional writeback connector. */
+int hermes_kms_writeback_init(struct hermes_kms_output *output);
 
 /* hermes_kms_plane.c */
 enum drm_mode_status
@@ -722,6 +746,13 @@ void hermes_kms_events_end(struct hermes_kms_file *context);
 __poll_t hermes_kms_poll(struct file *filp, struct poll_table_struct *wait);
 int hermes_kms_ioctl_events(struct drm_device *drm, void *data,
 			    struct drm_file *file);
+
+/* hermes_kms_damage.c */
+void hermes_kms_collect_damage(const struct drm_plane_state *old_state,
+			       struct drm_plane_state *new_state,
+			       struct hermes_kms_damage *damage);
+int hermes_kms_ioctl_get_damage(struct drm_device *drm, void *data,
+				struct drm_file *file);
 
 /* hermes_kms_capture.c */
 u64 hermes_kms_status_flags_locked(struct hermes_kms_output *output);
@@ -766,6 +797,32 @@ bool hermes_kms_dynamic_devices_available(void);
 static inline void hermes_kms_configfs_register(void) { }
 static inline void hermes_kms_configfs_unregister(void) { }
 static inline bool hermes_kms_dynamic_devices_available(void) { return false; }
+#endif
+
+/*
+ * Functions of one source file that hermes_kms_kunit.c also calls. They are
+ * static unless the module is built with the unit tests (HERMES_KMS_KUNIT=1).
+ */
+#ifdef HERMES_KMS_KUNIT
+#define VISIBLE_IF_TESTED
+struct drm_display_mode *
+hermes_kms_exact_cvt_mode(struct drm_device *drm, u32 width, u32 height,
+			  u32 refresh_millihz);
+u32 hermes_kms_mode_millihz(const struct drm_display_mode *mode);
+u32 hermes_kms_serial_from_name(const char *name);
+void hermes_kms_new_token_value(u64 value[2]);
+int hermes_kms_match_token_locked(struct hermes_kms_output *output,
+				  const u64 value[2]);
+int hermes_kms_token_slot_locked(struct hermes_kms_output *output, u64 token_id);
+u32 hermes_kms_revoke_slot_locked(struct hermes_kms_output *output,
+				  unsigned int slot);
+struct dma_buf *
+hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_output *output,
+				   struct hermes_kms_export_cache *cache,
+				   struct drm_framebuffer *fb,
+				   unsigned int index);
+#else
+#define VISIBLE_IF_TESTED static
 #endif
 
 #endif /* HERMES_KMS_DRV_H */

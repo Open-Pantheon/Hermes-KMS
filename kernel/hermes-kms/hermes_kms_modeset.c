@@ -139,6 +139,8 @@ static int hermes_kms_output_modeset_init(struct hermes_kms_output *output)
 	if (ret)
 		return ret;
 
+	if (output->hdev->display.writeback)
+		return hermes_kms_writeback_init(output);
 	return 0;
 }
 

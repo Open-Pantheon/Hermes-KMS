@@ -29,7 +29,9 @@ multi-session runtime tests have been completed against the release artifacts.
 Documentation: [driver design](docs/driver-design.md),
 [configfs attributes and examples](docs/configfs.md),
 [compositors on Hermes-KMS cards](docs/compositors.md),
-[HDR capture contract](docs/hdr-capture.md), [roadmap](docs/roadmap.md), and
+[OBS Studio and other hosts](docs/obs.md),
+[HDR capture contract](docs/hdr-capture.md), [roadmap](docs/roadmap.md),
+[upstream strategy](docs/upstreaming.md), and
 [upstream references](docs/references.md).
 
 ## What this is
@@ -183,8 +185,9 @@ an independently developed consumer separate from the Hermes application; see
   compatibility), with separate KMS pipelines, sessions, frame channels, and
   EDID serials;
 - runtime card creation through configfs
-  (`mkdir /sys/kernel/config/hermes-kms/<name>`), so a host adds and removes
-  virtual displays on demand instead of drawing from a pool fixed at module
+  (`mkdir /sys/kernel/config/hermes-kms/<name>`), with displays that can be
+  [saved and restored at boot](docs/display-profiles.md), so a host adds and
+  removes virtual displays on demand instead of drawing from a pool fixed at module
   load. Role and session index are settable before the card exists, so a
   dynamic card lands on the same seat and broker a pool card would, and the
   `card`/`render_node` attributes report the nodes it received. Runtime cards
@@ -487,7 +490,8 @@ cards (which sends a device-removal event), waits briefly, and then removes the
 module. If a process keeps an old descriptor open, the script leaves the cards
 detached and reports the earlier openers; close that process and rerun it. Use
 `sudo hermes-kms-rebind` to restore detached cards without rebooting. Configfs
-cards must be removed by their creator before unloading.
+cards must be removed first, with `hermes-kms-display remove NAME` or by the
+program that created them.
 
 Active output state and capture are capability-protected. For command-line
 diagnostics, keep an owner running in one terminal and publish its credential
@@ -695,6 +699,14 @@ Other validation scripts (run as root, in the virtme-ng VM or on the host):
   It also checks that revocation behind 120 unread frames, disconnection and
   public subscriptions are reported, that closing subscribed descriptors is
   safe, and that a configfs card removed under a blocked loop wakes it;
+- `scripts/vm-damage-test.sh` — commits frames with known damage and checks the
+  regions [`GET_DAMAGE`](docs/damage.md) returns, its limits, access and session
+  isolation. It then keeps a copy of a randomly drawn screen that is updated
+  only where the driver says something changed, and compares the two;
+- `scripts/vm-flip-events-test.sh` — submits flips at random points of a frame
+  just before another refresh rate, another size, or the output going off and
+  on. It checks that each flip gets exactly one event, also when a consumer
+  holds the frame, and that the new mode's flips come at its rate;
 - `scripts/vm-libhermeskms-test.sh` — runs the capture cycle through
   [libhermeskms](docs/libhermeskms.md) on the driver under test and on the last
   driver without `RELEASE_FRAME` (built by `vm-run-tests.sh` from git history),
@@ -703,6 +715,26 @@ Other validation scripts (run as root, in the virtme-ng VM or on the host):
   configfs alongside a static card, and verifies role/seat metadata, unique
   output naming, rejected writes on a live card, refused unload, and clean
   teardown;
+- `scripts/vm-color-pipeline-test.sh` — draws a known picture in seven SDR and
+  HDR10 colour states, compares every captured pixel, encodes the captures as
+  HEVC from what the driver reports, and checks the bitstream's
+  [colour description](docs/hdr-capture.md#from-frame-colour-to-bitstream) and
+  the decoded colours;
+- `scripts/vm-writeback-test.sh` — compares every pixel the optional
+  [writeback connector](docs/writeback.md) composes with its own arithmetic,
+  checks what it refuses, and removes cards and the module under running jobs;
+- `scripts/vm-obs-source-test.sh` — loads the [OBS Studio source](docs/obs.md)
+  into a real libobs and compares its output with what was drawn, in SDR and
+  HDR10, through a revoked session and a removed card;
+- `scripts/vm-kunit-test.sh` — runs the module's KUnit tests on a kernel with
+  `CONFIG_KUNIT`, such as the one `vm-build-kernel.sh` builds;
+- `scripts/vm-tracepoints-test.sh` — records the driver's
+  [trace events](docs/driver-design.md#tracepoints) during a capture and
+  compares them with its counters, and checks that no session token is traced;
+- `scripts/vm-display-profiles-test.sh` — saves displays with
+  `hermes-kms-display`, reloads the module with other defaults, and checks that
+  the packaged unit restores the same EDIDs and settings, and that a damaged
+  file costs only its own display;
 - `scripts/vm-multi-device-test.sh` — creates two independent DRM cards, gives
   each one a simultaneous DRM master, and verifies distinct owner/frame/DMA-BUF
   channels, exact 854x480 visible geometry with an aligned pitch, and clean
@@ -803,6 +835,7 @@ A capture consumer can instead link libhermeskms (`make lib`,
 and release cycle described below, closes every descriptor a frame brought,
 and uses `RELEASE_FRAME` holds where the driver has them, so the same code
 works with UAPI v17 and v18 drivers. See [docs/libhermeskms.md](docs/libhermeskms.md).
+The [OBS Studio source](docs/obs.md) (`make obs-plugin`) is built on it.
 
 The kernel/module sources remain GPL-2.0, and the public UAPI carries the Linux
 syscall-note exception. The standalone session helper and its userspace-only
@@ -1044,6 +1077,11 @@ ready, `EVENTS(FETCH)` says what changed since the last fetch: frame, cursor,
 connection, mode, colour, revocation or removal. Each kind is reported once
 however often it happened, so nothing queues or overflows. Revocation and
 removal are never lost. See [docs/events.md](docs/events.md).
+
+With `HERMES_KMS_CAP_DAMAGE_REGIONS`, `GET_DAMAGE` returns up to 16 rectangles
+that cover what changed between any two of the last 16 frames, so a consumer
+that skipped some does not have to process the whole screen. See
+[docs/damage.md](docs/damage.md).
 
 `ACQUIRE_FRAME2` uses the same buffer, fence, damage, session and `ESTALE`
 contracts, adding colour metadata for that exact primary state. Prefer it when

@@ -23,6 +23,12 @@
  *    compositor, so its dumb buffers (cursors, software paths) keep being
  *    created on the card.
  *
+ * The GPU is remembered by its PCI address, not by its node's name: names are
+ * handed out in probe order, and renderD128 can be another GPU, or a Hermes-KMS
+ * card, by the time the compositor asks for a GBM device. The node opened is
+ * checked against that address. If it is not that GPU, the compositor gets the
+ * GBM device it asked for, as it would without this library.
+ *
  * Nothing else changes: other devices and other callers see libdrm and GBM
  * unchanged, and the compositor's own test commit still rejects a buffer the
  * card can't scan out.
@@ -82,6 +88,10 @@ struct hkp_redirect {
 	int render_fd;  /* our fd for the GPU render node backing it */
 };
 static struct hkp_redirect hkp_redirects[HKP_MAX_REDIRECTS];
+
+/* The GPU the compositor was last told its Hermes-KMS cards are on. */
+static drmPciBusInfo hkp_paired_bus;
+static bool hkp_paired;
 
 /*
  * Copy LD_PRELOAD value `in` to `out` without the entries naming this library
@@ -224,6 +234,31 @@ static drmDevicePtr hkp_find_gpu(drmDevicePtr *devs, int count)
 	return NULL;
 }
 
+static bool hkp_same_bus(const drmPciBusInfo *a, const drmPciBusInfo *b)
+{
+	return a->domain == b->domain && a->bus == b->bus && a->dev == b->dev && a->func == b->func;
+}
+
+static void hkp_remember_gpu(const drmPciBusInfo *bus)
+{
+	pthread_mutex_lock(&hkp_lock);
+	hkp_paired_bus = *bus;
+	hkp_paired = true;
+	pthread_mutex_unlock(&hkp_lock);
+}
+
+/* The PCI address the compositor was given, if it was given one. */
+static bool hkp_remembered_gpu(drmPciBusInfo *bus)
+{
+	bool paired;
+
+	pthread_mutex_lock(&hkp_lock);
+	paired = hkp_paired;
+	*bus = hkp_paired_bus;
+	pthread_mutex_unlock(&hkp_lock);
+	return paired;
+}
+
 /*
  * Report every Hermes-KMS device in the list as being on the GPU's PCI bus.
  * The bus and device info pointers point into the GPU entry, which lives in
@@ -256,6 +291,8 @@ int hermes_kms_gpu_pair_rewrite(drmDevicePtr *devs, int count)
 			(d->available_nodes & (1 << DRM_NODE_PRIMARY)) ? d->nodes[DRM_NODE_PRIMARY] : "?",
 			gpu->nodes[DRM_NODE_RENDER]);
 	}
+	if (rewritten)
+		hkp_remember_gpu(gpu->businfo.pci);
 	return rewritten;
 }
 
@@ -470,29 +507,82 @@ int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
 	return ret;
 }
 
+/*
+ * The path of the render node to allocate on, given the devices there are now.
+ * Once a GPU was reported to the compositor, only that GPU will do, under
+ * whatever name it has now. Before that, it is the configured node or the first
+ * GPU. Exposed for tests.
+ */
+bool hermes_kms_gpu_pair_choose(drmDevicePtr *devs, int count, char *path, size_t size)
+{
+	const char *want = getenv("HERMES_KMS_PAIR_GPU");
+	drmPciBusInfo bus;
+	drmDevicePtr gpu = NULL;
+
+	if (hkp_remembered_gpu(&bus)) {
+		for (int i = 0; i < count && !gpu; i++) {
+			drmDevicePtr d = devs[i];
+
+			if (d && d->bustype == DRM_BUS_PCI &&
+			    (d->available_nodes & (1 << DRM_NODE_RENDER)) &&
+			    hkp_same_bus(d->businfo.pci, &bus) && !hkp_is_hermes_device(d))
+				gpu = d;
+		}
+		if (!gpu)
+			hkp_log("the paired GPU %04x:%02x:%02x.%u has no render node now",
+				bus.domain, bus.bus, bus.dev, bus.func);
+	} else if (want && *want) {
+		return snprintf(path, size, "%s", want) < (int)size;
+	} else {
+		gpu = hkp_find_gpu(devs, count);
+	}
+	return gpu && snprintf(path, size, "%s", gpu->nodes[DRM_NODE_RENDER]) < (int)size;
+}
+
+/*
+ * Is the open node the GPU to allocate on? Its name was looked up before it was
+ * opened, so ask the descriptor, which can't change. Exposed for tests.
+ */
+bool hermes_kms_gpu_pair_verify(int fd)
+{
+	drmPciBusInfo bus;
+	drmDevicePtr dev = NULL;
+	bool same;
+
+	if (hkp_is_hermes_fd(fd))
+		return false;
+	if (!hkp_remembered_gpu(&bus))
+		return true;
+	if (drmGetDevice2(fd, 0, &dev) != 0 || !dev)
+		return false;
+	same = dev->bustype == DRM_BUS_PCI && hkp_same_bus(dev->businfo.pci, &bus);
+	drmFreeDevice(&dev);
+	return same;
+}
+
 /* The render node of the GPU to pair with, opened read-write. */
 static int hkp_open_gpu_render(void)
 {
-	const char *want = getenv("HERMES_KMS_PAIR_GPU");
 	drmDevicePtr devs[64];
 	hkp_get_devices2_fn real = (hkp_get_devices2_fn)dlsym(RTLD_NEXT, "drmGetDevices2");
 	char path[PATH_MAX] = "";
 	int count, fd;
+	bool found;
 
-	if (want && *want) {
-		snprintf(path, sizeof(path), "%s", want);
-	} else if (real && (count = real(0, devs, 64)) > 0) {
-		drmDevicePtr gpu = hkp_find_gpu(devs, count < 64 ? count : 64);
-
-		if (gpu)
-			snprintf(path, sizeof(path), "%s", gpu->nodes[DRM_NODE_RENDER]);
-		drmFreeDevices(devs, count < 64 ? count : 64);
-	}
-	if (!path[0])
+	count = real ? real(0, devs, 64) : 0;
+	count = count < 0 ? 0 : count < 64 ? count : 64;
+	found = hermes_kms_gpu_pair_choose(devs, count, path, sizeof(path));
+	drmFreeDevices(devs, count);
+	if (!found)
 		return -1;
 	fd = open(path, O_RDWR | O_CLOEXEC);
-	if (fd < 0)
+	if (fd < 0) {
 		hkp_log("cannot open GPU render node %s: %s", path, strerror(errno));
+	} else if (!hermes_kms_gpu_pair_verify(fd)) {
+		hkp_log("%s is not the GPU to pair with; not allocating on it", path);
+		close(fd);
+		fd = -1;
+	}
 	return fd;
 }
 

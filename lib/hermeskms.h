@@ -151,6 +151,20 @@ int hermeskms_frame_wait(const struct hermeskms_frame *frame, int timeout_ms);
 int hermeskms_frame_superseded(const struct hermeskms_frame *frame,
 			       uint64_t *published);
 
+/*
+ * Store in @damage what changed between frame @after_sequence, the last one
+ * the caller read, and this one: with HERMES_KMS_DAMAGE_VALID in
+ * damage->flags, the first damage->rect_count of damage->rects, none meaning
+ * nothing. Without it the whole frame must be read again. A driver without
+ * HERMES_KMS_CAP_DAMAGE_REGIONS answers with the frame's own rectangle where
+ * that covers the step, and with the whole frame otherwise. Fails with
+ * -EINVAL when @after_sequence is newer than the frame, and with -EACCES once
+ * the descriptor has lost its capture rights.
+ */
+int hermeskms_frame_damage(const struct hermeskms_frame *frame,
+			   uint64_t after_sequence,
+			   struct drm_hermes_kms_get_damage *damage);
+
 /* Results of hermeskms_frame_release(). */
 enum hermeskms_read {
 	/* Not held: the driver cannot say whether the buffer was redrawn. */

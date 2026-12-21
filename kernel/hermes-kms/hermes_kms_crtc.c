@@ -129,8 +129,7 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct drm_plane_state *cursor_state;
 	struct drm_plane_state *old_plane_state;
 	struct drm_plane_state *new_plane_state;
-	struct drm_rect damage;
-	bool have_damage = false;
+	struct hermes_kms_damage damage = { 0 };
 	struct drm_connector_state *conn_state =
 		drm_atomic_get_new_connector_state(state, &output->connector);
 	struct drm_hermes_kms_frame_color color = {
@@ -154,8 +153,8 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 	if (new_plane_state) {
 		old_plane_state = drm_atomic_get_old_plane_state(state, plane);
 		if (new_plane_state->fb && new_plane_state->crtc)
-			have_damage = drm_atomic_helper_damage_merged(
-				old_plane_state, new_plane_state, &damage);
+			hermes_kms_collect_damage(old_plane_state,
+						  new_plane_state, &damage);
 
 		/*
 		 * Latch framebuffer, damage and sequence together. A cursor-only
@@ -163,7 +162,7 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 		 * the capture sequence.
 		 */
 		hermes_kms_track_frame(output, new_plane_state->fb, &color,
-				       have_damage ? &damage : NULL, false);
+				       damage.valid ? &damage : NULL, false);
 	}
 	cursor_state = drm_atomic_get_new_plane_state(state, &output->cursor);
 	if (cursor_state)

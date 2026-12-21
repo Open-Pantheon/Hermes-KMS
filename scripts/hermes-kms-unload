@@ -13,7 +13,8 @@ configfs=/sys/kernel/config/hermes-kms
 if [ -d "$configfs" ]; then
 	for group in "$configfs"/*; do
 		[ -d "$group" ] || continue
-		printf 'remove the configfs card %s before unloading hermes_kms\n' "$group" >&2
+		printf 'remove the configfs card %s before unloading hermes_kms (hermes-kms-display remove %s)\n' \
+			"$group" "${group##*/}" >&2
 		exit 1
 	done
 fi

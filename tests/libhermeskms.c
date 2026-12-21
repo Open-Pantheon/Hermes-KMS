@@ -587,6 +587,71 @@ static void phase_events(void)
 	CHECK(count_fds() == base, "closing the device leaves no descriptor behind");
 }
 
+/* This compositor sends no damage, so every flip changes the whole frame. */
+static bool covers_frame(const struct drm_hermes_kms_get_damage *damage)
+{
+	return (damage->flags & HERMES_KMS_DAMAGE_VALID) && damage->rect_count == 1 &&
+	       !damage->rects[0].x1 && !damage->rects[0].y1 &&
+	       damage->rects[0].x2 == WIDTH && damage->rects[0].y2 == HEIGHT;
+}
+
+static void phase_damage(void)
+{
+	struct hermeskms_device *dev = consumer();
+	struct drm_hermes_kms_get_damage damage;
+	struct hermeskms_frame *frame = NULL;
+	uint64_t first, sequence;
+	bool regions;
+
+	if (!dev)
+		return;
+	regions = hermeskms_has_cap(dev, HERMES_KMS_CAP_DAMAGE_REGIONS);
+	CHECK(regions == (uapi >= 19), "GET_DAMAGE is %sadvertised", regions ? "" : "not ");
+	EXPECT(hermeskms_acquire(dev, 0, &frame), 0, "acquire a frame");
+	if (!frame)
+		goto out;
+	first = hermeskms_frame_info(frame)->sequence;
+	EXPECT(hermeskms_frame_damage(frame, first, &damage), 0, "ask since the frame itself");
+	CHECK(damage.flags == HERMES_KMS_DAMAGE_VALID && !damage.rect_count, "nothing changed");
+	EXPECT(hermeskms_frame_damage(frame, first + 1, &damage), -EINVAL,
+	       "a newer frame is refused");
+	EXPECT(hermeskms_frame_damage(frame, first, NULL), -EINVAL, "so is no reply");
+	hermeskms_frame_release(frame);
+
+	EXPECT(flip(), 0, "flip");
+	EXPECT(hermeskms_acquire(dev, 0, &frame), 0, "acquire the next frame");
+	if (!frame)
+		goto out;
+	EXPECT(hermeskms_frame_damage(frame, first, &damage), 0, "ask since the one before");
+	CHECK(covers_frame(&damage), "one rectangle, the whole frame");
+	hermeskms_frame_release(frame);
+
+	/* The same frame again: its own rectangle is empty now. */
+	EXPECT(hermeskms_acquire(dev, 0, &frame), 0, "acquire it again");
+	if (!frame)
+		goto out;
+	EXPECT(hermeskms_frame_damage(frame, first, &damage), 0, "ask since the one before");
+	CHECK(regions ? covers_frame(&damage) : !damage.flags,
+	      "it does not read as unchanged");
+	sequence = hermeskms_frame_info(frame)->sequence;
+	hermeskms_frame_release(frame);
+
+	EXPECT(flip() || flip(), 0, "flip twice");
+	EXPECT(hermeskms_acquire(dev, 0, &frame), 0, "acquire, two frames on");
+	if (!frame)
+		goto out;
+	EXPECT(hermeskms_frame_damage(frame, sequence, &damage), 0, "ask across the gap");
+	CHECK(regions ? covers_frame(&damage) : !damage.flags && !damage.rect_count,
+	      regions ? "the regions of both frames" : "the whole frame without GET_DAMAGE");
+	EXPECT(hermeskms_unbind(dev), 0, "unbind");
+	if (regions)
+		EXPECT(hermeskms_frame_damage(frame, sequence, &damage), -EACCES,
+		       "an unbound device may not ask");
+	hermeskms_frame_release(frame);
+out:
+	hermeskms_close(dev);
+}
+
 static atomic_bool producing;
 
 static void *producer_main(void *arg)
@@ -750,6 +815,7 @@ int main(int argc, char **argv)
 	phase_close_early();
 	phase_churn();
 	phase_events();
+	phase_damage();
 	phase_revoke();
 	teardown();
 

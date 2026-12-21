@@ -484,6 +484,46 @@ int hermeskms_frame_superseded(const struct hermeskms_frame *frame,
 	return 0;
 }
 
+int hermeskms_frame_damage(const struct hermeskms_frame *frame,
+			   uint64_t after_sequence,
+			   struct drm_hermes_kms_get_damage *damage)
+{
+	const struct drm_hermes_kms_acquire_frame *info;
+
+	if (!frame || !damage)
+		return -EINVAL;
+	info = &frame->data.frame;
+	memset(damage, 0, sizeof(*damage));
+	damage->after_sequence = after_sequence;
+	damage->sequence = info->sequence;
+	if (after_sequence > info->sequence)
+		return -EINVAL;
+	if (hermeskms_has_cap(frame->device, HERMES_KMS_CAP_DAMAGE_REGIONS))
+		return xioctl(frame->device->fd, DRM_IOCTL_HERMES_KMS_GET_DAMAGE,
+			      damage);
+
+	/*
+	 * The frame's own rectangle describes the step from the frame before
+	 * it, and only when that is what the descriptor acquired last. It is
+	 * empty when the same frame was acquired again, which says nothing
+	 * about the step.
+	 */
+	if (after_sequence == info->sequence) {
+		damage->flags = HERMES_KMS_DAMAGE_VALID;
+	} else if (info->sequence - after_sequence == 1 &&
+		   (info->flags & HERMES_KMS_FRAME_DAMAGE_VALID) &&
+		   info->damage_x1 < info->damage_x2 &&
+		   info->damage_y1 < info->damage_y2) {
+		damage->flags = HERMES_KMS_DAMAGE_VALID;
+		damage->rect_count = 1;
+		damage->rects[0].x1 = info->damage_x1;
+		damage->rects[0].y1 = info->damage_y1;
+		damage->rects[0].x2 = info->damage_x2;
+		damage->rects[0].y2 = info->damage_y2;
+	}
+	return 0;
+}
+
 int hermeskms_frame_release(struct hermeskms_frame *frame)
 {
 	int result = HERMESKMS_READ_UNVERIFIED;

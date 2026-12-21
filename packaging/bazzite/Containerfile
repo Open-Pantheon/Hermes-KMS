@@ -41,7 +41,7 @@ COPY udev/92-hermes-kms-access.rules ./udev/92-hermes-kms-access.rules
 COPY udev/95-hermes-kms-host-access.rules ./udev/95-hermes-kms-host-access.rules
 COPY scripts/hermes-kms-seatd-instance scripts/hermes-kms-setup \
      scripts/hermes-kms-render-acl scripts/hermes-kms-unload \
-     scripts/hermes-kms-rebind ./scripts/
+     scripts/hermes-kms-rebind scripts/hermes-kms-display ./scripts/
 
 RUN --mount=type=secret,id=module_sign_key,required=false \
     --mount=type=secret,id=module_sign_cert,required=false \

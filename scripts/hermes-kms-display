@@ -1,0 +1,423 @@
+#!/bin/sh
+# Create, save and restore the virtual displays that live in configfs.
+#
+# A configfs card is gone after a reboot. This writes its settings to a file and
+# builds the same card from that file later, with the same name, EDID serial and
+# mode range, so a compositor meets the monitor it already knows. See
+# docs/display-profiles.md.
+set -eu
+
+CONFIGFS=/sys/kernel/config/hermes-kms
+DISPLAY_DIR=${HERMES_KMS_DISPLAY_DIR:-/etc/hermes-kms/displays.d}
+UNIT=hermes-kms-displays.service
+
+usage() {
+	printf '%s\n' \
+		"Usage: hermes-kms-display create NAME [OPTIONS] [ATTRIBUTE=VALUE...]" \
+		"       hermes-kms-display save NAME" \
+		"       hermes-kms-display restore [NAME...]" \
+		"       hermes-kms-display remove NAME   (the live display; a saved one stays saved)" \
+		"       hermes-kms-display forget NAME   (the saved display; a live one stays live)" \
+		"       hermes-kms-display list" \
+		"       hermes-kms-display show NAME" \
+		"" \
+		"Options for create:" \
+		"  --mode WIDTHxHEIGHT[@HZ]  preferred mode, whole Hz" \
+		"  --size WIDTHxHEIGHT       physical size in millimetres" \
+		"  --hdr, --sdr              advertise HDR or not (default: the module's)" \
+		"  --user USER               account that may capture the display" \
+		"  --connected               connect the output now, like a plugged-in monitor;" \
+		"                            otherwise a capture client connects it" \
+		"  --from NAME|FILE          start from a saved display, except its EDID serial" \
+		"  --save                    also save it, as 'save NAME' does" \
+		"" \
+		"ATTRIBUTE is any writable attribute listed in docs/configfs.md." >&2
+	exit 2
+}
+
+fail() {
+	printf 'hermes-kms-display: %s\n' "$*" >&2
+	exit 1
+}
+
+complain() {
+	printf 'hermes-kms-display: %s\n' "$*" >&2
+}
+
+# The name becomes a directory in configfs and a file in DISPLAY_DIR.
+check_name() {
+	case "$1" in
+		''|.*|-*|*[!A-Za-z0-9._-]*)
+			fail "invalid display name '$1' (letters, digits, '.', '_' and '-')"
+			;;
+	esac
+}
+
+need_root() {
+	[ "$(id -u)" -eq 0 ] || fail "run '$1' as root"
+}
+
+need_driver() {
+	[ -d "$CONFIGFS" ] ||
+		fail "$CONFIGFS is missing; load hermes_kms and mount configfs first"
+}
+
+profile_path() {
+	printf '%s/%s.conf' "$DISPLAY_DIR" "$1"
+}
+
+# Configuration is what the driver lets root write, whatever its version. The
+# one exception is the switch that creates the card.
+is_setting() {
+	case "$2" in
+		''|enabled|*[!a-z0-9_]*) return 1 ;;
+	esac
+	[ -f "$1/$2" ] || return 1
+	case "$(stat -c %A -- "$1/$2")" in
+		-rw*) return 0 ;;
+	esac
+	return 1
+}
+
+read_attribute() {
+	attribute=
+	IFS= read -r attribute < "$1/$2" || :
+}
+
+# set_attribute GROUP KEY VALUE. Values are data: nothing here is evaluated.
+set_attribute() {
+	is_setting "$1" "$2" || {
+		complain "${1##*/}: this driver has no setting '$2'"
+		return 1
+	}
+	if ! error=$( { printf '%s\n' "$3" > "$1/$2"; } 2>&1 ); then
+		complain "${1##*/}: $2=$3 was refused${error:+ (${error##*: })}"
+		return 1
+	fi
+}
+
+# for_each_setting FILE COMMAND [ARGUMENT...] runs COMMAND ARGUMENT... KEY VALUE
+# for every "key=value" line. A value is the rest of its line, spaces included.
+for_each_setting() {
+	settings_file=$1
+	shift
+	line_number=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		line_number=$((line_number + 1))
+		case "$line" in
+			''|'#'*) continue ;;
+			*=*) ;;
+			*)
+				complain "$settings_file:$line_number: expected attribute=value"
+				return 1
+				;;
+		esac
+		"$@" "${line%%=*}" "${line#*=}" || return 1
+	done < "$settings_file"
+}
+
+set_attribute_except_serial() {
+	[ "$2" = serial_base ] || set_attribute "$@"
+}
+
+enable_display() {
+	if ! error=$( { printf '1\n' > "$1/enabled"; } 2>&1 ); then
+		complain "${1##*/}: the driver refused this display${error:+ (${error##*: })}; check its mode range, session_index and serial_base, and the kernel log"
+		return 1
+	fi
+}
+
+print_settings() {
+	for path in "$1"/*; do
+		is_setting "$1" "${path##*/}" || continue
+		read_attribute "$1" "${path##*/}"
+		printf '%s=%s\n' "${path##*/}" "$attribute"
+	done
+}
+
+save_display() {
+	group=$CONFIGFS/$1
+	[ -d "$group" ] || fail "there is no display named '$1'"
+	read_attribute "$group" enabled
+	[ "$attribute" = 1 ] || fail "$1 is not enabled; only a display the driver accepted can be saved"
+
+	install -d -m 0755 -- "$DISPLAY_DIR"
+	profile=$(profile_path "$1")
+	# Without the .conf suffix, a file left by a crash is never restored.
+	new_profile=$(mktemp "$DISPLAY_DIR/.$1.XXXXXX")
+	trap 'rm -f -- "$new_profile"' EXIT
+	trap 'exit 1' HUP INT TERM
+	{
+		printf '# Saved by hermes-kms-display. Attributes: docs/configfs.md\n'
+		print_settings "$group"
+	} > "$new_profile"
+	chmod 0644 "$new_profile"
+	mv -fT -- "$new_profile" "$profile"
+	trap - EXIT HUP INT TERM
+
+	printf 'saved %s to %s\n' "$1" "$profile"
+	read_attribute "$group" serial_base
+	[ "$attribute" != 0 ] ||
+		complain "$1 has serial_base=0, so each restore gives it a new EDID serial"
+	if command -v systemctl >/dev/null 2>&1 &&
+	   ! systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
+		printf 'to restore it at boot: systemctl enable %s\n' "$UNIT"
+	fi
+}
+
+# Undo a mkdir whose display could not be completed.
+abandon() {
+	rmdir -- "$CONFIGFS/$1" 2>/dev/null || :
+}
+
+describe_nodes() {
+	read_attribute "$CONFIGFS/$1" card
+	card=$attribute
+	read_attribute "$CONFIGFS/$1" render_node
+	printf '%s: card=%s render_node=%s\n' "$1" "$card" "$attribute"
+}
+
+compare_attribute() {
+	is_setting "$1" "$2" && read_attribute "$1" "$2" || attribute='<none>'
+	[ "$attribute" = "$3" ] ||
+		differences="$differences $2=$attribute (saved: $3)"
+}
+
+restore_display() {
+	profile=$(profile_path "$1")
+	group=$CONFIGFS/$1
+	[ -f "$profile" ] || {
+		complain "$1: nothing saved at $profile"
+		return 1
+	}
+
+	made=0
+	if [ -d "$group" ]; then
+		read_attribute "$group" enabled
+		if [ "$attribute" = 1 ]; then
+			# A compositor may be using it. Never rebuild it here.
+			differences=
+			for_each_setting "$profile" compare_attribute "$group" || return 1
+			if [ -n "$differences" ]; then
+				complain "$1: already live with other settings, left alone:$differences"
+				return 1
+			fi
+			printf '%s: already live\n' "$1"
+			return 0
+		fi
+	else
+		mkdir -- "$group" || return 1
+		made=1
+	fi
+	if ! for_each_setting "$profile" set_attribute "$group" ||
+	   ! enable_display "$group"; then
+		[ "$made" -eq 0 ] || abandon "$1"
+		return 1
+	fi
+	describe_nodes "$1"
+}
+
+restore_displays() {
+	status=0
+	if [ "$#" -eq 0 ]; then
+		for profile in "$DISPLAY_DIR"/*.conf; do
+			[ -f "$profile" ] || continue
+			name=${profile##*/}
+			set -- "$@" "${name%.conf}"
+		done
+	fi
+	# One bad file must not cost the others their display.
+	for name in "$@"; do
+		(check_name "$name" && restore_display "$name") || status=1
+	done
+	return "$status"
+}
+
+# split_size WHAT TEXT sets size_width and size_height from "WxH".
+split_size() {
+	size_width=${2%%x*}
+	size_height=${2#*x}
+	case "$size_width:$size_height" in
+		:*|*:|*[!0-9:]*) fail "$1 needs WIDTHxHEIGHT, got '$2'" ;;
+	esac
+}
+
+create_display() {
+	[ "$#" -ge 1 ] || usage
+	name=$1
+	shift
+	check_name "$name"
+	group=$CONFIGFS/$name
+
+	# Everything is parsed before the group exists, so a typo leaves nothing.
+	template=
+	save=0
+	settings=$(mktemp)
+	trap 'rm -f -- "$settings"' EXIT
+	trap 'exit 1' HUP INT TERM
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--mode|--size|--user|--from)
+				[ "$#" -ge 2 ] || usage
+				;;
+		esac
+		case "$1" in
+			--mode)
+				mode=$2
+				case "$mode" in
+					*@*)
+						refresh=${mode#*@}
+						mode=${mode%%@*}
+						case "$refresh" in
+							''|*[!0-9]*) fail "--mode needs a whole refresh rate in Hz, got '$refresh'" ;;
+						esac
+						printf 'initial_refresh_hz=%s\n' "$refresh" >> "$settings"
+						;;
+				esac
+				split_size --mode "$mode"
+				printf 'initial_width=%s\ninitial_height=%s\n' \
+					"$size_width" "$size_height" >> "$settings"
+				shift
+				;;
+			--size)
+				split_size --size "$2"
+				printf 'physical_width_mm=%s\nphysical_height_mm=%s\n' \
+					"$size_width" "$size_height" >> "$settings"
+				shift
+				;;
+			--user)
+				uid=$(id -u -- "$2" 2>/dev/null) || fail "no such user: $2"
+				printf 'access_uid=%s\n' "$uid" >> "$settings"
+				shift
+				;;
+			--from)
+				case "$2" in
+					*/*) template=$2 ;;
+					*) check_name "$2"; template=$(profile_path "$2") ;;
+				esac
+				[ -f "$template" ] || fail "nothing saved at $template"
+				shift
+				;;
+			--hdr) printf 'hdr_enable=1\n' >> "$settings" ;;
+			--sdr) printf 'hdr_enable=0\n' >> "$settings" ;;
+			--connected) printf 'initial_enabled=1\n' >> "$settings" ;;
+			--save) save=1 ;;
+			-*) usage ;;
+			*=*) printf '%s\n' "$1" >> "$settings" ;;
+			*) usage ;;
+		esac
+		shift
+	done
+
+	[ ! -d "$group" ] || fail "a display named '$name' already exists"
+	mkdir -- "$group" || exit 1
+	if { [ -n "$template" ] &&
+	     ! for_each_setting "$template" set_attribute_except_serial "$group"; } ||
+	   ! for_each_setting "$settings" set_attribute "$group" ||
+	   ! enable_display "$group"; then
+		abandon "$name"
+		exit 1
+	fi
+	rm -f -- "$settings"
+	trap - EXIT HUP INT TERM
+	describe_nodes "$name"
+	[ "$save" -eq 0 ] || save_display "$name"
+}
+
+remove_display() {
+	group=$CONFIGFS/$1
+	[ -d "$group" ] || fail "there is no display named '$1'"
+	printf '0\n' > "$group/enabled"
+	rmdir -- "$group"
+	printf 'removed %s\n' "$1"
+	[ ! -f "$(profile_path "$1")" ] ||
+		printf '%s is still saved; '\''forget %s'\'' stops it from coming back\n' "$1" "$1"
+}
+
+forget_display() {
+	profile=$(profile_path "$1")
+	[ -f "$profile" ] || fail "nothing saved at $profile"
+	rm -f -- "$profile"
+	printf 'forgot %s\n' "$1"
+}
+
+list_row() {
+	printf '%-24s %-5s %-5s %-16s %-8s %s\n' "$@"
+}
+
+list_displays() {
+	list_row NAME STATE SAVED MODE CARD RENDER
+	for group in "$CONFIGFS"/*; do
+		[ -d "$group" ] || continue
+		name=${group##*/}
+		saved=no
+		[ ! -f "$(profile_path "$name")" ] || saved=yes
+		read_attribute "$group" enabled
+		state=off
+		[ "$attribute" != 1 ] || state=live
+		read_attribute "$group" initial_width
+		mode=$attribute
+		read_attribute "$group" initial_height
+		mode=${mode}x$attribute
+		read_attribute "$group" initial_refresh_hz
+		mode=$mode@$attribute
+		read_attribute "$group" card
+		card=$attribute
+		read_attribute "$group" render_node
+		list_row "$name" "$state" "$saved" "$mode" "${card:--}" "${attribute:--}"
+	done
+	for profile in "$DISPLAY_DIR"/*.conf; do
+		[ -f "$profile" ] || continue
+		name=${profile##*/}
+		name=${name%.conf}
+		[ -d "$CONFIGFS/$name" ] || list_row "$name" - yes - - -
+	done
+}
+
+show_display() {
+	group=$CONFIGFS/$1
+	if [ -d "$group" ]; then
+		print_settings "$group"
+		for state in enabled card render_node device_index; do
+			read_attribute "$group" "$state"
+			printf '%s=%s\n' "$state" "$attribute"
+		done
+	elif [ -f "$(profile_path "$1")" ]; then
+		complain "$1 is saved but not live"
+		cat -- "$(profile_path "$1")"
+	else
+		fail "there is no display named '$1'"
+	fi
+}
+
+[ "$#" -ge 1 ] || usage
+command=$1
+shift
+case "$command" in
+	create)
+		need_root create
+		need_driver
+		create_display "$@"
+		;;
+	restore)
+		need_root restore
+		need_driver
+		restore_displays "$@"
+		;;
+	list)
+		[ "$#" -eq 0 ] || usage
+		list_displays
+		;;
+	save|remove|forget|show)
+		[ "$#" -eq 1 ] || usage
+		check_name "$1"
+		[ "$command" = show ] || need_root "$command"
+		case "$command" in
+			save|remove) need_driver ;;
+		esac
+		"${command}_display" "$1"
+		;;
+	*)
+		usage
+		;;
+esac

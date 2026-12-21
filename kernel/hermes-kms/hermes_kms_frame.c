@@ -5,6 +5,7 @@
  */
 
 #include "hermes_kms_drv.h"
+#include "hermes_kms_trace.h"
 
 void hermes_kms_clear_frame_locked(struct hermes_kms_output *output)
 {
@@ -53,7 +54,7 @@ static void hermes_kms_set_frame_metadata_locked(struct hermes_kms_output *outpu
 void hermes_kms_track_frame(struct hermes_kms_output *output,
 			    struct drm_framebuffer *fb,
 			    const struct drm_hermes_kms_frame_color *color,
-			    const struct drm_rect *damage,
+			    const struct hermes_kms_damage *damage,
 			    bool notify)
 {
 	struct drm_device *drm = &output->hdev->drm;
@@ -109,11 +110,16 @@ void hermes_kms_track_frame(struct hermes_kms_output *output,
 		memset(&output->frame_color, 0, sizeof(output->frame_color));
 	}
 	if (fb && damage) {
+		struct hermes_kms_damage_rect box = damage->rect[0];
+		unsigned int i;
+
+		for (i = 1; i < damage->count; i++)
+			box = hermes_kms_damage_union(&box, &damage->rect[i]);
 		output->framebuffer_damage_valid = true;
-		output->framebuffer_damage_x1 = max(damage->x1, 0);
-		output->framebuffer_damage_y1 = max(damage->y1, 0);
-		output->framebuffer_damage_x2 = max(damage->x2, 0);
-		output->framebuffer_damage_y2 = max(damage->y2, 0);
+		output->framebuffer_damage_x1 = box.x1;
+		output->framebuffer_damage_y1 = box.y1;
+		output->framebuffer_damage_x2 = box.x2;
+		output->framebuffer_damage_y2 = box.y2;
 	} else {
 		output->framebuffer_damage_valid = false;
 		output->framebuffer_damage_x1 = 0;
@@ -121,6 +127,12 @@ void hermes_kms_track_frame(struct hermes_kms_output *output,
 		output->framebuffer_damage_x2 = 0;
 		output->framebuffer_damage_y2 = 0;
 	}
+	if (fb)
+		hermes_kms_damage_record(output->damage_history, sequence, damage);
+	else
+		/* The next session must not learn what changed in this one. */
+		hermes_kms_damage_forget(output->damage_history, sequence + 1);
+	trace_frame_commit(output, sequence, damage);
 	if (fb && !old_fb_id) {
 		output->last_logged_framebuffer_id = fb->base.id;
 		log_frame_connected = true;

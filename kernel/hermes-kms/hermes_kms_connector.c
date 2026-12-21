@@ -5,6 +5,7 @@
  */
 
 #include "hermes_kms_drv.h"
+#include "hermes_kms_trace.h"
 
 /*
  * The EDID generator lives in its own header so a host-side test can exercise
@@ -101,6 +102,7 @@ bool hermes_kms_hotplug_event(struct hermes_kms_output *output)
 	struct drm_device *drm = &output->hdev->drm;
 
 	hermes_kms_refresh_connector_status(output);
+	trace_output_hotplug(output, hermes_kms_hotplug_events);
 
 	if (!hermes_kms_hotplug_events)
 		return false;
@@ -160,7 +162,7 @@ hermes_kms_connector_detect(struct drm_connector *connector, bool force)
  * rounded delta, then recompute the pixel clock for the requested refresh.
  * The GEM dumb-buffer pitch remains independently aligned for DMA-BUF/VAAPI.
  */
-static struct drm_display_mode *
+VISIBLE_IF_TESTED struct drm_display_mode *
 hermes_kms_exact_cvt_mode(struct drm_device *drm, u32 width, u32 height,
 			  u32 refresh_millihz)
 {
@@ -193,13 +195,35 @@ hermes_kms_exact_cvt_mode(struct drm_device *drm, u32 width, u32 height,
 	return mode;
 }
 
+/*
+ * Drop the probed modes outside the card's configured range, and return how
+ * many there were. It is the range that atomic_check and SET_OUTPUT enforce.
+ */
+int hermes_kms_prune_modes(struct drm_connector *connector,
+			   const struct hermes_kms_display_config *display)
+{
+	struct drm_display_mode *mode;
+	struct drm_display_mode *next;
+	int pruned = 0;
+
+	list_for_each_entry_safe(mode, next, &connector->probed_modes, head) {
+		if (hermes_kms_plane_mode_valid(display, mode) == MODE_OK)
+			continue;
+		list_del(&mode->head);
+		drm_mode_destroy(connector->dev, mode);
+		pruned++;
+	}
+
+	return pruned;
+}
+
 static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 {
 	int count = 0;
 	struct hermes_kms_output *output =
 		container_of(connector, struct hermes_kms_output, connector);
 	const struct drm_edid *drm_edid;
-	struct drm_display_mode *mode, *next;
+	struct drm_display_mode *mode;
 	u32 width;
 	u32 height;
 	u32 refresh_millihz;
@@ -290,26 +314,8 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 				      output->hdev->display.max_width,
 				      output->hdev->display.max_height);
 
-	/* EDID and the standard ladder may include modes outside this card's
-	 * configured minimum or refresh ceiling. Keep the userspace mode list in
-	 * the same envelope that atomic_check and SET_OUTPUT enforce.
-	 */
-	list_for_each_entry_safe(mode, next, &connector->probed_modes, head) {
-		const struct hermes_kms_display_config *display =
-			&output->hdev->display;
-
-		if (mode->hdisplay >= display->min_width &&
-		    mode->vdisplay >= display->min_height &&
-		    mode->hdisplay <= display->max_width &&
-		    mode->vdisplay <= display->max_height &&
-		    drm_mode_vrefresh(mode) <= display->max_refresh_hz)
-			continue;
-		list_del(&mode->head);
-		drm_mode_destroy(connector->dev, mode);
-		count--;
-	}
-
-	return count;
+	/* The EDID and the ladder may include modes this card does not take. */
+	return count - hermes_kms_prune_modes(connector, &output->hdev->display);
 }
 
 static int hermes_kms_connector_atomic_check(struct drm_connector *connector,

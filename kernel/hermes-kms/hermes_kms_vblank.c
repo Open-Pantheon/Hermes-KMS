@@ -5,6 +5,7 @@
  */
 
 #include "hermes_kms_drv.h"
+#include "hermes_kms_trace.h"
 
 /*
  * The normal flip retires on the first vblank. While the outgoing primary
@@ -62,9 +63,11 @@ bool hermes_kms_handle_vblank_timeout(struct drm_crtc *crtc)
 	if (last_ns && period_ns && now_ns > last_ns) {
 		elapsed_ns = now_ns - last_ns;
 		periods = div_u64(elapsed_ns, period_ns);
-		if (periods > 1)
+		if (periods > 1) {
 			atomic64_add(periods - 1,
 				     &output->vblank_overrun_count);
+			trace_vblank_overrun(output, periods - 1, period_ns);
+		}
 	}
 	WRITE_ONCE(output->last_vblank_callback_ns, now_ns);
 	atomic64_inc(&output->vblank_count);
@@ -96,8 +99,11 @@ enum hrtimer_restart hermes_kms_vblank_timer(struct hrtimer *timer)
 		return HRTIMER_NORESTART;
 
 	periods = hrtimer_forward_now(timer, output->vblank_period);
-	if (periods > 1)
+	if (periods > 1) {
 		atomic64_add(periods - 1, &output->vblank_overrun_count);
+		trace_vblank_overrun(output, periods - 1,
+				     ktime_to_ns(output->vblank_period));
+	}
 	WRITE_ONCE(output->last_vblank_callback_ns, ktime_get_ns());
 	atomic64_inc(&output->vblank_count);
 

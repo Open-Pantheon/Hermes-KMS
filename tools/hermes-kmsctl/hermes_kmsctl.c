@@ -274,6 +274,8 @@ static int print_caps(int fd)
 	       (caps.flags & HERMES_KMS_CAP_RELEASE_FRAME) ? "true" : "false");
 	printf("events=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_EVENTS) ? "true" : "false");
+	printf("damage_regions=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_DAMAGE_REGIONS) ? "true" : "false");
 	printf("refresh_millihz=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_REFRESH_MILLIHZ) ? "true" : "false");
 	printf("dmabuf_export_planned=%s\n",
