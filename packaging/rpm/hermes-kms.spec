@@ -86,7 +86,7 @@ printf '%s\n' 'Optional private seats can be configured with:' \
 
 %files
 %license LICENSE
-%doc README.md
+%doc README.md docs
 /usr/src/hermes-kms-%{version}/
 /usr/lib/modules-load.d/hermes-kms.conf
 /usr/lib/modprobe.d/hermes-kms.conf

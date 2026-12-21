@@ -38,9 +38,9 @@ body:
     attributes:
       label: Pacing meter output
       description: |
-        On the host: `scripts/host-vblank-isolated.sh`
-        In the VM: `scripts/vm-pacing-test.sh`
-        (both use `scripts/hermes-vblank-meter.c`). Paste the measured rate / missed-vblank counts.
+        Run `scripts/host-vblank-isolated.sh` on the host with modetest, or
+        `scripts/vm-pacing-test.sh` in a VM with `tests/hermes-vblank-meter.c`.
+        Paste the measured rate and any missed-vblank counts.
       render: text
     validations:
       required: true

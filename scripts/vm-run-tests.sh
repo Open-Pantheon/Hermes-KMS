@@ -116,9 +116,7 @@ kernel_release=$(make -s -C "$kdir" kernelrelease)
 printf '==> building the module and tools for %s\n' "$kernel_release"
 make -s KDIR="$kdir" clean >/dev/null
 make -s -j"$(nproc)" KDIR="$kdir" KERNELRELEASE="$kernel_release" modules
-make -s -j"$(nproc)" tools lib tests/hdr-capture tests/capture-bench \
-	tests/session-isolation tests/libhermeskms tests/events tests/damage tests/color-pipeline tests/writeback \
-	tests/flip-events
+make -s -j"$(nproc)" tools lib test-binaries
 
 # vm-obs-source-test.sh skips itself where libobs's development files are missing.
 if will_run obs-source && pkg-config --exists libobs wayland-client 2>/dev/null; then

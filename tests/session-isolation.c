@@ -3,7 +3,7 @@
  * session-isolation: check that Hermes-KMS keeps sessions apart, and that
  * revoking or ending one means what the UAPI promises.
  *
- * scripts/hermes-session-lifecycle.c covers rotation and revocation on one
+ * tests/hermes-session-lifecycle.c covers rotation and revocation on one
  * output. This covers the boundaries around a session instead:
  *
  *   public        what an unbound descriptor may see, before and during one

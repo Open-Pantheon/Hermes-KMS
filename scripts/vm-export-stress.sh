@@ -18,7 +18,7 @@ set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KO="$REPO/kernel/hermes-kms/hermes_kms.ko"
-SRC="$REPO/scripts/hermes-export-stress.c"
+SRC="$REPO/tests/hermes-export-stress.c"
 TEST_TMP="$(mktemp -d /tmp/hermes-export-stress.XXXXXX)"
 BIN="$TEST_TMP/hermes-export-stress"
 BUILD_LOG="$TEST_TMP/build.log"

@@ -1,5 +1,9 @@
+# Local build trees, VM reports and editor tooling
 build/
 compile_commands.json
+*.log
+
+# Out-of-tree kernel module
 *.o
 *.ko
 *.mod
@@ -7,35 +11,39 @@ compile_commands.json
 *.order
 *.symvers
 *.cmd
-*.log
 .cache.mk
 .tmp_versions/
 Module.markers
 modules.builtin
-modules.order
-tools/hermes-kmsctl/hermes-kmsctl
-tools/hermes-kms-import-check/hermes-kms-import-check
-tools/hermes-egl-import-check/hermes-egl-import-check
-tools/hermes-egl-import-check/pitch-detect
-tools/hermes-cursor-probe/hermes_cursor_probe
-tools/hermes-pixel-peek/hermes_pixel_peek
-tools/hermes-sysmem-import-check/hermes-sysmem-import-check
-tools/hermes-imported-scanout-test/hermes-imported-scanout-test
-tests/hdr-capture
-tests/capture-bench
-tests/session-isolation
-tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
-tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
-tools/hermes-kms-gpu-pair/test_gpu_pair
-lib/libhermeskms.so
-lib/libhermeskms.so.0
-tests/libhermeskms
-tests/events
-tests/damage
-tests/flip-events
-tests/color-pipeline
-tests/writeback
-tests/obs-source
-tools/obs-hermes-kms/hermes-kms.so
-tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test
-tools/hermes-import-cache-check/hermes-import-cache-check
+
+# Shared library
+/lib/libhermeskms.so
+/lib/libhermeskms.so.0
+
+# Integration test binaries
+/tests/capture-bench
+/tests/color-pipeline
+/tests/damage
+/tests/events
+/tests/flip-events
+/tests/hdr-capture
+/tests/libhermeskms
+/tests/obs-source
+/tests/session-isolation
+/tests/writeback
+
+# Tools and optional compositor plugins
+/tools/hermes-cursor-probe/hermes_cursor_probe
+/tools/hermes-egl-import-check/hermes-egl-import-check
+/tools/hermes-egl-import-check/pitch-detect
+/tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test
+/tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
+/tools/hermes-import-cache-check/hermes-import-cache-check
+/tools/hermes-imported-scanout-test/hermes-imported-scanout-test
+/tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
+/tools/hermes-kms-gpu-pair/test_gpu_pair
+/tools/hermes-kms-import-check/hermes-kms-import-check
+/tools/hermes-kmsctl/hermes-kmsctl
+/tools/hermes-pixel-peek/hermes_pixel_peek
+/tools/hermes-sysmem-import-check/hermes-sysmem-import-check
+/tools/obs-hermes-kms/hermes-kms.so

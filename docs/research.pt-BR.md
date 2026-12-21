@@ -2,8 +2,10 @@
 
 > **Hermes-KMS — A universal, high-performance virtual display infrastructure for Linux.**
 
-**Data:** 15 de dezembro de 2026; backlog revisado em 21 de dezembro de 2026  
-**Escopo:** pesquisa comparativa, arquitetura, interoperabilidade, segurança, desempenho, gerenciamento de monitores virtuais e roadmap.  
+**Data:** 15 de dezembro de 2026; backlog revisado em 21 de dezembro de 2026
+
+**Escopo:** pesquisa comparativa, arquitetura, interoperabilidade, segurança, desempenho, gerenciamento de monitores virtuais e roadmap.
+
 **Repositório:** [Open-Pantheon/Hermes-KMS](https://github.com/Open-Pantheon/Hermes-KMS)
 
 ## Sumário
@@ -279,7 +281,7 @@ flowchart TD
     end
 ```
 
-A [investigação do KWin](docs/kwin-gpu-pairing.md) confirmou que o KWin 6.8 e o `master` consultado excluem a GPU PCI do pareamento com a placa Hermes. A proposta é testar a alocação do buffer do plano primário na GPU que renderiza a saída e manter o caminho anterior se o teste atômico falhar. A enumeração de várias placas Hermes pela libdrm é um problema separado. O suporte nativo continua pendente.
+A [investigação do KWin](kwin-gpu-pairing.md) confirmou que o KWin 6.8 e o `master` consultado excluem a GPU PCI do pareamento com a placa Hermes. A proposta é testar a alocação do buffer do plano primário na GPU que renderiza a saída e manter o caminho anterior se o teste atômico falhar. A enumeração de várias placas Hermes pela libdrm é um problema separado. O suporte nativo continua pendente.
 
 | Compositor | Objetivo |
 |---|---|
@@ -315,11 +317,11 @@ Referências: [PipeWire DMA-BUF](https://docs.pipewire.org/devel/page_dma_buf.ht
 
 #### Protótipo de liberação limitada
 
-**Implementado na árvore local em 15/12/2026, UAPI v18.** O diagrama acima mostra o objetivo de sincronização por fence. O [protótipo atual](docs/buffer-lifetime.md#bounded-release-in-uapi-v18) aceita uma confirmação síncrona. O consumidor solicita `HERMES_KMS_FRAME_REQUEST_HOLD` com o DMA-BUF em `ACQUIRE_FRAME` ou `ACQUIRE_FRAME2`. Depois de terminar a leitura, envia `RELEASE_FRAME` com a sequência e o identificador da aquisição pelo mesmo descritor DRM. Se houver erro ou `EXPIRED`, descarta o resultado.
+**Implementado na árvore local em 15/12/2026, UAPI v18.** O diagrama acima mostra o objetivo de sincronização por fence. O [protótipo atual](buffer-lifetime.md#bounded-release-in-uapi-v18) aceita uma confirmação síncrona. O consumidor solicita `HERMES_KMS_FRAME_REQUEST_HOLD` com o DMA-BUF em `ACQUIRE_FRAME` ou `ACQUIRE_FRAME2`. Depois de terminar a leitura, envia `RELEASE_FRAME` com a sequência e o identificador da aquisição pelo mesmo descritor DRM. Se houver erro ou `EXPIRED`, descarta o resultado.
 
 O driver pode adiar o flip que substitui o buffer por um VBlank adicional, compartilhado por todos os leitores. Permite uma retenção por arquivo DRM e até 32 por saída. Fechamento, revogação, troca de vínculo e desligamento cancelam as retenções correspondentes. O mecanismo pressupõe que o produtor espere a conclusão do flip para reutilizar o buffer. Escrita no próprio buffer em exibição, uso simultâneo em outra saída e cursor ficam fora dessa garantia.
 
-**Medição em VM.** O [benchmark](scripts/vm-capture-bench.sh) com `--release-matrix --seconds 3` simulou leituras de 20 ms em 1920×1080, Linux 7.3.5 e quatro vCPUs. A tabela mostra 150 leituras por configuração. O p99 mede o tempo da submissão do flip até o produtor receber o evento.
+**Medição em VM.** O [benchmark](../scripts/vm-capture-bench.sh) com `--release-matrix --seconds 3` simulou leituras de 20 ms em 1920×1080, Linux 7.3.5 e quatro vCPUs. A tabela mostra 150 leituras por configuração. O p99 mede o tempo da submissão do flip até o produtor receber o evento.
 
 | Hz | Buffers | Sobrescritas sem → com retenção | Expirações com retenção | p99 do flip sem → com retenção |
 |---:|---:|---:|---:|---:|
@@ -431,7 +433,7 @@ A espera média pressupõe chegadas uniformes em relação ao VBlank; não repre
 
 O [Vibeshine](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b294c29e5cbf22d755ddbd62/linux/vibeshine-drm/vibeshine_drm_mode.h#L38-L48) recebe a frequência em milihertz e arredonda o clock de pixels no final. O Hermes usa os tempos de sincronização do CVT. Em `d8686e8`, `hermes_kms_exact_cvt_mode()` recalcula o clock somente quando o CVT altera a largura visível. Para 1920 pixels, o retorno antecipado preserva o desvio do CVT. O [DRM calcula a duração do frame](https://github.com/torvalds/linux/blob/741be8d29b7ed4f9410ff8e70589e93b816f150a/drivers/gpu/drm/drm_vblank.c#L635-L673) usando os totais horizontal e vertical e o clock.
 
-**Experimento de 15/12/2026.** Comparei duas compilações isoladas de `d8686e8` em virtme-ng, Linux 7.3.5-2-cachyos, quatro vCPUs, 1920×1080 e 240 esperas de VBlank por taxa. O protótipo preservou os totais do CVT e calculou sempre `clock_kHz = arredondar(htotal × vtotal × Hz / 1000)`. A tabela separa a taxa calculada a partir do modo DRM da frequência observada pelo [medidor de VBlank](scripts/hermes-vblank-meter.c).
+**Experimento de 15/12/2026.** Comparei duas compilações isoladas de `d8686e8` em virtme-ng, Linux 7.3.5-2-cachyos, quatro vCPUs, 1920×1080 e 240 esperas de VBlank por taxa. O protótipo preservou os totais do CVT e calculou sempre `clock_kHz = arredondar(htotal × vtotal × Hz / 1000)`. A tabela separa a taxa calculada a partir do modo DRM da frequência observada pelo [medidor de VBlank](../tests/hermes-vblank-meter.c).
 
 | Pedido | Modo original | Modo do protótipo | VBlank medido, original → protótipo |
 |---:|---:|---:|---:|
@@ -443,15 +445,15 @@ O [Vibeshine](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b
 
 Nenhuma das duas séries registrou VBlanks perdidos ou overruns. O teste anterior tolerava 5% de desvio e aprovava ambas. Uma verificação separada do clock esperado em kHz detectou o problema a 60, 120 e 144 Hz no original e passou nos três casos com o protótipo. Também passaram `configfs`, `hdr-capture`, `multi-device` e `multi-compositor`. O resultado demonstra a precisão da frequência anunciada. Ainda falta medir a cadência entregue por um compositor real e pelo encoder.
 
-**Integrado na árvore local em 15/12/2026.** O [driver](kernel/hermes-kms/hermes_kms_connector.c) agora recalcula o clock para todas as larguras. O [teste de regressão](scripts/vm-pacing-test.sh) verifica a resolução preferida, a frequência nominal e o clock arredondado ao kHz antes de medir os VBlanks. Na versão anterior, a verificação falhou nos três modos de 1920×1080 da suíte padrão e passou em 854×480 a 60 Hz. Com a correção, os quatro modos e os dois adicionais de 165 e 240 Hz passaram em VMs com Linux 7.3.5 e 6.18.60. A correção preserva a UAPI.
+**Integrado na árvore local em 15/12/2026.** O [driver](../kernel/hermes-kms/hermes_kms_connector.c) agora recalcula o clock para todas as larguras. O [teste de regressão](../scripts/vm-pacing-test.sh) verifica a resolução preferida, a frequência nominal e o clock arredondado ao kHz antes de medir os VBlanks. Na versão anterior, a verificação falhou nos três modos de 1920×1080 da suíte padrão e passou em 854×480 a 60 Hz. Com a correção, os quatro modos e os dois adicionais de 165 e 240 Hz passaram em VMs com Linux 7.3.5 e 6.18.60. A correção preserva a UAPI.
 
 #### Refresh fracionário
 
-**Implementado na árvore local em 15/12/2026, UAPI v17.** O [hermes-kmsctl](tools/hermes-kmsctl/hermes_kmsctl.c) aceita até três casas decimais ou uma razão de inteiros. Por exemplo, `hold 1920x1080@60000/1001` e `hold 1920x1080@59.940` pedem 59940 mHz. As razões são arredondadas ao milihertz mais próximo. A mesma regra cobre 24000/1001, 30000/1001, 120000/1001 e 144000/1001.
+**Implementado na árvore local em 15/12/2026, UAPI v17.** O [hermes-kmsctl](../tools/hermes-kmsctl/hermes_kmsctl.c) aceita até três casas decimais ou uma razão de inteiros. Por exemplo, `hold 1920x1080@60000/1001` e `hold 1920x1080@59.940` pedem 59940 mHz. As razões são arredondadas ao milihertz mais próximo. A mesma regra cobre 24000/1001, 30000/1001, 120000/1001 e 144000/1001.
 
-Na [UAPI](include/uapi/drm/hermes_kms_drm.h), a capacidade `HERMES_KMS_CAP_REFRESH_MILLIHZ` permite usar a flag `HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ` em `SET_OUTPUT`. Sem essa flag, o valor continua em Hz inteiros. O CVT recebe a taxa inteira mais próxima para definir os intervalos de sincronização. O driver ajusta a largura visível e calcula `clock_kHz = arredondar(htotal × vtotal × mHz / 1000000)`. O estado separa o pedido (`requested_refresh_millihz`) da taxa calculada pelo clock e pelos totais do CRTC (`active_refresh_millihz`). A taxa ativa vale zero antes do scanout.
+Na [UAPI](../include/uapi/drm/hermes_kms_drm.h), a capacidade `HERMES_KMS_CAP_REFRESH_MILLIHZ` permite usar a flag `HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ` em `SET_OUTPUT`. Sem essa flag, o valor continua em Hz inteiros. O CVT recebe a taxa inteira mais próxima para definir os intervalos de sincronização. O driver ajusta a largura visível e calcula `clock_kHz = arredondar(htotal × vtotal × mHz / 1000000)`. O estado separa o pedido (`requested_refresh_millihz`) da taxa calculada pelo clock e pelos totais do CRTC (`active_refresh_millihz`). A taxa ativa vale zero antes do scanout.
 
-**Resultados em VM com Linux 7.3.5, quatro vCPUs, 1920×1080 e 240 esperas por modo.** O [teste](scripts/vm-pacing-test.sh) confere o modo preferido em cache após a troca na mesma sessão, o clock em kHz, os dois campos de estado e o período do DRM em nanossegundos. A última coluna mede a cadência pelo tempo transcorrido em `WAIT_VBLANK`.
+**Resultados em VM com Linux 7.3.5, quatro vCPUs, 1920×1080 e 240 esperas por modo.** O [teste](../scripts/vm-pacing-test.sh) confere o modo preferido em cache após a troca na mesma sessão, o clock em kHz, os dois campos de estado e o período do DRM em nanossegundos. A última coluna mede a cadência pelo tempo transcorrido em `WAIT_VBLANK`.
 
 | Pedido em Hz | Clock em kHz | Taxa do modo em Hz | Período em ns | VBlank medido em Hz |
 |---:|---:|---:|---:|---:|
@@ -478,7 +480,7 @@ Antes de anunciar VRR no Hermes, verificar um evento por flip, timestamps monot�
 
 Na release, o driver exporta um retângulo agregado; sequências perdidas exigem considerar o frame inteiro modificado. É seguro, mas pode ser ineficiente em desktops com alterações pequenas e distantes.
 
-**Implementado na branch de desenvolvimento** — O [`GET_DAMAGE`](docs/damage.md) devolve até 16 retângulos entre dois frames separados por até 16 sequências. No benchmark em VM, um consumidor que lê um a cada quatro frames enquanto uma linha é digitada em um terminal processa 22,5% dos pixels, em vez de 100%.
+**Implementado na branch de desenvolvimento** — O [`GET_DAMAGE`](damage.md) devolve até 16 retângulos entre dois frames separados por até 16 sequências. No benchmark em VM, um consumidor que lê um a cada quatro frames enquanto uma linha é digitada em um terminal processa 22,5% dos pixels, em vez de 100%.
 
 | Modelo | Característica |
 |---|---|
@@ -489,7 +491,7 @@ A investigação cobriu múltiplos retângulos, histórico limitado por sequênc
 
 ### 4.8. Buffer cache e reutilização de descritores
 
-Na branch de desenvolvimento, o cache de exportação conserva os DMA-BUFs dos oito objetos mais recentes por saída e fluxo. No teste com dois buffers alocados pelo driver a 1080p60 em VM, a mediana de `ACQUIRE_FRAME` caiu de 18,7 para 9,6 µs após a mudança (`d92d633`). O consumidor pode [reutilizar a importação](docs/buffer-lifetime.md), mas ainda recebe descritores a cada aquisição. A sequência abaixo propõe enviar o descritor apenas na primeira vez que o buffer aparece.
+Na branch de desenvolvimento, o cache de exportação conserva os DMA-BUFs dos oito objetos mais recentes por saída e fluxo. No teste com dois buffers alocados pelo driver a 1080p60 em VM, a mediana de `ACQUIRE_FRAME` caiu de 18,7 para 9,6 µs após a mudança (`d92d633`). O consumidor pode [reutilizar a importação](buffer-lifetime.md), mas ainda recebe descritores a cada aquisição. A sequência abaixo propõe enviar o descritor apenas na primeira vez que o buffer aparece.
 
 ```text
 FRAME 1 → Buffer A + DMA-BUF + fence
@@ -534,7 +536,7 @@ Formalizar perfis configuráveis em userspace. Exemplos ilustrativos (não repre
 | Mobile | 2772 × 1280 | 120 Hz | Não | 153 × 71 |
 | Headless | 1280 × 720 | 60 Hz | Não | Não definido |
 
-Na branch de desenvolvimento, o [`hermes-kms-display`](docs/display-profiles.md) cria, salva e restaura monitores do configfs, e um serviço systemd restaura os salvos na inicialização. O arquivo salvo usa `atributo=valor`.
+Na branch de desenvolvimento, o [`hermes-kms-display`](display-profiles.md) cria, salva e restaura monitores do configfs, e um serviço systemd restaura os salvos na inicialização. O arquivo salvo usa `atributo=valor`.
 
 Exemplo de formato JSON proposto; não é uma configuração atualmente aceita pelo driver nem pela ferramenta:
 
@@ -649,7 +651,7 @@ O segundo modelo deve ser preferido para ambientes multiusuário com fronteiras 
 - **Implementado** — Separação das permissões de controle e captura por meio de `hermes_kms_control_uid` e tokens de sessão.
 - **Implementado** — Revogação de consumidores individuais, com um token por consumidor (UAPI v16, na branch de desenvolvimento).
 - Auditoria de alterações administrativas, sem registrar tokens.
-- **Testado** — Validação de campos reservados da UAPI no [teste de isolamento](tests/session-isolation.c).
+- **Testado** — Validação de campos reservados da UAPI no [teste de isolamento](../tests/session-isolation.c).
 - **Testado** — Remoção de uma placa via configfs durante aquisições e esperas concorrentes.
 - Fuzzing de ioctls e configfs.
 - Revisão das operações de gerenciamento via render node e de todos os caminhos de autorização.
@@ -660,7 +662,7 @@ Fonte: [DRM UAPI e render nodes](https://docs.kernel.org/gpu/drm-uapi.html).
 
 ## 8. DRM Writeback
 
-A branch de desenvolvimento implementa um [conector de writeback opcional](docs/writeback.md), desativado por padrão. A CPU compõe o plano primário e o cursor no framebuffer de destino. Em VM a 4K, a cópia levou 4,6 ms sem conversão de formato e 15,3 ms com conversão. DRM Writeback permite escrever o resultado do pipeline de display em um framebuffer de destino fornecido por userspace, com atomic commit, formatos anunciados e fences de conclusão.
+A branch de desenvolvimento implementa um [conector de writeback opcional](writeback.md), desativado por padrão. A CPU compõe o plano primário e o cursor no framebuffer de destino. Em VM a 4K, a cópia levou 4,6 ms sem conversão de formato e 15,3 ms com conversão. DRM Writeback permite escrever o resultado do pipeline de display em um framebuffer de destino fornecido por userspace, com atomic commit, formatos anunciados e fences de conclusão.
 
 | Captura Hermes-KMS | DRM Writeback |
 |---|---|
@@ -677,7 +679,7 @@ Fontes: [DRM/KMS](https://docs.kernel.org/gpu/drm-kms.html), [VKMS](https://gith
 
 ## 9. Biblioteca e daemon
 
-A branch de desenvolvimento inclui a [`libhermeskms`](docs/libhermeskms.md), com sessão, aquisição, liberação, eventos e regiões alteradas. O daemon e os bindings para outras linguagens continuam como propostas.
+A branch de desenvolvimento inclui a [`libhermeskms`](libhermeskms.md), com sessão, aquisição, liberação, eventos e regiões alteradas. O daemon e os bindings para outras linguagens continuam como propostas.
 
 ```mermaid
 flowchart TD
@@ -732,7 +734,7 @@ O README registra uma medição histórica em KWin/720p de aproximadamente 8 µs
 
 Fonte: [README Hermes-KMS](https://github.com/Open-Pantheon/Hermes-KMS/blob/main/README.md).
 
-O [benchmark de captura](tests/capture-bench.c) já mede o custo do driver sem GPU. O [script de VM](scripts/vm-capture-bench.sh) padroniza as configurações e exporta resultados em JSON. A comparação entre Hermes-KMS, EVDI, VKMS e captura nativa do compositor ainda exige cargas equivalentes. Registrar GPU, driver, kernel, compositor, formato, modifier, resolução, refresh, método de medição, carga e número de consumidores.
+O [benchmark de captura](../tests/capture-bench.c) já mede o custo do driver sem GPU. O [script de VM](../scripts/vm-capture-bench.sh) padroniza as configurações e exporta resultados em JSON. A comparação entre Hermes-KMS, EVDI, VKMS e captura nativa do compositor ainda exige cargas equivalentes. Registrar GPU, driver, kernel, compositor, formato, modifier, resolução, refresh, método de medição, carga e número de consumidores.
 
 ### 10.1. Custo potencial de cópias
 
@@ -826,7 +828,7 @@ Não expor tokens, conteúdo de frames ou outros dados sensíveis nos tracepoint
 
 ## 12. Organização interna
 
-Na release, o arquivo `hermes_kms.c` possui aproximadamente 6.141 linhas. A branch de desenvolvimento já o separou por subsistema, conforme a [organização do código](docs/driver-design.md#source-layout). A estrutura abaixo é a proposta original e difere em alguns nomes; as pastas de userspace e testes não foram reorganizadas.
+Na release, o arquivo `hermes_kms.c` possui aproximadamente 6.141 linhas. A branch de desenvolvimento já o separou por subsistema, conforme a [organização do código](driver-design.md#source-layout). A estrutura abaixo é a proposta original e difere em alguns nomes; as pastas de userspace e testes não foram reorganizadas.
 
 ```text
 kernel/hermes-kms/
@@ -876,7 +878,7 @@ Continuar produzindo um único módulo `hermes_kms.ko`. Refatorar em PRs mecâni
 
 ## 13. Estabilização e upstream
 
-A [estratégia de upstream](docs/upstreaming.md) define a ordem das contribuições, os pré-requisitos e os critérios de parada.
+A [estratégia de upstream](upstreaming.md) define a ordem das contribuições, os pré-requisitos e os critérios de parada.
 
 Objetivo de longo prazo: levar pelo menos o núcleo genérico ao Linux upstream ou colaborar com VKMS e DRM para introduzir abstrações genéricas necessárias.
 
@@ -959,24 +961,24 @@ As versões abaixo são sugestões de planejamento, não compromissos de release
 
 P0 indica prioridade crítica, P1 alta, P2 média e P3 de longo prazo.
 
-- [x] **P0** — Auditar reutilização de buffers e release fences. A [auditoria](docs/buffer-lifetime.md) mediu a janela de sobrescrita. O [protótipo de liberação limitada](#protótipo-de-liberação-limitada) foi testado em VM. Falta a liberação assíncrona por fence de GPU.
-- [x] **P0** — Testar isolamento e revogação de sessões. O [teste de isolamento](tests/session-isolation.c) cobre saídas, placas, substituição de sessões, descritores revogados e concorrência com oito threads.
-- [x] **P0** — Integrar IGT e sanitizers ao CI. O [job de VMs](.github/workflows/ci.yml) integra IGT 2.6, KASAN, UBSAN, lockdep e kmemleak. A [referência do IGT](tests/igt-expected.txt) registra uma falha conhecida em `kms_addfb_basic size-max`. O [teste de KUnit](scripts/vm-kunit-test.sh) executa 12 casos em um kernel com `CONFIG_KUNIT`.
-- [x] **P0** — Criar benchmark padronizado de captura. O [benchmark em VM](scripts/vm-capture-bench.sh) mede o caminho do driver com buffers próprios e importados, sem exigir GPU.
-- [x] **P1** — Modularizar o código do kernel. O módulo foi [separado por subsistema](docs/driver-design.md#source-layout) (`5bcdbc8`, `e4a6969`).
-- [x] **P0** — Investigar GPU pairing upstream no KWin. O [relatório](docs/kwin-gpu-pairing.md) documenta o diagnóstico, os testes AMD e a proposta para o backend DRM.
+- [x] **P0** — Auditar reutilização de buffers e release fences. A [auditoria](buffer-lifetime.md) mediu a janela de sobrescrita. O [protótipo de liberação limitada](#protótipo-de-liberação-limitada) foi testado em VM. Falta a liberação assíncrona por fence de GPU.
+- [x] **P0** — Testar isolamento e revogação de sessões. O [teste de isolamento](../tests/session-isolation.c) cobre saídas, placas, substituição de sessões, descritores revogados e concorrência com oito threads.
+- [x] **P0** — Integrar IGT e sanitizers ao CI. O [job de VMs](../.github/workflows/ci.yml) integra IGT 2.6, KASAN, UBSAN, lockdep e kmemleak. A [referência do IGT](../tests/igt-expected.txt) registra uma falha conhecida em `kms_addfb_basic size-max`. O [teste de KUnit](../scripts/vm-kunit-test.sh) executa 12 casos em um kernel com `CONFIG_KUNIT`.
+- [x] **P0** — Criar benchmark padronizado de captura. O [benchmark em VM](../scripts/vm-capture-bench.sh) mede o caminho do driver com buffers próprios e importados, sem exigir GPU.
+- [x] **P1** — Modularizar o código do kernel. O módulo foi [separado por subsistema](driver-design.md#source-layout) (`5bcdbc8`, `e4a6969`).
+- [x] **P0** — Investigar GPU pairing upstream no KWin. O [relatório](kwin-gpu-pairing.md) documenta o diagnóstico, os testes AMD e a proposta para o backend DRM.
 - [ ] **P0** — Validar GPU-origin allocation na NVIDIA. **Parcial.** O [experimento com a RTX 5060 Ti][nvidia-probe] confirmou alocação, importação PRIME e pixels via EGL/GL/CUDA sem KWin. Na sessão com KWin 6.8.2, o compositor ainda entregou um buffer em memória do sistema.
-- [x] **P1** — Expandir validação de HDR e cores. O [teste de cores](scripts/vm-color-pipeline-test.sh) compara os pixels capturados, confere a sinalização do bitstream HEVC e as cores decodificadas. Usa encoder por software. Conversores e encoders de GPU ficam em aberto.
-- [x] **P1** — Criar libhermeskms. A [biblioteca](docs/libhermeskms.md) cobre aquisição, liberação, eventos e compatibilidade com drivers anteriores.
-- [x] **P1** — Implementar identidade e perfis persistentes. O [`hermes-kms-display`](docs/display-profiles.md) salva os monitores do configfs e os restaura com o mesmo EDID após reiniciar.
-- [x] **P1** — Adicionar notificações assíncronas. Os [eventos por saída](docs/events.md) chegam pelo `epoll` (`afc15b9`, `4bc03c6`).
+- [x] **P1** — Expandir validação de HDR e cores. O [teste de cores](../scripts/vm-color-pipeline-test.sh) compara os pixels capturados, confere a sinalização do bitstream HEVC e as cores decodificadas. Usa encoder por software. Conversores e encoders de GPU ficam em aberto.
+- [x] **P1** — Criar libhermeskms. A [biblioteca](libhermeskms.md) cobre aquisição, liberação, eventos e compatibilidade com drivers anteriores.
+- [x] **P1** — Implementar identidade e perfis persistentes. O [`hermes-kms-display`](display-profiles.md) salva os monitores do configfs e os restaura com o mesmo EDID após reiniciar.
+- [x] **P1** — Adicionar notificações assíncronas. Os [eventos por saída](events.md) chegam pelo `epoll` (`afc15b9`, `4bc03c6`).
 - [x] **P1** — Implementar [refresh fracionário](#refresh-fracionário). A UAPI v17, o driver e o CLI aceitam milihertz. A precisão e a compatibilidade foram verificadas em VM.
-- [x] **P2** — Expandir damage tracking. O [`GET_DAMAGE`](docs/damage.md) devolve até 16 regiões e cobre frames perdidos.
+- [x] **P2** — Expandir damage tracking. O [`GET_DAMAGE`](damage.md) devolve até 16 regiões e cobre frames perdidos.
 - [x] **P2** — Investigar cache de aquisições. O [cache de exportação](#48-buffer-cache-e-reutilização-de-descritores) foi ampliado e medido. Evitar o reenvio de descritores permanece uma proposta.
-- [x] **P2** — Implementar DRM Writeback opcional. O [conector](docs/writeback.md) passa nos seis testes `kms_writeback` do IGT.
+- [x] **P2** — Implementar DRM Writeback opcional. O [conector](writeback.md) passa nos seis testes `kms_writeback` do IGT.
 - [x] **P2** — Investigar VRR virtual. A [análise do agendamento](#vrr-virtual) cobre o algoritmo e os critérios de teste. A implementação e a validação no compositor ficam em aberto.
-- [x] **P2** — Criar integração genérica com OBS e outros hosts. A [fonte para OBS](docs/obs.md) foi testada em VM com a libobs e renderização por software. O documento também descreve os passos para outros hosts. Falta testar em uma sessão desktop com GPU real.
-- [x] **P3** — Preparar estratégia de upstream. O [documento](docs/upstreaming.md) define a ordem, os pré-requisitos e os critérios de parada. Nenhum patch foi enviado.
+- [x] **P2** — Criar integração genérica com OBS e outros hosts. A [fonte para OBS](obs.md) foi testada em VM com a libobs e renderização por software. O documento também descreve os passos para outros hosts. Falta testar em uma sessão desktop com GPU real.
+- [x] **P3** — Preparar estratégia de upstream. O [documento](upstreaming.md) define a ordem, os pré-requisitos e os critérios de parada. Nenhum patch foi enviado.
 
 ### 14.2. Próximo item recomendado
 
@@ -988,16 +990,16 @@ Todos os itens desta tabela foram implementados, medidos ou testados localmente.
 
 | Referência | O que aproveitar no Hermes | Como validar |
 |---|---|---|
-| [Vibeshine, seleção de GPU](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b294c29e5cbf22d755ddbd62/linux/kwin_gpu_interposer.cpp#L176-L215) | **Implementado.** O [preload do Hermes](tools/hermes-kms-gpu-pair/hermes_kms_gpu_pair.c) guarda o endereço PCI anunciado ao compositor e confere o descritor depois de abri-lo. | Simular renumeração de `renderD*` entre enumeração e abertura. Verificar que a seleção explícita nunca usa outra GPU e que o caminho original continua disponível. |
-| [Vibeshine, apresentação](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b294c29e5cbf22d755ddbd62/linux/vibeshine-drm/vkms_drv.c#L877-L909) | **Medido.** O [benchmark de captura](scripts/vm-capture-bench.sh) já separa os dois instantes. A 1080p60 em VM, a publicação ocorre 32 µs (p50) e 46 µs (p99) após o envio do flip. O evento de conclusão chega em 16,66 ms (p50) e 16,71 ms (p99). | Correlacionar sequência, horário de aquisição e evento de flip no benchmark em VM. Comparar p50 e p99. |
-| [Vibeshine, proteção de leitura](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b294c29e5cbf22d755ddbd62/linux/vibeshine-drm/vkms_capture.c#L41-L69) | O caminho opcional espera a saída dos leitores. O Hermes implementou o [limite de um VBlank e a sinalização de expiração](docs/buffer-lifetime.md). | Simular consumidor lento, encerramento e revogação durante a leitura. Conferir sobrescritas e progresso do compositor. |
-| [EVDI, regiões alteradas](https://github.com/DisplayLink/evdi/blob/bd30781170116687cc6bc8615231dc8a9ab74205/module/evdi_painter.c#L142-L178) | **Implementado.** O [`GET_DAMAGE`](docs/damage.md) devolve até 16 regiões. O EVDI combina duas quando o retângulo resultante custa no máximo a soma das áreas. | Medir pixels cobertos e custo de processamento em texto, rolagem e vídeo. Preservar o quadro completo após lacunas de sequência. |
-| [EVDI, eventos DRM](https://github.com/DisplayLink/evdi/blob/bd30781170116687cc6bc8615231dc8a9ab74205/module/evdi_painter.c#L322-L377) | **Implementado.** Os [eventos por saída](docs/events.md) consolidam atualizações do cursor e usam um descritor por saída. | Testar `epoll` com dois monitores, fila cheia e revogação. Garantir que desconexão e revogação permaneçam observáveis. |
-| [VKMS, VBlank](https://github.com/torvalds/linux/blob/741be8d29b7ed4f9410ff8e70589e93b816f150a/drivers/gpu/drm/vkms/vkms_crtc.c#L167-L203) | **Testado.** O Hermes já segue o modelo de armar o evento para o próximo VBlank. O [teste de transições](scripts/vm-flip-events-test.sh) envia flips antes de trocar a taxa ou a resolução e de desligar e religar a saída. Cada flip recebeu exatamente um evento. | Alternar 60/144 Hz, desligar e religar a saída com flips pendentes. Procurar eventos duplicados ou ausentes. |
+| [Vibeshine, seleção de GPU](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b294c29e5cbf22d755ddbd62/linux/kwin_gpu_interposer.cpp#L176-L215) | **Implementado.** O [preload do Hermes](../tools/hermes-kms-gpu-pair/hermes_kms_gpu_pair.c) guarda o endereço PCI anunciado ao compositor e confere o descritor depois de abri-lo. | Simular renumeração de `renderD*` entre enumeração e abertura. Verificar que a seleção explícita nunca usa outra GPU e que o caminho original continua disponível. |
+| [Vibeshine, apresentação](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b294c29e5cbf22d755ddbd62/linux/vibeshine-drm/vkms_drv.c#L877-L909) | **Medido.** O [benchmark de captura](../scripts/vm-capture-bench.sh) já separa os dois instantes. A 1080p60 em VM, a publicação ocorre 32 µs (p50) e 46 µs (p99) após o envio do flip. O evento de conclusão chega em 16,66 ms (p50) e 16,71 ms (p99). | Correlacionar sequência, horário de aquisição e evento de flip no benchmark em VM. Comparar p50 e p99. |
+| [Vibeshine, proteção de leitura](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b294c29e5cbf22d755ddbd62/linux/vibeshine-drm/vkms_capture.c#L41-L69) | O caminho opcional espera a saída dos leitores. O Hermes implementou o [limite de um VBlank e a sinalização de expiração](buffer-lifetime.md). | Simular consumidor lento, encerramento e revogação durante a leitura. Conferir sobrescritas e progresso do compositor. |
+| [EVDI, regiões alteradas](https://github.com/DisplayLink/evdi/blob/bd30781170116687cc6bc8615231dc8a9ab74205/module/evdi_painter.c#L142-L178) | **Implementado.** O [`GET_DAMAGE`](damage.md) devolve até 16 regiões. O EVDI combina duas quando o retângulo resultante custa no máximo a soma das áreas. | Medir pixels cobertos e custo de processamento em texto, rolagem e vídeo. Preservar o quadro completo após lacunas de sequência. |
+| [EVDI, eventos DRM](https://github.com/DisplayLink/evdi/blob/bd30781170116687cc6bc8615231dc8a9ab74205/module/evdi_painter.c#L322-L377) | **Implementado.** Os [eventos por saída](events.md) consolidam atualizações do cursor e usam um descritor por saída. | Testar `epoll` com dois monitores, fila cheia e revogação. Garantir que desconexão e revogação permaneçam observáveis. |
+| [VKMS, VBlank](https://github.com/torvalds/linux/blob/741be8d29b7ed4f9410ff8e70589e93b816f150a/drivers/gpu/drm/vkms/vkms_crtc.c#L167-L203) | **Testado.** O Hermes já segue o modelo de armar o evento para o próximo VBlank. O [teste de transições](../scripts/vm-flip-events-test.sh) envia flips antes de trocar a taxa ou a resolução e de desligar e religar a saída. Cada flip recebeu exatamente um evento. | Alternar 60/144 Hz, desligar e religar a saída com flips pendentes. Procurar eventos duplicados ou ausentes. |
 
 #### Validação externa pendente
 
-A [integração local da UAPI 20](docs/nvidia.md) traz os testes da branch experimental, identificação do exportador PRIME por frame, negociação de layouts e ajustes no pareamento do KWin. A comparação inclui Vibeshine DRM, NVIDIA DRM, Sunshine e NvFBC. A validação com NVENC continua em aberto.
+A [integração local da UAPI 20](nvidia.md) traz os testes da branch experimental, identificação do exportador PRIME por frame, negociação de layouts e ajustes no pareamento do KWin. A comparação inclui Vibeshine DRM, NVIDIA DRM, Sunshine e NvFBC. A validação com NVENC continua em aberto.
 
 **P0 — NVIDIA com KWin e NVENC.** A validação exige uma máquina NVIDIA e pode seguir separadamente. O teste isolado já demonstrou que a GPU consegue produzir um buffer compatível. Falta verificar se o compositor entrega esse buffer ao Hermes-KMS durante o streaming.
 

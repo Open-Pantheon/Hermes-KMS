@@ -59,11 +59,13 @@ jobs:
         shell: bash
         run: |
           mapfile -t shell_files < <(
-            git ls-files '*.sh' hermes-kms.install \
-              scripts/hermes-kms-setup scripts/hermes-kms-seatd-instance \
-              scripts/hermes-kms-display
+            git ls-files '*.sh' '*.install' 'scripts/hermes-kms-*' \
+              tools/hermes-kms-kwin/hermes-kms-kwin
           )
-          bash -n "${shell_files[@]}"
+          for script in "${shell_files[@]}"; do
+            bash -n "$script"
+          done
+          cmp .containerignore .dockerignore
           bash -n PKGBUILD
           dash -n scripts/hermes-kms-setup
           dash -n scripts/hermes-kms-display
@@ -136,14 +138,15 @@ jobs:
               $(pkg-config --cflags libdrm) \
               -x c++ -c -o "$RUNNER_TEMP/installed-header-cxx.o" -
 
-      - name: Clean every build product
+      - name: Check userspace cleanup
         run: |
           make clean-tools
-          test ! -e tools/hermes-kmsctl/hermes-kmsctl
-          test ! -e tools/hermes-sysmem-import-check/hermes-sysmem-import-check
-          test ! -e tools/hermes-imported-scanout-test/hermes-imported-scanout-test
-          test ! -e tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test
-          test ! -e tools/hermes-import-cache-check/hermes-import-cache-check
+          # Include ignored binaries and new products missing from .gitignore.
+          leftovers=$(git ls-files --others -- lib tests tools)
+          if [[ -n "$leftovers" ]]; then
+            printf 'Files left after make clean-tools:\n%s\n' "$leftovers" >&2
+            exit 1
+          fi
 
       - name: Reject whitespace errors
         run: git diff --check

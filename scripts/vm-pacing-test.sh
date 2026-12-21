@@ -14,7 +14,7 @@ set -u
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KO="$REPO/kernel/hermes-kms/hermes_kms.ko"
-METER_SRC="$REPO/scripts/hermes-vblank-meter.c"
+METER_SRC="$REPO/tests/hermes-vblank-meter.c"
 TEST_TMP="$(mktemp -d /tmp/hermes-pacing.XXXXXX)"
 METER_BIN="$TEST_TMP/hermes-vblank-meter"
 BUILD_LOG="$TEST_TMP/meter-build.log"

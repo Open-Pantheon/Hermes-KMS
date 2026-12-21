@@ -9,7 +9,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KO="$REPO/kernel/hermes-kms/hermes_kms.ko"
-SRC="$REPO/scripts/hermes-session-lifecycle.c"
+SRC="$REPO/tests/hermes-session-lifecycle.c"
 TEST_TMP="$(mktemp -d /tmp/hermes-session-lifecycle.XXXXXX)"
 CTL="$REPO/tools/hermes-kmsctl/hermes-kmsctl"
 BIN="$TEST_TMP/hermes-session-lifecycle"

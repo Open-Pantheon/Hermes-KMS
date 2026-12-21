@@ -3,7 +3,7 @@
 #
 # Runs tests/session-isolation in a disposable virtme-ng guest, against two
 # cards with two outputs each, plus a configfs card it creates and removes
-# underneath a running capture. scripts/hermes-session-lifecycle.c covers
+# underneath a running capture. tests/hermes-session-lifecycle.c covers
 # rotation and revocation on one output; this covers what a session must not
 # reach (other outputs, other cards, the next session, a forged token) and
 # runs every session operation at once from several threads, which is what a

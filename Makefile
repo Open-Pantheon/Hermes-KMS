@@ -62,15 +62,34 @@ DKMS_NAME := hermes-kms
 DKMS_VERSION := $(shell awk '/^#define HERMES_KMS_DRIVER_MAJOR/{maj=$$3} /^#define HERMES_KMS_DRIVER_MINOR/{min=$$3} /^#define HERMES_KMS_DRIVER_PATCH/{pat=$$3} END{print maj"."min"."pat}' kernel/hermes-kms/hermes_kms_drv.h)
 DKMS_SRC := /usr/src/$(DKMS_NAME)-$(DKMS_VERSION)
 
-.PHONY: all full check check-uapi check-mode check-session check-edid check-edid-conformity check-damage check-lib modules tools lib install-runtime-udev uninstall-runtime-udev install-core-configs install-broker-configs uninstall-core-configs uninstall-broker-configs \
-	install-dev-udev uninstall-dev-udev \
-	dkms-install dkms-uninstall modules-install install-configs \
-	install-uapi uninstall-uapi install-lib uninstall-lib clean clean-tools
+# The default build needs only the kernel toolchain and headers.
+.PHONY: all full help modules tools lib obs-plugin clean clean-tools
+.PHONY: check check-uapi check-mode check-session check-edid check-edid-conformity check-damage check-lib
+.PHONY: dkms-install dkms-uninstall modules-install install-configs install-core-configs install-broker-configs
+.PHONY: install-runtime-udev uninstall-runtime-udev install-dev-udev uninstall-dev-udev
+.PHONY: uninstall-core-configs uninstall-broker-configs install-uapi uninstall-uapi install-lib uninstall-lib
+.PHONY: install-obs-plugin uninstall-obs-plugin
 
 all: modules
 
 # Opt in to developer diagnostics that need libdrm, VAAPI, GBM, EGL and GL.
 full: modules tools lib
+
+help:
+	@printf '%-25s %s\n' \
+		'make'                 'Build the kernel module for KDIR (defaults to the running kernel)' \
+		'make full'            'Build the module, diagnostic tools and libhermeskms' \
+		'make tools'           'Build the control and diagnostic tools' \
+		'make lib'             'Build libhermeskms' \
+		'make gpu-pair'        'Build the KWin pairing preload' \
+		'make obs-plugin'      'Build the optional OBS Studio source' \
+		'make check'           'Run userspace checks without loading the driver' \
+		'make check-gpu-pair'  'Test GPU pairing with simulated devices' \
+		'make check-kwin-helper' 'Test the KWin launcher' \
+		'make test-binaries'   'Build the DRM integration tests without running them' \
+		'make clean-tools'     'Remove userspace build products' \
+		'make clean'           'Also remove local module products, keeping build/ intact'
+	@printf '\nSee docs/installation.md and docs/testing.md for dependencies and VM tests.\n'
 
 GPU_CHECKS := check-nvidia-version check-frame-verify check-gpu-pattern check-gpu-modifiers
 check: check-release-version check-uapi check-mode check-session check-edid check-edid-conformity check-damage check-lib $(GPU_CHECKS)
@@ -423,13 +442,19 @@ install-compositor: tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
 	install -Dm0644 packaging/systemd/plasma-kwin_wayland.service.d/hermes-kms.conf \
 		'$(DESTDIR)/usr/lib/systemd/user/plasma-kwin_wayland.service.d/hermes-kms.conf'
 
-tools: tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test tools/hermes-import-cache-check/hermes-import-cache-check \
-	tools/hermes-kmsctl/hermes-kmsctl tools/hermes-kms-import-check/hermes-kms-import-check \
-	tools/hermes-egl-import-check/hermes-egl-import-check tools/hermes-egl-import-check/pitch-detect \
-	tools/hermes-sysmem-import-check/hermes-sysmem-import-check \
-	tools/hermes-imported-scanout-test/hermes-imported-scanout-test \
+TOOL_BINARIES := tools/hermes-cursor-probe/hermes_cursor_probe \
+	tools/hermes-egl-import-check/hermes-egl-import-check \
+	tools/hermes-egl-import-check/pitch-detect \
+	tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test \
 	tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test \
-	tools/hermes-pixel-peek/hermes_pixel_peek tools/hermes-cursor-probe/hermes_cursor_probe
+	tools/hermes-import-cache-check/hermes-import-cache-check \
+	tools/hermes-imported-scanout-test/hermes-imported-scanout-test \
+	tools/hermes-kms-import-check/hermes-kms-import-check \
+	tools/hermes-kmsctl/hermes-kmsctl \
+	tools/hermes-pixel-peek/hermes_pixel_peek \
+	tools/hermes-sysmem-import-check/hermes-sysmem-import-check
+
+tools: $(TOOL_BINARIES)
 
 tools/hermes-kmsctl/hermes-kmsctl: tools/hermes-kmsctl/hermes_kmsctl.c tools/hermes_mode.h tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) $(UAPI_CFLAGS) -o $@ $<
@@ -465,6 +490,7 @@ tools/hermes-sysmem-import-check/hermes-sysmem-import-check: tools/hermes-sysmem
 tools/hermes-egl-import-check/pitch-detect: tools/hermes-egl-import-check/pitch_detect.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
 	@test -n "$(EGL_CHECK_LIBS)" || { printf 'missing libdrm/gbm/egl/gl pkg-config metadata\n' >&2; exit 1; }
 	$(CC) $(CFLAGS) $(UAPI_CFLAGS) $(EGL_CHECK_CFLAGS) -o $@ $< $(EGL_CHECK_LIBS)
+
 tools/hermes-pixel-peek/hermes_pixel_peek: tools/hermes-pixel-peek/hermes_pixel_peek.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) $(UAPI_CFLAGS) -o $@ $<
 
@@ -557,21 +583,15 @@ uninstall-dev-udev:
 	udevadm trigger --subsystem-match=drm --action=change || true
 	@printf 'removed Hermes-KMS development udev rules\n'
 
+# Keep the guest runner and cleanup in sync with the integration build.
+TEST_BINARIES := tests/capture-bench tests/color-pipeline tests/damage tests/events \
+	tests/flip-events tests/hdr-capture tests/libhermeskms tests/session-isolation tests/writeback
+OPTIONAL_BINARIES := $(OBS_PLUGIN) tests/obs-source \
+	tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair
+
 clean-tools:
-	$(RM) tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test tools/hermes-import-cache-check/hermes-import-cache-check
-	$(RM) tests/hdr-capture tests/capture-bench tests/session-isolation tests/libhermeskms
-	$(RM) tests/events tests/damage tests/color-pipeline tests/writeback tests/flip-events
-	$(RM) $(LIBHERMESKMS) lib/libhermeskms.so
-	$(RM) tools/hermes-kmsctl/hermes-kmsctl
-	$(RM) tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair
-	$(RM) tools/hermes-kms-import-check/hermes-kms-import-check
-	$(RM) tools/hermes-egl-import-check/hermes-egl-import-check
-	$(RM) tools/hermes-egl-import-check/pitch-detect
-	$(RM) tools/hermes-sysmem-import-check/hermes-sysmem-import-check
-	$(RM) tools/hermes-imported-scanout-test/hermes-imported-scanout-test
-	$(RM) tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
-	$(RM) tools/hermes-pixel-peek/hermes_pixel_peek
-	$(RM) tools/hermes-cursor-probe/hermes_cursor_probe
+	$(RM) -- $(TOOL_BINARIES) $(TEST_BINARIES) $(OPTIONAL_BINARIES)
+	$(RM) -- $(LIBHERMESKMS) lib/libhermeskms.so
 
 clean: clean-tools
 	@if [ -f '$(KDIR)/Makefile' ]; then \
@@ -580,17 +600,17 @@ clean: clean-tools
 		$(RM) kernel/hermes-kms/*.o kernel/hermes-kms/*.ko \
 			kernel/hermes-kms/*.mod kernel/hermes-kms/*.mod.c \
 			kernel/hermes-kms/Module.symvers kernel/hermes-kms/modules.order \
-			kernel/hermes-kms/.*.cmd; \
+			kernel/hermes-kms/.*.cmd kernel/hermes-kms/.module-common.o; \
 		$(RM) -r -- kernel/hermes-kms/.tmp_versions; \
 		printf 'kernel build tree unavailable; removed local module artifacts directly\n'; \
 	fi
 
-.PHONY: check-hdr-build
-# Runtime execution is deliberately separate: it needs an isolated DRM master.
-check-hdr-build: tests/hdr-capture tests/capture-bench tests/session-isolation \
-	tests/libhermeskms tests/events tests/damage tests/color-pipeline tests/writeback \
-	tests/flip-events \
-	tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
+.PHONY: test-binaries check-hdr-build
+# Build only. The tests run under scripts/vm-run-tests.sh in disposable guests.
+test-binaries: $(TEST_BINARIES)
+
+# Keep the existing target for CI, packagers and older instructions.
+check-hdr-build: test-binaries tools/hermes-hdr-metadata-test/hermes-hdr-metadata-test
 
 tests/hdr-capture: tests/hdr-capture.c tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
