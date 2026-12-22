@@ -82,6 +82,7 @@ help:
 		'make tools'           'Build the control and diagnostic tools' \
 		'make lib'             'Build libhermeskms' \
 		'make gpu-pair'        'Build the KWin pairing preload' \
+		'make kwin-probe'      'Build the optional libkwin 6.8 scanout probe and preload' \
 		'make obs-plugin'      'Build the optional OBS Studio source' \
 		'make check'           'Run userspace checks without loading the driver' \
 		'make check-gpu-pair'  'Test GPU pairing with simulated devices' \
@@ -418,6 +419,20 @@ uninstall-lib:
 GPU_PAIR_CFLAGS := $(shell pkg-config --cflags libdrm gbm 2>/dev/null)
 GPU_PAIR_LIBS := $(shell pkg-config --libs libdrm 2>/dev/null)
 
+# Keep the compositor development files optional, including for packagers.
+KWIN_PROBE := tools/hermes-kwin-probe/hermes-kwin-probe
+KWIN_INCLUDE ?= /usr/include/kwin
+KWIN_PROBE_DEPS := Qt6Gui Qt6Qml libdrm gbm epoxy
+.PHONY: kwin-probe
+kwin-probe: gpu-pair $(KWIN_PROBE)
+
+$(KWIN_PROBE): tools/hermes-kwin-probe/hermes_kwin_probe.cpp
+	@test -f "$(KWIN_INCLUDE)/core/gpumanager.h" || { echo 'Set KWIN_INCLUDE to the KWin 6.8 include directory' >&2; exit 1; }
+	@pkg-config --print-errors --exists $(KWIN_PROBE_DEPS)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++23 -fPIC -Wall -Wextra -I"$(KWIN_INCLUDE)" \
+		$$(pkg-config --cflags $(KWIN_PROBE_DEPS)) -o $@ $< $(LDFLAGS) \
+		-lkwin $$(pkg-config --libs $(KWIN_PROBE_DEPS))
+
 .PHONY: gpu-pair check-gpu-pair check-kwin-helper install-compositor
 gpu-pair: tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
 
@@ -590,7 +605,7 @@ uninstall-dev-udev:
 # Keep the guest runner and cleanup in sync with the integration build.
 TEST_BINARIES := tests/capture-bench tests/color-pipeline tests/damage tests/events \
 	tests/flip-events tests/hdr-capture tests/libhermeskms tests/session-isolation tests/writeback
-OPTIONAL_BINARIES := $(OBS_PLUGIN) tests/obs-source \
+OPTIONAL_BINARIES := $(OBS_PLUGIN) tests/obs-source $(KWIN_PROBE) \
 	tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair
 
 clean-tools:

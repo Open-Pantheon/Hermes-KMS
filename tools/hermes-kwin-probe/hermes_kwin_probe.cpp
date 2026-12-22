@@ -1,0 +1,329 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Exercise libkwin's compositor-side allocator without starting a compositor.
+// No SET_OUTPUT, modeset, atomic commit or reads of the desktop.
+#include <QCommandLineParser>
+#include <QCoreApplication>
+#include <QScopeGuard>
+#include <QFileInfo>
+#include <QRegularExpression>
+#include <config-kwin.h>
+#include <core/drmdevice.h>
+#include <core/gpumanager.h>
+#include <core/outputlayer.h>
+#include <opengl/egldisplay.h>
+#include <opengl/eglswapchain.h>
+
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cinttypes>
+#include <cstdio>
+#include <cstring>
+#include <gbm.h>
+#include <optional>
+#include <sys/stat.h>
+#include <xf86drmMode.h>
+
+using namespace KWin;
+
+static FormatModifierMap primaryFormats(int fd)
+{
+    FormatModifierMap result;
+    if (drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1))
+        return result;
+    auto planes = drmModeGetPlaneResources(fd);
+    if (!planes)
+        return result;
+    // All outputs on a Hermes card have the same primary plane capabilities.
+    for (uint32_t i = 0; i < planes->count_planes && result.isEmpty(); ++i) {
+        auto props = drmModeObjectGetProperties(fd, planes->planes[i], DRM_MODE_OBJECT_PLANE);
+        if (!props)
+            continue;
+        bool primary = false;
+        uint32_t blobId = 0;
+        for (uint32_t j = 0; j < props->count_props; ++j) {
+            auto prop = drmModeGetProperty(fd, props->props[j]);
+            if (!prop)
+                continue;
+            if (!strcmp(prop->name, "type"))
+                primary = props->prop_values[j] == DRM_PLANE_TYPE_PRIMARY;
+            if (!strcmp(prop->name, "IN_FORMATS"))
+                blobId = props->prop_values[j];
+            drmModeFreeProperty(prop);
+        }
+        drmModeFreeObjectProperties(props);
+        if (!primary || !blobId)
+            continue;
+        if (auto blob = drmModeGetPropertyBlob(fd, blobId)) {
+            drmModeFormatModifierIterator it{};
+            while (drmModeFormatModifierBlobIterNext(blob, &it))
+                result[it.fmt].insert(it.mod);
+            drmModeFreePropertyBlob(blob);
+        }
+    }
+    drmModeFreePlaneResources(planes);
+    return result;
+}
+
+struct Results
+{
+    int allocated = 0;
+    int egl = 0;
+    int prime = 0;
+};
+
+// EglSwapchain::create returns null both on allocator failure and when the
+// allocated DMA-BUF cannot be imported as a GL framebuffer. Record the boundary.
+class AllocationProbe final : public GraphicsBufferAllocator
+{
+public:
+    explicit AllocationProbe(GraphicsBufferAllocator *allocator) : backend(allocator) {}
+    bool allocated = false;
+    GraphicsBuffer *allocate(const GraphicsBufferOptions &options) override
+    {
+        auto buffer = backend->allocate(options);
+        if (buffer) {
+            allocated = true;
+            const auto *attrs = buffer->dmabufAttributes();
+            printf(" gbm=ok planes=%d modifier=0x%016" PRIx64, attrs->planeCount, attrs->modifier);
+        } else {
+            printf(" gbm=failed");
+        }
+        return buffer;
+    }
+private:
+    GraphicsBufferAllocator *backend;
+};
+
+// Import into our own non-master fd and immediately remove the framebuffer.
+// The same GEM handle can occur on more than one plane.
+static bool registerBuffer(int fd, const DmaBufAttributes &a, Results &results)
+{
+    if (a.planeCount < 1 || a.planeCount > 4 || a.modifier == DRM_FORMAT_MOD_INVALID) {
+        printf(" invalid explicit layout");
+        return false;
+    }
+    std::array<uint32_t, 4> handles{};
+    auto cleanup = qScopeGuard([&] {
+        for (auto it = handles.begin(); it != handles.end(); ++it) {
+            if (*it && std::find(handles.begin(), it, *it) == it)
+                drmCloseBufferHandle(fd, *it);
+        }
+    });
+    std::array<uint64_t, 4> mods{};
+    for (int i = 0; i < a.planeCount; ++i) {
+        if (drmPrimeFDToHandle(fd, a.fd[i].get(), &handles[i])) {
+            printf(" PRIME[%d]=%s", i, strerror(errno));
+            return false;
+        }
+        mods[i] = a.modifier;
+    }
+    ++results.prime;
+    printf(" PRIME=ok");
+    uint32_t fb = 0;
+    if (drmModeAddFB2WithModifiers(fd, a.width, a.height, a.format, handles.data(),
+                                  a.pitch.data(), a.offset.data(), mods.data(), &fb,
+                                  DRM_MODE_FB_MODIFIERS)) {
+        const int error = errno;
+        printf(" ADDFB2=%s", strerror(error));
+        if (error == EINVAL && a.planeCount > 1)
+            printf(" (Hermes packed RGB expects one memory plane)");
+        return false;
+    }
+    printf(" ADDFB2=ok");
+    if (drmModeRmFB(fd, fb)) {
+        printf(" RMFB=%s", strerror(errno));
+        return false;
+    }
+    return true;
+}
+
+static bool tryLayout(DrmDevice *card, const std::shared_ptr<EglContext> &context,
+                      QSize size, uint32_t fourcc, const ModifierList &layouts, Results &results)
+{
+    if (layouts.isEmpty())
+        return false;
+    AllocationProbe allocator(card->allocator());
+    auto chain = EglSwapchain::create(&allocator, context, {
+        .size = size, .format = fourcc, .modifiers = layouts, .scanout = true,
+    });
+    auto slot = chain ? chain->acquire() : nullptr;
+    results.allocated += allocator.allocated;
+    if (!slot) {
+        if (allocator.allocated)
+            printf(" EGL-slot=failed");
+        return false;
+    }
+    ++results.egl;
+    printf(" EGL-slot=ok");
+    const auto &attrs = *slot->buffer()->dmabufAttributes();
+    if (!layouts.contains(attrs.modifier)) {
+        printf(" outside negotiated layouts");
+        return false;
+    }
+    return registerBuffer(card->fileDescriptor(), attrs, results);
+}
+
+static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize size,
+                 std::optional<uint64_t> testModifier, bool sweep)
+{
+    const int fd = card->fileDescriptor();
+    printf("pairing: requested=%s compatible=%s software=%s\n", qPrintable(gpu->path()),
+           match ? qPrintable(match->path()) : "none",
+           match ? (match->isSoftwareDevice() ? "yes" : "no") : "unknown");
+    // The preload returns the KMS fd to libkwin for dumb allocations. This
+    // call comes from the probe itself, so we see GBM's real backing node.
+    struct stat backing{};
+    if (fstat(gbm_device_get_fd(card->gbmDevice()), &backing)) {
+        perror("GBM backing device");
+        return 1;
+    }
+    const bool routed = backing.st_rdev == gpu->deviceId();
+    printf("allocator: GBM backing node=%s\n", routed ? "requested GPU" :
+           backing.st_rdev == card->deviceId() ? "Hermes card" : "other");
+
+    uint64_t cap = 0;
+    auto plane = primaryFormats(fd);
+    if (plane.isEmpty() || drmGetCap(fd, DRM_CAP_ADDFB2_MODIFIERS, &cap) || !cap) {
+        fprintf(stderr, "Cannot probe explicit layouts without IN_FORMATS and ADDFB2 modifiers\n");
+        return 1;
+    }
+    const auto formats = OutputLayer::filterAndSortFormats(plane, 0, BackendOutput::ColorPowerTradeoff::PreferAccuracy);
+    if (formats.isEmpty() || !gpu->eglDisplay() || gpu->eglDisplay()->isSoftwareRenderer()) {
+        fprintf(stderr, "No primary formats or no hardware EGL renderer\n");
+        return 1;
+    }
+    const auto eglNode = gpu->eglDisplay()->renderNode();
+    printf("EGL render node: %s\n", eglNode.isEmpty() ? "unknown" : qPrintable(eglNode));
+    if (!eglNode.isEmpty()) {
+        struct stat eglDevice{};
+        if (stat(qPrintable(eglNode), &eglDevice) || eglDevice.st_rdev != gpu->deviceId()) {
+            fprintf(stderr, "Cannot match EGL render node to the requested GPU\n");
+            return 1;
+        }
+    }
+    const auto &renderable = gpu->eglDisplay()->nonExternalOnlySupportedDrmFormats();
+    // EglGbmLayerSurface::createSurface in 6.8.4 can force BufferTarget::Dumb
+    // even when both devices match and MultiGpuImportMode is None.
+    const bool onlyLinear = std::ranges::all_of(formats, [&](const FormatInfo &f) {
+        return plane.value(f.drmFormat) == ModifierList{DRM_FORMAT_MOD_LINEAR};
+    });
+    const bool supportsLinear = std::ranges::any_of(formats, [&](const FormatInfo &f) {
+        return renderable.containsFormat(f.drmFormat, DRM_FORMAT_MOD_LINEAR);
+    });
+    const bool forcedDumb = match == gpu && onlyLinear && !supportsLinear;
+    printf("current primary: %dx%d linear-only=%d EGL-renderable-linear=%d forced-dumb=%s\n",
+           size.width(), size.height(), onlyLinear, supportsLinear,
+           match != gpu ? "n/a" : (forcedDumb ? "yes" : "no"));
+    if (testModifier)
+        printf("isolated override: 0x%016" PRIx64 " (ignoring plane list, no configuration change)\n",
+               *testModifier);
+    const auto context = gpu->eglContext();
+    if (!context) {
+        fprintf(stderr, "No EGL context for requested GPU\n");
+        return 1;
+    }
+    if (sweep)
+        printf("sweep: one explicit EGL modifier at a time, including unadvertised layouts\n");
+    Results results;
+    int registered = 0, attempts = 0;
+    for (const FormatInfo &format : formats) {
+        const auto fourcc = format.drmFormat;
+        char name[5] = {};
+        for (unsigned int i = 0; i < 4; ++i)
+            name[i] = (fourcc >> (8 * i)) & 0xff;
+        const auto available = renderable.value(fourcc);
+        if (sweep || testModifier) {
+            // An explicit test never drops the modifier or tries another one.
+            const auto selected = testModifier ? ModifierList{*testModifier} : available;
+            for (uint64_t mod : selected) {
+                if (mod == DRM_FORMAT_MOD_INVALID)
+                    continue;
+                printf("%s test=0x%016" PRIx64 " advertised=%d", name, mod,
+                       plane.containsFormat(fourcc, mod));
+                if (!available.contains(mod))
+                    printf(" EGL=not-renderable");
+                else if (tryLayout(card, context, size, fourcc, {mod}, results))
+                    ++registered;
+                ++attempts;
+                putchar('\n');
+            }
+        } else {
+            // Pass the entire intersection to GBM, preserving EGL order.
+            const auto common = available.intersected(plane.value(fourcc));
+            printf("%s candidates=%lld", name, static_cast<long long>(common.size()));
+            if (tryLayout(card, context, size, fourcc, common, results))
+                ++registered;
+            ++attempts;
+            putchar('\n');
+        }
+    }
+    printf("allocated=%d EGL-slots=%d PRIME=%d registered=%d/%d (isolated attempts, no display commit)\n",
+           results.allocated, results.egl, results.prime, registered, attempts);
+    if (testModifier || sweep)
+        return registered ? 0 : 3;
+    return match == gpu && routed && !forcedDumb && registered ? 0 : 3;
+}
+
+int main(int argc, char **argv)
+{
+    // Keep KWin's EGL diagnostics in the same terminal as the probe.
+    qputenv("QT_FORCE_STDERR_LOGGING", "1");
+    QCoreApplication app(argc, argv);
+    QCommandLineParser args;
+    args.setApplicationDescription("Test KWin 6.8 pairing, EGL allocation and Hermes framebuffer registration without a modeset.");
+    args.addHelpOption();
+    args.addOption({"card", "Hermes-KMS primary node", "path"});
+    args.addOption({"gpu", "GPU render node", "path"});
+    args.addOption({"width", "Width in pixels", "pixels", "2560"});
+    args.addOption({"height", "Height in pixels", "pixels", "1440"});
+    args.addOption({"test-modifier", "Try an explicit EGL layout even outside IN_FORMATS", "0xHEX"});
+    args.addOption({"sweep", "Try each explicit EGL layout separately, including unadvertised ones"});
+    if (!args.parse(app.arguments())) {
+        fprintf(stderr, "%s\n", qPrintable(args.errorText()));
+        args.showHelp(2);
+    }
+    if (args.isSet("help") || args.isSet("help-all"))
+        args.showHelp();
+    std::optional<uint64_t> testModifier;
+    if (args.isSet("test-modifier")) {
+        if (args.isSet("sweep") || args.values("test-modifier").size() != 1)
+            args.showHelp(2);
+        const auto token = args.value("test-modifier");
+        if (!QRegularExpression(QStringLiteral("\\A0x[0-9a-fA-F]{1,16}\\z")).match(token).hasMatch())
+            args.showHelp(2);
+        testModifier = token.toULongLong(nullptr, 16);
+        if (*testModifier == DRM_FORMAT_MOD_INVALID)
+            args.showHelp(2);
+    }
+    const auto cardPath = QFileInfo(args.value("card")).canonicalFilePath();
+    const auto gpuPath = QFileInfo(args.value("gpu")).canonicalFilePath();
+    const QSize size(args.value("width").toInt(), args.value("height").toInt());
+    struct stat st{};
+    if (!args.positionalArguments().isEmpty() || !cardPath.startsWith("/dev/dri/card")
+        || !gpuPath.startsWith("/dev/dri/renderD") || stat(qPrintable(gpuPath), &st)
+        || !S_ISCHR(st.st_mode) || size.isEmpty() || size.width() > 16384 || size.height() > 16384
+        || QFileInfo::exists("/sys/class/drm/" + QFileInfo(gpuPath).fileName() + "/device/hermes_kms_role")
+        || !QFileInfo::exists("/sys/class/drm/" + QFileInfo(cardPath).fileName() + "/device/hermes_kms_role")) {
+        args.showHelp(2);
+    }
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    qputenv("KWIN_RENDER_NODES", gpuPath.toLocal8Bit());
+    qputenv("HERMES_KMS_PAIR_GPU", gpuPath.toLocal8Bit());
+    printf("libkwin headers %s, explicit primary plane test\n", KWIN_PLUGIN_VERSION_STRING);
+    if (qEnvironmentVariableIsSet("KWIN_DRM_USE_MODIFIERS"))
+        fprintf(stderr, "This explicit test ignores KWIN_DRM_USE_MODIFIERS. Check the compositor's setting.\n");
+    GpuManager manager;
+    auto card = DrmDevice::open(cardPath);
+    if (!card || card->driverName() != "hermes-kms" || !card->isKMS() || drmIsMaster(card->fileDescriptor())) {
+        fprintf(stderr, "Expected a non-master Hermes-KMS primary fd\n");
+        return 1;
+    }
+    printf("discovery: opened %s (%s)\n", qPrintable(cardPath), card->driverName().constData());
+    auto gpu = manager.findDevice(st.st_rdev);
+    if (!gpu || !gpu->drmDevice() || drmGetNodeTypeFromFd(gpu->drmDevice()->fileDescriptor()) != DRM_NODE_RENDER) {
+        fprintf(stderr, "KWin did not open the requested render node\n");
+        return 1;
+    }
+    return probe(card.get(), gpu, manager.compatibleRenderDevice(card.get()), size, testModifier, args.isSet("sweep"));
+}

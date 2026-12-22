@@ -44,6 +44,7 @@ modules.builtin
 /tools/hermes-kms-gpu-pair/test_gpu_pair
 /tools/hermes-kms-import-check/hermes-kms-import-check
 /tools/hermes-kmsctl/hermes-kmsctl
+/tools/hermes-kwin-probe/hermes-kwin-probe
 /tools/hermes-pixel-peek/hermes_pixel_peek
 /tools/hermes-sysmem-import-check/hermes-sysmem-import-check
 /tools/obs-hermes-kms/hermes-kms.so

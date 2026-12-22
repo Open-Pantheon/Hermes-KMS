@@ -1,6 +1,6 @@
 # KWin GPU pairing for Hermes-KMS
 
-Reviewed 2026-12-15. Keep the [KWin launcher and preload](compositors.md#kwin)
+Reviewed 2026-12-22. Keep the [KWin launcher and preload](compositors.md#kwin)
 for the tested 10-bit setup. The most promising upstream change is to let the
 DRM backend try a **composited primary-plane buffer allocated on the rendering
 GPU** for a display-only target. Multi-card discovery needs separate attention
@@ -37,7 +37,92 @@ it falls back to the primary renderer for missing or software devices, but
 the [layer][mrlayer] still selects a copy when the display and render devices
 differ. This revision does not provide the proposed import path.
 
-## Local evidence
+## Probe KWin without a modeset
+
+The optional `hermes-kwin-probe` uses the installed KWin 6.8 library. It
+creates a separate `GpuManager`, opens a Hermes primary node, asks KWin for
+its compatible renderer and checks the fd behind the card's GBM allocator.
+It then tries composited primary buffers using the selected GPU's EGL
+context and KWin's `EglSwapchain`. It imports each successful slot through
+PRIME and registers and removes a private framebuffer on a non-master fd.
+The probe never enables an output, commits a frame or reads the desktop.
+
+Build with matching libkwin development headers, a C++23 compiler, Qt 6
+Gui and QML, Vulkan headers, libdrm, GBM and libepoxy. Set `KWIN_INCLUDE`
+if the headers are outside `/usr/include/kwin`. This target is separate
+from `make full`. Run as the session user and choose the GPU by PCI address.
+
+```sh
+make kwin-probe
+probe=tools/hermes-kwin-probe/hermes-kwin-probe
+pair="$PWD/tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so"
+card=/dev/dri/cardN
+gpu=/dev/dri/renderDN
+
+env -u LD_PRELOAD "$probe" --card "$card" --gpu "$gpu"
+LD_PRELOAD="$pair" HERMES_KMS_PAIR_DEBUG=1 "$probe" --card "$card" --gpu "$gpu"
+LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" --sweep
+```
+
+The default size is 2560×1440. Pass `--width` and `--height` to match the
+session. With no override, the probe tries each primary format using the
+whole intersection of the plane and EGL lists in EGL order. It requests
+zero required alpha bits and prefers colour accuracy. It deliberately
+attempts the direct path even if the pairing check failed. That separates
+allocation and import failures from KWin's decision to try the path.
+
+- **Pairing.** Compare the compatible renderer, allocator backing node and
+  EGL render node. A software renderer such as `/dev/udmabuf` cannot supply
+  [KWin's GPU-copy fallback](https://github.com/KDE/kwin/blob/v6.8.4/src/backends/drm/drm_egl_layer_surface.cpp#L442-L469).
+- **Linear-only plane.** On a renderer match, [KWin 6.8.4 can select a dumb
+  target](https://github.com/KDE/kwin/blob/v6.8.4/src/backends/drm/drm_egl_layer_surface.cpp#L386-L420)
+  if every eligible layout is linear and EGL offers no renderable linear
+  format. The probe models that condition as `forced-dumb=yes`. Even with
+  `MultiGpuImportMode::None`, the dumb target leads to
+  [CPU readback](https://github.com/KDE/kwin/blob/v6.8.4/src/backends/drm/drm_egl_layer_surface.cpp#L524-L534).
+  This happens before an explicit scanout allocation can trigger the preload's
+  render-only retry. The check assumes explicit modifiers are enabled.
+- **Allocation and import.** `gbm=ok` means the allocator returned a buffer.
+  [An EGL slot](https://github.com/KDE/kwin/blob/v6.8.4/src/opengl/eglswapchain.cpp#L80-L99)
+  also requires texture import and a complete GL framebuffer. PRIME imports
+  the handles. ADDFB2 checks the layout and registers the framebuffer.
+- **Unadvertised layouts.** `--sweep` tries each explicit, non-external-only
+  EGL modifier separately. `--test-modifier 0x...` restricts the experiment
+  to one token. Both bypass the advertised list for that process only.
+  `advertised=0` means KWin cannot select this candidate through the current
+  explicit plane intersection. Never drop an auxiliary plane to force a pass.
+
+Exit 0 in the default run requires a matching renderer, the requested GBM
+node, no forced dumb target and at least one registered format. With either
+override it only requires one successful registration. Exit 3 means the
+corresponding condition failed, 2 indicates bad arguments and 1 indicates
+setup failure. None of these tests exercises an atomic commit, KWin's live
+surface selection, captured pixels, CUDA or the encoder.
+
+### RX 6700 XT control
+
+With KWin 6.8.4 and a linear-only Hermes primary plane, the stock probe
+selected the software renderer `/dev/udmabuf` and used the Hermes GBM fd.
+The paired probe selected `renderD128` for both. Both could register
+`AR24`, `XR24`, `AR30` and `AB30` in the isolated linear experiment.
+The stock run also logged permission errors opening the Hermes render node.
+Three paired sweeps produced the same counts below.
+
+| Paired sweep at 2560×1440 | Combinations passing | Observation |
+| --- | ---: | --- |
+| GBM allocation | 42/42 | Six formats, seven layouts each |
+| KWin EGL slot | 28/42 | All `XR30` and `XB30` attempts returned `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT` |
+| PRIME | 28/42 | All buffers with an EGL slot imported |
+| ADDFB2 | 16/42 | Twelve two- or three-plane layouts returned `EINVAL` |
+
+The [Linux framebuffer check](https://github.com/torvalds/linux/blob/v7.3/drivers/gpu/drm/drm_framebuffer.c#L230-L254)
+rejects data for unused planes before the driver's framebuffer creation
+callback. Hermes uses the standard single-plane description for packed
+RGB. A successful multi-plane EGL cache test can therefore fail ADDFB2.
+The Radeon result does not predict the plane count of a particular NVIDIA
+allocation. Record the returned plane count and exact modifier together.
+
+## Earlier standalone probes
 
 RX 6700 XT, Mesa 26.3.1, Linux 7.3.5, libdrm 2.4.134, loaded Hermes-KMS
 0.4.1. These standalone probes left the host output disconnected. The

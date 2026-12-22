@@ -44,6 +44,11 @@ upload. Ordinary DMA-BUF clients keep their GPU import path.
 
 ## Four checks for KWin 6.8
 
+Run the [libkwin probe](kwin-gpu-pairing.md#probe-kwin-without-a-modeset)
+with and without the pairing preload. Use `--sweep` to test layouts that
+the virtual card does not currently advertise. On a paired, linear-only
+card, `forced-dumb=yes` predicts a CPU path even when the renderer matches.
+
 | Layer | Evidence to collect |
 | --- | --- |
 | Device discovery | Check the compositor's open primary nodes and the two-call `drmGetDevices2` result. A merged entry can hide a session card even when sysfs lists it. |
@@ -68,6 +73,13 @@ still advertises this layout for ARGB8888, include it as a separate virtual
 control with `--modifiers 0x0300000000e08014` in both probes. Never clear
 its compression bits. An exact test can succeed while `--modifiers plane`
 cannot select it. Check the consumer before advertising it on a test card.
+
+To check the same token in KWin's GBM allocator and EGL swapchain, use
+the variables from the [probe instructions](kwin-gpu-pairing.md#probe-kwin-without-a-modeset).
+
+```sh
+LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" --test-modifier 0x0300000000e08014
+```
 
 ## Lessons from nvdriver and Nova
 
