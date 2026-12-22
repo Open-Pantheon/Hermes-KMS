@@ -78,8 +78,25 @@ To check the same token in KWin's GBM allocator and EGL swapchain, use
 the variables from the [probe instructions](kwin-gpu-pairing.md#probe-kwin-without-a-modeset).
 
 ```sh
-LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" --test-modifier 0x0300000000e08014
+LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" \
+    --test-modifier 0x0300000000e08014 --verify-pixels
+LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" \
+    --profile 0x0300000000e08014 --verify-pixels
 ```
+
+The first command requires that exact token. The second simulates a card
+offering LINEAR alongside it. On the Radeon control, the exact test found
+no renderable pair while the profile passed on LINEAR alone. Check
+`non-linear=`, the selected modifier, plane count and `pixels=` for the
+intended format. Repeat with the complete comma-separated candidate list
+at the streaming resolution. If an auxiliary-plane allocation fails ADDFB2,
+compare with `--retry-single-plane` on the profile and retest the reduced
+list without the retry. A compression flag alone cannot tell you how
+many memory planes GBM will return.
+
+The private pixel check uses synchronous GL readback. It cannot establish
+zero-copy capture or NVENC compatibility. Keep the separate cross-process
+and capture tests below.
 
 ## Lessons from nvdriver and Nova
 

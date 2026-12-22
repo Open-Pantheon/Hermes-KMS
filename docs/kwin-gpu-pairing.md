@@ -61,7 +61,7 @@ gpu=/dev/dri/renderDN
 
 env -u LD_PRELOAD "$probe" --card "$card" --gpu "$gpu"
 LD_PRELOAD="$pair" HERMES_KMS_PAIR_DEBUG=1 "$probe" --card "$card" --gpu "$gpu"
-LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" --sweep
+LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" --sweep --verify-pixels
 ```
 
 The default size is 2560×1440. Pass `--width` and `--height` to match the
@@ -91,13 +91,34 @@ allocation and import failures from KWin's decision to try the path.
   to one token. Both bypass the advertised list for that process only.
   `advertised=0` means KWin cannot select this candidate through the current
   explicit plane intersection. Never drop an auxiliary plane to force a pass.
+- **Profile selection.** `--profile 0x...,0x...` simulates up to 15 distinct
+  extra layouts alongside LINEAR on every primary format. It changes only
+  the probe's copy of the plane list. KWin's
+  [intersection](https://github.com/KDE/kwin/blob/v6.8.4/src/core/drm_formats.cpp#L52-L67)
+  preserves EGL order. The [GBM allocator](https://github.com/KDE/kwin/blob/v6.8.4/src/core/gbmgraphicsbufferallocator.cpp#L168-L194)
+  receives all common layouts. Check the selected `modifier=` on each line.
+  A successful run with `non-linear=0` registered only LINEAR buffers.
+- **Diagnostic retry.** With the current or simulated profile,
+  `--retry-single-plane` discards a multi-plane allocation and removes
+  its exact modifier if another negotiated candidate remains. Each retry
+  allocates a new buffer. This policy is confined to the probe. Single-token
+  tests and sweeps always keep their original layout.
+- **Pixels.** After ADDFB2, `--verify-pixels` draws a deterministic GPU
+  pattern into the private slot, waits with `glFinish`, re-exports its
+  PRIME handle and compares DMA-BUF device and inode. It imports that fd
+  into a second EGL image using the original layout and compares every
+  pixel, including the low bits of 10-bit channels. Readback uses the same
+  process and GL context. PRIME can return the cached DMA-BUF. This checks
+  storage and layout independently of `ACQUIRE_FRAME` and frame scheduling.
 
-Exit 0 in the default run requires a matching renderer, the requested GBM
-node, no forced dumb target and at least one registered format. With either
-override it only requires one successful registration. Exit 3 means the
-corresponding condition failed, 2 indicates bad arguments and 1 indicates
-setup failure. None of these tests exercises an atomic commit, KWin's live
-surface selection, captured pixels, CUDA or the encoder.
+Exit 0 with a current or simulated profile requires a matching renderer,
+the requested GBM node, no forced dumb target and at least one registration.
+For `--sweep` and `--test-modifier` one registration suffices. Exit 3 means
+the corresponding condition failed, 2 indicates bad arguments and 1 indicates
+setup or cleanup failure. With `--verify-pixels`, any registered buffer
+that fails verification gives exit 4. These runs leave atomic commits,
+live KWin surface selection, cross-process acquisition, CUDA and encoding
+untested.
 
 ### RX 6700 XT control
 
@@ -114,6 +135,7 @@ Three paired sweeps produced the same counts below.
 | KWin EGL slot | 28/42 | All `XR30` and `XB30` attempts returned `GL_FRAMEBUFFER_INCOMPLETE_ATTACHMENT` |
 | PRIME | 28/42 | All buffers with an EGL slot imported |
 | ADDFB2 | 16/42 | Twelve two- or three-plane layouts returned `EINVAL` |
+| PRIME re-export and pixel check | 16/16 registered | Four layouts per format for `AR24`, `XR24`, `AR30` and `AB30` |
 
 The [Linux framebuffer check](https://github.com/torvalds/linux/blob/v7.3/drivers/gpu/drm/drm_framebuffer.c#L230-L254)
 rejects data for unused planes before the driver's framebuffer creation
@@ -121,6 +143,28 @@ callback. Hermes uses the standard single-plane description for packed
 RGB. A successful multi-plane EGL cache test can therefore fail ADDFB2.
 The Radeon result does not predict the plane count of a particular NVIDIA
 allocation. Record the returned plane count and exact modifier together.
+
+The same counts held at 1920×1080 and 1366×769. With the paired probe at
+2560×1440, the three single-plane extras below gave four registrations.
+Adding one two-plane layout made GBM choose it for all six formats, even
+when it came last in the profile. Four reached ADDFB2 and failed there.
+Reversing the position of the extra layout produced the same result.
+
+```sh
+single=0x0200000018801b03,0x0200000000801603,0x0200000000000901
+aux=0x020000001896bb03
+for mods in "$single" "$single,$aux" "$aux,$single"; do
+    LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" --profile "$mods" --verify-pixels
+done
+LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" \
+    --profile "$single,$aux" --retry-single-plane --verify-pixels
+```
+
+Retry recovered four registrations and four pixel matches using
+`0x0200000018801b03`. With all six non-linear layouts, the probe discarded
+three allocations per format before reaching the same layout. With only
+`$aux` added to LINEAR it recovered four matches on LINEAR. This makes the
+full candidate list worth testing before publishing a profile.
 
 ## Earlier standalone probes
 

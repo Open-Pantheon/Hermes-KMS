@@ -9,13 +9,24 @@
 
 /* Same unsigned 32-bit arithmetic as the GLSL shader. Coordinates are GL's
  * bottom-left origin. Every row/page has different data; alpha is opaque. */
-static inline uint32_t hermes_gpu_pattern(uint32_t x, uint32_t y, uint32_t seed)
+static inline uint32_t hermes_gpu_pattern_word(uint32_t x, uint32_t y, uint32_t seed)
 {
 	uint32_t v = x * UINT32_C(1664525) + y * UINT32_C(1013904223) + seed;
 	v ^= v >> 16;
 	v *= UINT32_C(2246822519);
 	v ^= v >> 13;
-	return v & UINT32_C(0x00ffffff);
+	return v;
+}
+
+static inline uint32_t hermes_gpu_pattern(uint32_t x, uint32_t y, uint32_t seed)
+{
+	return hermes_gpu_pattern_word(x, y, seed) & UINT32_C(0x00ffffff);
+}
+
+/* GL_RGBA with GL_UNSIGNED_INT_2_10_10_10_REV, in native word order. */
+static inline uint32_t hermes_gpu_pattern_rgb10a2(uint32_t x, uint32_t y, uint32_t seed)
+{
+	return hermes_gpu_pattern_word(x, y, seed) | UINT32_C(0xc0000000);
 }
 
 /* Packed RGBA bytes, without alignment or host-endian assumptions. */

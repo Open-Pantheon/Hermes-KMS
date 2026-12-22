@@ -23,6 +23,7 @@
 #include <optional>
 #include <sys/stat.h>
 #include <xf86drmMode.h>
+#include "pixels.h"
 
 using namespace KWin;
 
@@ -65,11 +66,24 @@ static FormatModifierMap primaryFormats(int fd)
     return result;
 }
 
+struct Experiment
+{
+    std::optional<uint64_t> testModifier;
+    ModifierList profile;
+    bool sweep = false;
+    bool retrySinglePlane = false;
+    bool checkPixels = false;
+};
+
 struct Results
 {
     int allocated = 0;
     int egl = 0;
     int prime = 0;
+    int registered = 0;
+    int nonLinear = 0;
+    int verified = 0;
+    bool cleanupFailed = false;
 };
 
 // EglSwapchain::create returns null both on allocator failure and when the
@@ -77,31 +91,47 @@ struct Results
 class AllocationProbe final : public GraphicsBufferAllocator
 {
 public:
-    explicit AllocationProbe(GraphicsBufferAllocator *allocator) : backend(allocator) {}
+    AllocationProbe(GraphicsBufferAllocator *allocator, bool retry)
+        : backend(allocator), retrySinglePlane(retry) {}
     bool allocated = false;
     GraphicsBuffer *allocate(const GraphicsBufferOptions &options) override
     {
-        auto buffer = backend->allocate(options);
-        if (buffer) {
-            allocated = true;
+        auto remaining = options;
+        while (auto buffer = backend->allocate(remaining)) {
             const auto *attrs = buffer->dmabufAttributes();
+            if (!attrs) {
+                buffer->drop();
+                break;
+            }
+            // Hermes uses packed RGB. Simulate rejecting auxiliary planes
+            // without ever broadening the EGL/primary intersection.
+            if (retrySinglePlane && attrs->planeCount > 1 && remaining.modifiers.size() > 1
+                && attrs->modifier != DRM_FORMAT_MOD_INVALID && remaining.modifiers.contains(attrs->modifier)) {
+                printf(" rejected=0x%016" PRIx64 "/%dplanes", attrs->modifier, attrs->planeCount);
+                remaining.modifiers.removeAll(attrs->modifier);
+                buffer->drop();
+                continue;
+            }
+            allocated = true;
             printf(" gbm=ok planes=%d modifier=0x%016" PRIx64, attrs->planeCount, attrs->modifier);
-        } else {
-            printf(" gbm=failed");
+            return buffer;
         }
-        return buffer;
+        printf(" gbm=failed");
+        return nullptr;
     }
 private:
     GraphicsBufferAllocator *backend;
+    const bool retrySinglePlane;
 };
 
 // Import into our own non-master fd and immediately remove the framebuffer.
 // The same GEM handle can occur on more than one plane.
-static bool registerBuffer(int fd, const DmaBufAttributes &a, Results &results)
+static void registerBuffer(int fd, const DmaBufAttributes &a, Results &results,
+                           EglContext *context, GLFramebuffer *target)
 {
     if (a.planeCount < 1 || a.planeCount > 4 || a.modifier == DRM_FORMAT_MOD_INVALID) {
         printf(" invalid explicit layout");
-        return false;
+        return;
     }
     std::array<uint32_t, 4> handles{};
     auto cleanup = qScopeGuard([&] {
@@ -114,7 +144,7 @@ static bool registerBuffer(int fd, const DmaBufAttributes &a, Results &results)
     for (int i = 0; i < a.planeCount; ++i) {
         if (drmPrimeFDToHandle(fd, a.fd[i].get(), &handles[i])) {
             printf(" PRIME[%d]=%s", i, strerror(errno));
-            return false;
+            return;
         }
         mods[i] = a.modifier;
     }
@@ -128,22 +158,29 @@ static bool registerBuffer(int fd, const DmaBufAttributes &a, Results &results)
         printf(" ADDFB2=%s", strerror(error));
         if (error == EINVAL && a.planeCount > 1)
             printf(" (Hermes packed RGB expects one memory plane)");
-        return false;
+        return;
     }
+    ++results.registered;
+    results.nonLinear += a.modifier != DRM_FORMAT_MOD_LINEAR;
     printf(" ADDFB2=ok");
+    if (target) {
+        const bool ok = verifyPixels(fd, handles[0], a, context, target);
+        results.verified += ok;
+        printf(" pixels=%s", ok ? "ok" : "failed");
+    }
     if (drmModeRmFB(fd, fb)) {
         printf(" RMFB=%s", strerror(errno));
-        return false;
+        results.cleanupFailed = true;
     }
-    return true;
 }
 
-static bool tryLayout(DrmDevice *card, const std::shared_ptr<EglContext> &context,
-                      QSize size, uint32_t fourcc, const ModifierList &layouts, Results &results)
+static void tryLayout(DrmDevice *card, const std::shared_ptr<EglContext> &context,
+                      QSize size, uint32_t fourcc, const ModifierList &layouts,
+                      const Experiment &experiment, Results &results)
 {
     if (layouts.isEmpty())
-        return false;
-    AllocationProbe allocator(card->allocator());
+        return;
+    AllocationProbe allocator(card->allocator(), experiment.retrySinglePlane);
     auto chain = EglSwapchain::create(&allocator, context, {
         .size = size, .format = fourcc, .modifiers = layouts, .scanout = true,
     });
@@ -152,20 +189,21 @@ static bool tryLayout(DrmDevice *card, const std::shared_ptr<EglContext> &contex
     if (!slot) {
         if (allocator.allocated)
             printf(" EGL-slot=failed");
-        return false;
+        return;
     }
     ++results.egl;
     printf(" EGL-slot=ok");
     const auto &attrs = *slot->buffer()->dmabufAttributes();
     if (!layouts.contains(attrs.modifier)) {
         printf(" outside negotiated layouts");
-        return false;
+        return;
     }
-    return registerBuffer(card->fileDescriptor(), attrs, results);
+    registerBuffer(card->fileDescriptor(), attrs, results, context.get(),
+                   experiment.checkPixels ? slot->framebuffer() : nullptr);
 }
 
 static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize size,
-                 std::optional<uint64_t> testModifier, bool sweep)
+                 const Experiment &experiment)
 {
     const int fd = card->fileDescriptor();
     printf("pairing: requested=%s compatible=%s software=%s\n", qPrintable(gpu->path()),
@@ -187,6 +225,15 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
     if (plane.isEmpty() || drmGetCap(fd, DRM_CAP_ADDFB2_MODIFIERS, &cap) || !cap) {
         fprintf(stderr, "Cannot probe explicit layouts without IN_FORMATS and ADDFB2 modifiers\n");
         return 1;
+    }
+    // Mirror the configfs list on each primary format without modifying the card.
+    if (!experiment.profile.isEmpty()) {
+        for (auto &layouts : plane)
+            layouts = experiment.profile;
+        printf("simulated primary profile:");
+        for (uint64_t mod : experiment.profile)
+            printf(" 0x%016" PRIx64, mod);
+        putchar('\n');
     }
     const auto formats = OutputLayer::filterAndSortFormats(plane, 0, BackendOutput::ColorPowerTradeoff::PreferAccuracy);
     if (formats.isEmpty() || !gpu->eglDisplay() || gpu->eglDisplay()->isSoftwareRenderer()) {
@@ -212,9 +259,14 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
         return renderable.containsFormat(f.drmFormat, DRM_FORMAT_MOD_LINEAR);
     });
     const bool forcedDumb = match == gpu && onlyLinear && !supportsLinear;
-    printf("current primary: %dx%d linear-only=%d EGL-renderable-linear=%d forced-dumb=%s\n",
+    printf("%s primary: %dx%d linear-only=%d EGL-renderable-linear=%d forced-dumb=%s\n",
+           experiment.profile.isEmpty() ? "current" : "simulated",
            size.width(), size.height(), onlyLinear, supportsLinear,
            match != gpu ? "n/a" : (forcedDumb ? "yes" : "no"));
+    if (experiment.retrySinglePlane)
+        printf("simulated allocator retry: exclude auxiliary-plane layouts when alternatives exist\n");
+    const auto testModifier = experiment.testModifier;
+    const bool sweep = experiment.sweep;
     if (testModifier)
         printf("isolated override: 0x%016" PRIx64 " (ignoring plane list, no configuration change)\n",
                *testModifier);
@@ -226,7 +278,7 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
     if (sweep)
         printf("sweep: one explicit EGL modifier at a time, including unadvertised layouts\n");
     Results results;
-    int registered = 0, attempts = 0;
+    int attempts = 0;
     for (const FormatInfo &format : formats) {
         const auto fourcc = format.drmFormat;
         char name[5] = {};
@@ -243,8 +295,8 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
                        plane.containsFormat(fourcc, mod));
                 if (!available.contains(mod))
                     printf(" EGL=not-renderable");
-                else if (tryLayout(card, context, size, fourcc, {mod}, results))
-                    ++registered;
+                else
+                    tryLayout(card, context, size, fourcc, {mod}, experiment, results);
                 ++attempts;
                 putchar('\n');
             }
@@ -252,14 +304,21 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
             // Pass the entire intersection to GBM, preserving EGL order.
             const auto common = available.intersected(plane.value(fourcc));
             printf("%s candidates=%lld", name, static_cast<long long>(common.size()));
-            if (tryLayout(card, context, size, fourcc, common, results))
-                ++registered;
+            tryLayout(card, context, size, fourcc, common, experiment, results);
             ++attempts;
             putchar('\n');
         }
     }
-    printf("allocated=%d EGL-slots=%d PRIME=%d registered=%d/%d (isolated attempts, no display commit)\n",
-           results.allocated, results.egl, results.prime, registered, attempts);
+    const int registered = results.registered;
+    printf("allocated=%d EGL-slots=%d PRIME=%d registered=%d/%d non-linear=%d (no display commit)\n",
+           results.allocated, results.egl, results.prime, registered, attempts, results.nonLinear);
+    if (results.cleanupFailed)
+        return 1;
+    if (experiment.checkPixels) {
+        printf("verified=%d/%d registered buffers\n", results.verified, registered);
+        if (results.verified != registered)
+            return 4;
+    }
     if (testModifier || sweep)
         return registered ? 0 : 3;
     return match == gpu && routed && !forcedDumb && registered ? 0 : 3;
@@ -279,22 +338,42 @@ int main(int argc, char **argv)
     args.addOption({"height", "Height in pixels", "pixels", "1440"});
     args.addOption({"test-modifier", "Try an explicit EGL layout even outside IN_FORMATS", "0xHEX"});
     args.addOption({"sweep", "Try each explicit EGL layout separately, including unadvertised ones"});
+    args.addOption({"profile", "Simulate scanout_modifiers, keeping linear and EGL preference order", "0xHEX,..."});
+    args.addOption({"retry-single-plane", "Retry other negotiated modifiers when GBM returns auxiliary planes"});
+    args.addOption({"verify-pixels", "Draw and verify a private GPU pattern through PRIME re-export and EGL re-import"});
     if (!args.parse(app.arguments())) {
         fprintf(stderr, "%s\n", qPrintable(args.errorText()));
         args.showHelp(2);
     }
     if (args.isSet("help") || args.isSet("help-all"))
         args.showHelp();
-    std::optional<uint64_t> testModifier;
-    if (args.isSet("test-modifier")) {
-        if (args.isSet("sweep") || args.values("test-modifier").size() != 1)
+    Experiment experiment;
+    experiment.checkPixels = args.isSet("verify-pixels");
+    experiment.sweep = args.isSet("sweep");
+    experiment.retrySinglePlane = args.isSet("retry-single-plane");
+    if (experiment.retrySinglePlane && (experiment.sweep || args.isSet("test-modifier")))
+        args.showHelp(2);
+    if (args.isSet("test-modifier") || args.isSet("profile")) {
+        const bool profile = args.isSet("profile");
+        if (experiment.sweep || args.values("test-modifier").size() + args.values("profile").size() != 1)
             args.showHelp(2);
-        const auto token = args.value("test-modifier");
-        if (!QRegularExpression(QStringLiteral("\\A0x[0-9a-fA-F]{1,16}\\z")).match(token).hasMatch())
+        const auto tokens = args.value(profile ? "profile" : "test-modifier").split(',');
+        if (tokens.size() > (profile ? 15 : 1))
             args.showHelp(2);
-        testModifier = token.toULongLong(nullptr, 16);
-        if (*testModifier == DRM_FORMAT_MOD_INVALID)
-            args.showHelp(2);
+        if (profile)
+            experiment.profile.insert(DRM_FORMAT_MOD_LINEAR);
+        const QRegularExpression hex(QStringLiteral("\\A0x[0-9a-fA-F]{1,16}\\z"));
+        for (const auto &token : tokens) {
+            if (!hex.match(token).hasMatch())
+                args.showHelp(2);
+            const uint64_t mod = token.toULongLong(nullptr, 16);
+            if (mod == DRM_FORMAT_MOD_INVALID || experiment.profile.contains(mod))
+                args.showHelp(2);
+            if (profile)
+                experiment.profile.insert(mod);
+            else
+                experiment.testModifier = mod;
+        }
     }
     const auto cardPath = QFileInfo(args.value("card")).canonicalFilePath();
     const auto gpuPath = QFileInfo(args.value("gpu")).canonicalFilePath();
@@ -325,5 +404,5 @@ int main(int argc, char **argv)
         fprintf(stderr, "KWin did not open the requested render node\n");
         return 1;
     }
-    return probe(card.get(), gpu, manager.compatibleRenderDevice(card.get()), size, testModifier, args.isSet("sweep"));
+    return probe(card.get(), gpu, manager.compatibleRenderDevice(card.get()), size, experiment);
 }

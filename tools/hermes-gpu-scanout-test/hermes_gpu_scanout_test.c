@@ -27,6 +27,7 @@
 #include "gpu_buffer.h"
 #include "../hermes_nvidia_version.h"
 #include "pattern.h"
+#include "pattern_gl.h"
 
 #ifndef DRM_PLANE_TYPE_PRIMARY
 #define DRM_PLANE_TYPE_PRIMARY 1
@@ -151,55 +152,11 @@ static void print_modifiers(const char *title, const uint64_t *mods, size_t coun
 	}
 }
 
-static GLuint shader(GLenum type, const char *source)
-{
-	GLuint s = glCreateShader(type);
-	GLint ok = 0;
-	glShaderSource(s, 1, &source, NULL);
-	glCompileShader(s);
-	glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
-	if (!ok) {
-		char log[2048];
-		glGetShaderInfoLog(s, sizeof(log), NULL, log);
-		fprintf(stderr, "FAIL shader: %s\n", log);
-		glDeleteShader(s);
-		return 0;
-	}
-	return s;
-}
-
 static int render_pattern(struct gpu *g, uint32_t w, uint32_t h)
 {
-	const char *vs = "#version 330 core\n"
-		"void main(){ vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);"
-		"gl_Position=vec4(p*2.0-1.0,0.0,1.0); }\n";
-	const char *fs = "#version 330 core\n"
-		"out vec4 color; uniform uint seed; void main(){"
-		"uvec2 p=uvec2(gl_FragCoord.xy);"
-		"uint v=p.x*1664525u+p.y*1013904223u+seed;"
-		"v^=v>>16; v*=2246822519u; v^=v>>13;"
-		"color=vec4(float(v&255u),float((v>>8)&255u),"
-		"float((v>>16)&255u),255.0)/255.0; }\n";
-	GLuint vertex = shader(GL_VERTEX_SHADER, vs), fragment = shader(GL_FRAGMENT_SHADER, fs);
-	if (!vertex || !fragment) {
-		if (vertex) glDeleteShader(vertex);
-		if (fragment) glDeleteShader(fragment);
+	g->program = hermes_pattern_program(0);
+	if (!g->program)
 		return -1;
-	}
-	g->program = glCreateProgram();
-	glAttachShader(g->program, vertex);
-	glAttachShader(g->program, fragment);
-	glLinkProgram(g->program);
-	glDeleteShader(vertex);
-	glDeleteShader(fragment);
-	GLint ok = 0;
-	glGetProgramiv(g->program, GL_LINK_STATUS, &ok);
-	if (!ok) {
-		char log[2048];
-		glGetProgramInfoLog(g->program, sizeof(log), NULL, log);
-		fprintf(stderr, "FAIL program link: %s\n", log);
-		return -1;
-	}
 	glBindFramebuffer(GL_FRAMEBUFFER, g->fbo[0]);
 	glViewport(0, 0, (GLsizei)w, (GLsizei)h);
 	glDisable(GL_DITHER);
@@ -207,6 +164,7 @@ static int render_pattern(struct gpu *g, uint32_t w, uint32_t h)
 	glDisable(GL_FRAMEBUFFER_SRGB);
 	glUseProgram(g->program);
 	glUniform1ui(glGetUniformLocation(g->program, "seed"), SEED);
+	glUniform1ui(glGetUniformLocation(g->program, "bits"), 8);
 	glGenVertexArrays(1, &g->vao);
 	glBindVertexArray(g->vao);
 	glDrawArrays(GL_TRIANGLES, 0, 3);

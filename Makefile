@@ -426,7 +426,8 @@ KWIN_PROBE_DEPS := Qt6Gui Qt6Qml libdrm gbm epoxy
 .PHONY: kwin-probe
 kwin-probe: gpu-pair $(KWIN_PROBE)
 
-$(KWIN_PROBE): tools/hermes-kwin-probe/hermes_kwin_probe.cpp
+$(KWIN_PROBE): tools/hermes-kwin-probe/hermes_kwin_probe.cpp tools/hermes-kwin-probe/pixels.h \
+	tools/hermes-gpu-scanout-test/pattern.h tools/hermes-gpu-scanout-test/pattern_gl.h
 	@test -f "$(KWIN_INCLUDE)/core/gpumanager.h" || { echo 'Set KWIN_INCLUDE to the KWin 6.8 include directory' >&2; exit 1; }
 	@pkg-config --print-errors --exists $(KWIN_PROBE_DEPS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++23 -fPIC -Wall -Wextra -I"$(KWIN_INCLUDE)" \
@@ -482,7 +483,7 @@ tools/hermes-kms-import-check/hermes-kms-import-check: tools/hermes-kms-import-c
 	@test -n "$(IMPORT_CHECK_LIBS)" || { printf 'missing libva/libva-drm/libdrm pkg-config metadata\n' >&2; exit 1; }
 	$(CC) $(CFLAGS) $(UAPI_CFLAGS) $(IMPORT_CHECK_CFLAGS) -o $@ $< $(IMPORT_CHECK_LIBS)
 
-tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test: tools/hermes-gpu-scanout-test/hermes_gpu_scanout_test.c tools/hermes-gpu-scanout-test/gpu_buffer.h tools/hermes-gpu-scanout-test/modifiers.h tools/hermes-gpu-scanout-test/pattern.h tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h tools/hermes_nvidia_version.h
+tools/hermes-gpu-scanout-test/hermes-gpu-scanout-test: tools/hermes-gpu-scanout-test/hermes_gpu_scanout_test.c tools/hermes-gpu-scanout-test/gpu_buffer.h tools/hermes-gpu-scanout-test/modifiers.h tools/hermes-gpu-scanout-test/pattern.h tools/hermes-gpu-scanout-test/pattern_gl.h tools/hermes_session.h include/uapi/drm/hermes_kms_drm.h tools/hermes_nvidia_version.h
 	@test -n "$(EGL_CHECK_LIBS)" || { printf 'missing libdrm/gbm/egl/gl pkg-config metadata\n' >&2; exit 1; }
 	$(CC) $(CFLAGS) -std=c11 -Werror $(UAPI_CFLAGS) $(EGL_CHECK_CFLAGS) -o $@ $< $(EGL_CHECK_LIBS)
 

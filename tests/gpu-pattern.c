@@ -12,6 +12,9 @@ int main(void)
 	assert(hermes_gpu_pattern(0, 1, 0) == 0xf89608);
 	assert(hermes_gpu_pattern(2559, 1439, 0x3917ab25) == 0x99cd21);
 	assert(hermes_gpu_pattern(17, 33, UINT32_MAX) == 0xe396f2);
+	assert(hermes_gpu_pattern_rgb10a2(0, 0, HERMES_GPU_PATTERN_SEED) == 0xd134e08d);
+	assert(hermes_gpu_pattern_rgb10a2(2559, 1439, HERMES_GPU_PATTERN_SEED) == 0xd299cd21);
+	assert(hermes_gpu_pattern_rgb10a2(1, 0, 0) == 0xeeb74efd);
 	unsigned char vector[] = {0x8d, 0xe0, 0x34, 255};
 	size_t bad = SIZE_MAX;
 	assert(!hermes_gpu_pattern_verify(vector, 1, 1, 0x3917ab25, &bad));
