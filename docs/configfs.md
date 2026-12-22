@@ -74,7 +74,7 @@ settings initially inherit module parameters, except for the generic identity.
 | `monitor_name` | 1–12 printable ASCII characters; generic default `Virtual KMS`. |
 | `output_prefix` | 1–20 ASCII letters, digits, hyphens or underscores; generic default `VIRTUAL-`. |
 | `serial_base` | 0 through `INT_MAX - 8`. Nonzero reserves consecutive output identities/EDID serials; 0 uses automatic allocation. The initial value is derived from the configfs group name. |
-| `scanout_modifiers` | Comma-separated extra numeric modifiers (decimal or `0x`), at most 15, with no duplicates or `DRM_FORMAT_MOD_INVALID`. Linear is implicit and must not be repeated; an empty value clears extras. |
+| `scanout_modifiers` | Up to 15 comma-separated extra layouts with optional [format restrictions](#per-format-scanout-modifiers). A blank line clears extras. |
 | `enabled` | Boolean; create/remove the DRM card. Invalid or inconsistent profiles fail on enable. |
 | `card` | Read-only `cardN` name while enabled; empty while disabled. |
 | `render_node` | Read-only `renderDN` name while enabled; empty while disabled. |
@@ -92,6 +92,31 @@ The inherited defaults advertise ten-bit HDR on profiles that include the CTA
 baseline of 640×480 at 60 Hz. Inherited HDR is skipped for ranges that exclude
 that mode. The compositor controls the output's active colour state and
 `ACQUIRE_FRAME2` reports that state. See [hdr-capture.md](hdr-capture.md).
+
+## Per-format scanout modifiers
+
+Write `scanout_modifiers` while the card is disabled. A number (decimal or
+`0x` hexadecimal) advertises the modifier for all primary formats. Append
+a colon and one or more fourccs joined with `+` to limit that modifier to
+particular formats. The six names are `XR24`, `AR24`, `XR30`, `AR30`, `XB30`
+and `AB30`. Readback uses hexadecimal and the driver's format order.
+
+For example, `0x0300000000e08014:AR24` exposes that layout only for ARGB8888.
+Treat this as a syntax example. Check the chosen GPU, resolution and consumer
+before using a [measured candidate](nvidia.md#four-checks-for-kwin-68).
+A second modifier can have a different list. The module parameter still
+takes numbers only.
+
+- LINEAR remains available for every primary format. Omit it from the list.
+  Repeated modifiers, duplicate names within a suffix, empty suffixes,
+  unknown formats and `DRM_FORMAT_MOD_INVALID` are rejected. An invalid
+  write leaves the entire previous profile intact.
+- All primary planes on the card advertise the same pairs in `IN_FORMATS`.
+  The driver rejects explicit ADDFB2 requests that contradict a suffix.
+  An unlisted modifier remains eligible for explicit PRIME passthrough.
+  The profile controls negotiation and does not restrict access to buffers.
+- Cursor planes stay linear. The setting is independent of other cards and
+  survives disabling and re-enabling the same configfs group.
 
 ## Private compositor cards and access policy
 

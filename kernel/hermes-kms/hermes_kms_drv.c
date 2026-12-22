@@ -618,8 +618,6 @@ static int hermes_kms_probe(struct platform_device *pdev)
 	}
 	if (!hdev->display.color_depth)
 		hdev->display.color_depth = hdev->display.hdr_enable ? 10 : 8;
-	memcpy(hdev->plane_modifiers, hdev->display.modifiers,
-	       sizeof(hdev->plane_modifiers));
 	if (output_count < 1 || output_count > HERMES_KMS_MAX_OUTPUTS) {
 		output_count = clamp(output_count, 1u,
 				     (unsigned int)HERMES_KMS_MAX_OUTPUTS);

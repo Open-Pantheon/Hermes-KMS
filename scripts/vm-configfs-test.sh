@@ -133,6 +133,27 @@ check "default enabled" 0 "$(cat "$CONFIGFS/stream1/enabled")"
 check "unenabled device_index" -1 "$(cat "$CONFIGFS/stream1/device_index")"
 check "unenabled card" "" "$(cat "$CONFIGFS/stream1/card")"
 
+# Simulate an NVIDIA layout that passed only for two 8-bit formats, a
+# second layout verified for AB30, and a legacy unrestricted token.
+mods="$CONFIGFS/stream1/scanout_modifiers"
+printf '1:AR24' > "$mods"
+printf '2' > "$mods"
+check "legacy list clears old masks" 0x2 "$(cat "$mods")"
+printf '\n' > "$mods"
+check "empty profile" "" "$(cat "$mods")"
+profile=0x300000000e08014:XR24+AR24,0x300000000608014:AB30,0x300000000608013
+printf '0x0300000000e08014:AR24+XR24,0x0300000000608014:AB30,0x0300000000608013' > "$mods"
+check "per-format modifiers" "$profile" "$(cat "$mods")"
+for bad in 1: 1:NV12 1:AR24+ 1:+XR24 1:AB30+AB30 1:AR24:XR24 \
+           1:AR24,1:XR24 0:AR24 0xffffffffffffff:AR24 1:AR24,2:X \
+           1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16; do
+	if printf '%s' "$bad" > "$mods" 2>/dev/null; then
+		printf 'FAIL: invalid modifier list accepted %s\n' "$bad" >&2
+		FAIL=1
+	fi
+done
+check "invalid writes preserve profile" "$profile" "$(cat "$mods")"
+
 # A session card with no index would land on no udev seat and no broker.
 printf session > "$CONFIGFS/stream1/role"
 if printf 1 > "$CONFIGFS/stream1/enabled" 2>/dev/null; then
@@ -163,6 +184,8 @@ RENDER="$(cat "$CONFIGFS/stream1/render_node")"
 	FAIL=1
 }
 
+refuse "live modifier change" "$mods" 1:XR24
+"$REPO/tests/scanout-modifiers" "/dev/dri/$CARD"
 IDENTITY="$("$CTL" --device "/dev/dri/$CARD" identity)"
 check "identity device_role" session \
 	"$(printf '%s\n' "$IDENTITY" | value device_role)"
@@ -247,6 +270,8 @@ printf 1 > "$CONFIGFS/interloper/enabled"
 printf 1 > "$CONFIGFS/stream1/enabled"
 sleep 0.5
 check "card count after re-enable" 3 "$(hermes_cards)"
+check "independent modifier profile" "" "$(cat "$CONFIGFS/interloper/scanout_modifiers")"
+"$REPO/tests/scanout-modifiers" "/dev/dri/$(cat "$CONFIGFS/stream1/card")"
 check "identity survives creation-order change" PROJECT-1024 \
 	"$("$CTL" --device "/dev/dri/$(cat "$CONFIGFS/stream1/card")" identity | value output)"
 rmdir "$CONFIGFS/stream1"

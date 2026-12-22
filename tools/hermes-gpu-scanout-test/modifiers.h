@@ -10,7 +10,7 @@
  * choose for a Hermes-KMS output. When it renders on another GPU and imports
  * that buffer into the output's device, KWin intersects the output plane's
  * IN_FORMATS with the render GPU's non-external-only modifiers. Hermes-KMS
- * accepts any modifier at ADDFB2 but advertises only linear unless
+ * defaults to tiled passthrough but advertises only linear unless
  * scanout_modifiers= lists more, so this intersection decides whether the
  * scanout can stay in the GPU's own tiled layout.
  */

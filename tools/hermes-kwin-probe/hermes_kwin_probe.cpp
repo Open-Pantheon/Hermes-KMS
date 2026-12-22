@@ -3,6 +3,7 @@
 // No SET_OUTPUT, modeset, atomic commit or reads of the desktop.
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QMap>
 #include <QScopeGuard>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -66,10 +67,43 @@ static FormatModifierMap primaryFormats(int fd)
     return result;
 }
 
+// Empty format lists preserve the legacy all-format profile. A measured
+// candidate always has explicit fourccs, even if all formats passed.
+using Profile = QMap<uint64_t, QStringList>;
+static constexpr int maxExtras = 15;
+static const QStringList primaryNames{"XR24", "AR24", "XR30", "AR30", "XB30", "AB30"};
+
+static QString fourccName(uint32_t format)
+{
+    char name[4];
+    for (unsigned i = 0; i < 4; ++i)
+        name[i] = (format >> (8 * i)) & 0xff;
+    return QString::fromLatin1(name, 4);
+}
+
+static QString profileText(const Profile &profile)
+{
+    QStringList entries;
+    for (auto [mod, formats] : profile.asKeyValueRange()) {
+        auto entry = QStringLiteral("0x%1").arg(mod, 16, 16, QLatin1Char('0'));
+        if (!formats.isEmpty()) {
+            // KWin can break format preference ties differently between runs.
+            QStringList ordered;
+            for (const auto &name : primaryNames) {
+                if (formats.contains(name))
+                    ordered.append(name);
+            }
+            entry += ":" + ordered.join('+');
+        }
+        entries.append(entry);
+    }
+    return entries.join(',');
+}
+
 struct Experiment
 {
     std::optional<uint64_t> testModifier;
-    ModifierList profile;
+    Profile profile;
     bool sweep = false;
     bool retrySinglePlane = false;
     bool checkPixels = false;
@@ -83,6 +117,7 @@ struct Results
     int registered = 0;
     int nonLinear = 0;
     int verified = 0;
+    Profile verifiedExtras;
     bool cleanupFailed = false;
 };
 
@@ -166,6 +201,8 @@ static void registerBuffer(int fd, const DmaBufAttributes &a, Results &results,
     if (target) {
         const bool ok = verifyPixels(fd, handles[0], a, context, target);
         results.verified += ok;
+        if (ok && a.modifier != DRM_FORMAT_MOD_LINEAR)
+            results.verifiedExtras[a.modifier].append(fourccName(a.format));
         printf(" pixels=%s", ok ? "ok" : "failed");
     }
     if (drmModeRmFB(fd, fb)) {
@@ -228,12 +265,14 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
     }
     // Mirror the configfs list on each primary format without modifying the card.
     if (!experiment.profile.isEmpty()) {
-        for (auto &layouts : plane)
-            layouts = experiment.profile;
-        printf("simulated primary profile:");
-        for (uint64_t mod : experiment.profile)
-            printf(" 0x%016" PRIx64, mod);
-        putchar('\n');
+        for (auto [format, layouts] : plane.asKeyValueRange()) {
+            layouts = ModifierList{DRM_FORMAT_MOD_LINEAR};
+            for (auto [mod, names] : experiment.profile.asKeyValueRange()) {
+                if (names.isEmpty() || names.contains(fourccName(format)))
+                    layouts.insert(mod);
+            }
+        }
+        printf("simulated primary profile: %s\n", qPrintable(profileText(experiment.profile)));
     }
     const auto formats = OutputLayer::filterAndSortFormats(plane, 0, BackendOutput::ColorPowerTradeoff::PreferAccuracy);
     if (formats.isEmpty() || !gpu->eglDisplay() || gpu->eglDisplay()->isSoftwareRenderer()) {
@@ -281,9 +320,7 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
     int attempts = 0;
     for (const FormatInfo &format : formats) {
         const auto fourcc = format.drmFormat;
-        char name[5] = {};
-        for (unsigned int i = 0; i < 4; ++i)
-            name[i] = (fourcc >> (8 * i)) & 0xff;
+        const auto name = fourccName(fourcc);
         const auto available = renderable.value(fourcc);
         if (sweep || testModifier) {
             // An explicit test never drops the modifier or tries another one.
@@ -291,7 +328,7 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
             for (uint64_t mod : selected) {
                 if (mod == DRM_FORMAT_MOD_INVALID)
                     continue;
-                printf("%s test=0x%016" PRIx64 " advertised=%d", name, mod,
+                printf("%s test=0x%016" PRIx64 " advertised=%d", qPrintable(name), mod,
                        plane.containsFormat(fourcc, mod));
                 if (!available.contains(mod))
                     printf(" EGL=not-renderable");
@@ -303,7 +340,7 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
         } else {
             // Pass the entire intersection to GBM, preserving EGL order.
             const auto common = available.intersected(plane.value(fourcc));
-            printf("%s candidates=%lld", name, static_cast<long long>(common.size()));
+            printf("%s candidates=%lld", qPrintable(name), static_cast<long long>(common.size()));
             tryLayout(card, context, size, fourcc, common, experiment, results);
             ++attempts;
             putchar('\n');
@@ -318,6 +355,12 @@ static int probe(DrmDevice *card, RenderDevice *gpu, RenderDevice *match, QSize 
         printf("verified=%d/%d registered buffers\n", results.verified, registered);
         if (results.verified != registered)
             return 4;
+        if (sweep && match == gpu && routed && !results.verifiedExtras.isEmpty()) {
+            if (results.verifiedExtras.size() > maxExtras)
+                printf("Too many verified layouts for one profile. Select up to %d manually.\n", maxExtras);
+            else
+                printf("configfs-candidate=%s\n", qPrintable(profileText(results.verifiedExtras)));
+        }
     }
     if (testModifier || sweep)
         return registered ? 0 : 3;
@@ -338,7 +381,7 @@ int main(int argc, char **argv)
     args.addOption({"height", "Height in pixels", "pixels", "1440"});
     args.addOption({"test-modifier", "Try an explicit EGL layout even outside IN_FORMATS", "0xHEX"});
     args.addOption({"sweep", "Try each explicit EGL layout separately, including unadvertised ones"});
-    args.addOption({"profile", "Simulate scanout_modifiers, keeping linear and EGL preference order", "0xHEX,..."});
+    args.addOption({"profile", "Simulate scanout_modifiers with optional per-format restrictions", "0xHEX[:AR24+XR24],..."});
     args.addOption({"retry-single-plane", "Retry other negotiated modifiers when GBM returns auxiliary planes"});
     args.addOption({"verify-pixels", "Draw and verify a private GPU pattern through PRIME re-export and EGL re-import"});
     if (!args.parse(app.arguments())) {
@@ -358,21 +401,31 @@ int main(int argc, char **argv)
         if (experiment.sweep || args.values("test-modifier").size() + args.values("profile").size() != 1)
             args.showHelp(2);
         const auto tokens = args.value(profile ? "profile" : "test-modifier").split(',');
-        if (tokens.size() > (profile ? 15 : 1))
+        if (tokens.size() > (profile ? maxExtras : 1))
             args.showHelp(2);
-        if (profile)
-            experiment.profile.insert(DRM_FORMAT_MOD_LINEAR);
         const QRegularExpression hex(QStringLiteral("\\A0x[0-9a-fA-F]{1,16}\\z"));
         for (const auto &token : tokens) {
-            if (!hex.match(token).hasMatch())
+            const auto parts = token.split(':');
+            if (parts.size() > (profile ? 2 : 1) || !hex.match(parts.first()).hasMatch())
                 args.showHelp(2);
-            const uint64_t mod = token.toULongLong(nullptr, 16);
-            if (mod == DRM_FORMAT_MOD_INVALID || experiment.profile.contains(mod))
+            const uint64_t mod = parts.first().toULongLong(nullptr, 16);
+            if (mod == DRM_FORMAT_MOD_INVALID)
                 args.showHelp(2);
-            if (profile)
-                experiment.profile.insert(mod);
-            else
+            if (!profile) {
                 experiment.testModifier = mod;
+                continue;
+            }
+            if (mod == DRM_FORMAT_MOD_LINEAR || experiment.profile.contains(mod))
+                args.showHelp(2);
+            QStringList names;
+            if (parts.size() == 2) {
+                names = parts.last().split('+');
+                if (names.removeDuplicates() || !std::ranges::all_of(names, [&](const QString &name) {
+                        return primaryNames.contains(name);
+                    }))
+                    args.showHelp(2);
+            }
+            experiment.profile.insert(mod, names);
         }
     }
     const auto cardPath = QFileInfo(args.value("card")).canonicalFilePath();

@@ -38,11 +38,8 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 - Installable syscall-note UAPI and MIT-licensed, application-neutral session
   helper for external consumers; the kernel contract contains no Hermes/Steam
   process identity rule.
-- Scanout modifier pass-through. Any tiled or compressed layout the
-  compositor's render GPU produces is accepted, and `scanout_modifiers=`
-  publishes the extra layouts an `IN_FORMATS`-driven compositor can negotiate.
-  The driver never reads scanout pixels, so the layout intersection is
-  userspace's to decide.
+- Scanout modifier pass-through with [per-format profiles](configfs.md#per-format-scanout-modifiers).
+  Userspace can publish layouts tested on the rendering and encoding GPU.
 - Configurable mode envelope (`min_width`, `min_height`, `max_width`,
   `max_height`, `max_refresh_hz`) reported through `GET_CAPS` and reflected in
   the synthetic EDID's range limits, plus an optional reported physical panel

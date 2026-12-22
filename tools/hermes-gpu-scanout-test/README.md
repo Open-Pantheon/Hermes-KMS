@@ -63,7 +63,7 @@ By default the BO may use any modifier the GPU can render into
 (`--modifiers egl`). A compositor is more constrained: when KWin renders on
 one GPU and imports the result into another device's output, it intersects
 that output plane's `IN_FORMATS` with the render GPU's non-external-only
-modifiers. Hermes-KMS accepts any layout at `ADDFB2`, but advertises only
+modifiers. By default Hermes-KMS accepts tiled layouts at `ADDFB2` and advertises only
 linear unless `scanout_modifiers=` lists more, so with the defaults KWin can
 only keep a GPU-origin scanout if the GPU renders linear buffers. Two modes
 reproduce that:
@@ -86,7 +86,9 @@ NVIDIA block-linear details. For each non-external-only layout it tries an
 actual GBM allocation at the requested size. It checks for one plane and the
 requested modifier. With `--device` it intersects those results with the
 primary plane. The proposed `scanout_modifiers=` value lists up to 15 extras
-across formats. [NVIDIA suggestions](../../docs/nvidia.md#lessons-from-nvdriver-and-nova)
+across formats. For a [per-format configfs profile](../../docs/configfs.md#per-format-scanout-modifiers),
+run the [KWin pixel tests](../../docs/nvidia.md#four-checks-for-kwin-68).
+[NVIDIA suggestions](../../docs/nvidia.md#lessons-from-nvdriver-and-nova)
 exclude compressed and unrecognized layouts. Check the encoder before using a candidate. The original
 experimental consumer needs the [updated UAPI definitions](../../docs/nvidia.md#reader-contract).
 

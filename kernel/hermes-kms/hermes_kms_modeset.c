@@ -33,18 +33,18 @@ static int hermes_kms_atomic_check(struct drm_device *drm,
 	return drm_atomic_helper_check(drm, state);
 }
 
-/*
- * Every real buffer layout is accepted (see
- * hermes_kms_plane_format_mod_supported()), but DRM_FORMAT_MOD_INVALID is not
- * a layout. Userspace uses it to mean "no explicit modifier", and then leaves
- * DRM_MODE_FB_MODIFIERS unset. The DRM core does not check ADDFB2's modifier
- * against the planes, so without this a framebuffer claiming the invalid
- * modifier was created and ACQUIRE_FRAME reported it to the consumer.
+/* Enforce per-card restrictions even on kernels whose GEM helper does
+ * not check plane support during ADDFB2. An implicit import has no layout
+ * to check. DRM_FORMAT_MOD_INVALID is never a valid explicit modifier.
  */
-static bool hermes_kms_fb_modifier_valid(const struct drm_mode_fb_cmd2 *cmd)
+static bool hermes_kms_fb_modifier_valid(struct drm_device *drm,
+					 const struct drm_mode_fb_cmd2 *cmd)
 {
-	return !(cmd->flags & DRM_MODE_FB_MODIFIERS) ||
-	       cmd->modifier[0] != DRM_FORMAT_MOD_INVALID;
+	if (!(cmd->flags & DRM_MODE_FB_MODIFIERS))
+		return true;
+	return cmd->modifier[0] != DRM_FORMAT_MOD_INVALID &&
+	       hermes_kms_format_mod_supported(&to_hermes_kms(drm)->display,
+					       cmd->pixel_format, cmd->modifier[0]);
 }
 
 #if HERMES_KMS_HAVE_FB_CREATE_FORMAT_INFO
@@ -53,7 +53,7 @@ hermes_kms_fb_create(struct drm_device *drm, struct drm_file *file,
 		     const struct drm_format_info *info,
 		     const struct drm_mode_fb_cmd2 *cmd)
 {
-	if (!hermes_kms_fb_modifier_valid(cmd))
+	if (!hermes_kms_fb_modifier_valid(drm, cmd))
 		return ERR_PTR(-EINVAL);
 	return drm_gem_fb_create(drm, file, info, cmd);
 }
@@ -62,7 +62,7 @@ static struct drm_framebuffer *
 hermes_kms_fb_create(struct drm_device *drm, struct drm_file *file,
 		     const struct drm_mode_fb_cmd2 *cmd)
 {
-	if (!hermes_kms_fb_modifier_valid(cmd))
+	if (!hermes_kms_fb_modifier_valid(drm, cmd))
 		return ERR_PTR(-EINVAL);
 	return drm_gem_fb_create(drm, file, cmd);
 }

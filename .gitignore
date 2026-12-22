@@ -29,6 +29,7 @@ modules.builtin
 /tests/hdr-capture
 /tests/libhermeskms
 /tests/obs-source
+/tests/scanout-modifiers
 /tests/session-isolation
 /tests/writeback
 

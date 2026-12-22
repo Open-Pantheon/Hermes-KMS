@@ -28,6 +28,9 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- [Per-format scanout modifiers](docs/configfs.md#per-format-scanout-modifiers)
+  on configfs cards. The paired KWin probe can generate a candidate list
+  from verified GBM, EGL, PRIME and pixel results.
 - UAPI v20 reports PRIME imports and their exporter with each frame and in
   status. An implicitly laid out import now reports `DRM_FORMAT_MOD_INVALID`.
   The existing frame and status ioctl sizes are unchanged.

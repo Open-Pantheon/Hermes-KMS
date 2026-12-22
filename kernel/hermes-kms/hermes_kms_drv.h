@@ -189,10 +189,8 @@
 
 /*
  * Extra scanout layouts advertised through the primary plane's IN_FORMATS,
- * on top of the always-present DRM_FORMAT_MOD_LINEAR. The list is only a
- * negotiation hint: hermes_kms_plane_format_mod_supported() accepts any
- * layout, but a compositor that allocates strictly from IN_FORMATS (KWin,
- * wlroots) can only pick what is listed here.
+ * on top of the always-present DRM_FORMAT_MOD_LINEAR. Only explicit
+ * per-format restrictions in configfs limit the passthrough path.
  */
 #define HERMES_KMS_MAX_EXTRA_MODIFIERS 15
 #define HERMES_KMS_PLANE_MODIFIER_SLOTS (HERMES_KMS_MAX_EXTRA_MODIFIERS + 2)
@@ -210,6 +208,8 @@ struct hermes_kms_display_config {
 	char monitor_name[14];
 	char output_prefix[21];
 	u64 modifiers[HERMES_KMS_PLANE_MODIFIER_SLOTS];
+	/* Zero permits every primary format, including for legacy lists. */
+	u8 modifier_formats[HERMES_KMS_PLANE_MODIFIER_SLOTS];
 };
 
 static inline bool hermes_kms_hdr_range_supported(const struct hermes_kms_display_config *display)
@@ -493,7 +493,6 @@ struct hermes_kms_device {
 	struct drm_device drm;
 	u64 next_hold_id; /* drm.event_lock */
 	struct hermes_kms_display_config display;
-	u64 plane_modifiers[HERMES_KMS_PLANE_MODIFIER_SLOTS];
 	unsigned int device_index;
 	unsigned int device_role;
 	unsigned int session_index;
@@ -713,6 +712,8 @@ int hermes_kms_crtc_init(struct hermes_kms_output *output);
 int hermes_kms_writeback_init(struct hermes_kms_output *output);
 
 /* hermes_kms_plane.c */
+bool hermes_kms_format_mod_supported(const struct hermes_kms_display_config *display,
+				     u32 format, u64 modifier);
 enum drm_mode_status
 hermes_kms_plane_mode_valid(const struct hermes_kms_display_config *display,
 			    const struct drm_display_mode *mode);

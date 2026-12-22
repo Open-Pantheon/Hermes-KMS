@@ -81,9 +81,9 @@
   unit, plus UAPI v14 `ACQUIRE_FRAME2` for atomic frame/colour snapshots;
   see [HDR advertisement](testing.md#hdr-advertisement) and the
   [HDR capture contract](hdr-capture.md);
-- scanout modifier pass-through: any tiled or compressed layout the compositor's
-  render GPU produces is accepted, and `scanout_modifiers=` publishes the extra
-  layouts an `IN_FORMATS`-driven compositor can negotiate;
+- tiled and compressed scanout pass-through with optional
+  [per-format modifier lists](configfs.md#per-format-scanout-modifiers)
+  for compositor negotiation;
 - DMA-BUF export of the tracked scanout framebuffer; each buffer object keeps
   its DMA-BUF across frames, so a consumer imports each of the compositor's
   swapchain buffers once;

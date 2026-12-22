@@ -92,8 +92,10 @@ allocation and import failures from KWin's decision to try the path.
   `advertised=0` means KWin cannot select this candidate through the current
   explicit plane intersection. Never drop an auxiliary plane to force a pass.
 - **Profile selection.** `--profile 0x...,0x...` simulates up to 15 distinct
-  extra layouts alongside LINEAR on every primary format. It changes only
-  the probe's copy of the plane list. KWin's
+  extra layouts alongside LINEAR. Optional [format suffixes](configfs.md#per-format-scanout-modifiers)
+  such as `:XR24+AR24` apply to one layout. The probe changes only its copy
+  of the plane list. A paired `--sweep --verify-pixels` can generate a
+  [candidate for this option](nvidia.md#four-checks-for-kwin-68). KWin's
   [intersection](https://github.com/KDE/kwin/blob/v6.8.4/src/core/drm_formats.cpp#L52-L67)
   preserves EGL order. The [GBM allocator](https://github.com/KDE/kwin/blob/v6.8.4/src/core/gbmgraphicsbufferallocator.cpp#L168-L194)
   receives all common layouts. Check the selected `modifier=` on each line.

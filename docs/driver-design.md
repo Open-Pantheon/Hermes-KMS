@@ -147,16 +147,12 @@ explicit modifiers verbatim through `ACQUIRE_FRAME`. An import made without
 an implicit layout from explicit linear storage. Local dumb buffers remain
 linear. [Frame origin](nvidia.md#reader-contract) is captured with this state.
 
-Any layout the compositor's
-render GPU can produce is therefore acceptable, so the primary plane implements
-`format_mod_supported` and accepts every modifier. The one value refused is
-`DRM_FORMAT_MOD_INVALID` passed with `DRM_MODE_FB_MODIFIERS`: it names no layout,
-only the absence of an explicit modifier, and a framebuffer created with it
-could not tell the consumer how to read the buffer. Without that hook the DRM
-core falls back to the plane's modifier list, and a plane initialised without
-one gets the core default of `DRM_FORMAT_MOD_LINEAR` alone — which rejects a
-tiled or compressed scanout in `drm_atomic_plane_check()` and makes the
-compositor render into a detiled target for nothing.
+The primary plane's `format_mod_supported` hook accepts unlisted modifiers
+for direct passthrough. A [per-format configfs restriction](configfs.md#per-format-scanout-modifiers)
+limits the named modifier at both ADDFB2 and plane validation. DRM uses
+[the same callback to build IN_FORMATS](https://github.com/torvalds/linux/blob/v7.3/drivers/gpu/drm/drm_plane.c#L243-L258).
+The driver rejects explicit `DRM_FORMAT_MOD_INVALID` because that value
+describes the absence of a known layout.
 
 Accepting a layout and advertising it are separate questions. A compositor that
 allocates strictly from the plane's `IN_FORMATS` blob can only choose what that
@@ -985,7 +981,7 @@ The module supports these topology and initial-state parameters:
   where the target kernel exposes `drm_gem_huge_mnt_create()`; not a validated
   NVIDIA import fix and not an allocator for imported GPU buffers)
 - `scanout_modifiers` (up to 15 extra `IN_FORMATS` layouts; linear is always
-  advertised and every modifier is accepted regardless of this list)
+  advertised. Only configfs cards support optional per-format restrictions)
 
 Topology, initial mode/state and `non_desktop` are read-only after module load.
 `hotplug_events` remains a runtime diagnostic switch. The root-only

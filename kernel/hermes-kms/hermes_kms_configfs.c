@@ -4,6 +4,7 @@
  */
 
 #include "hermes_kms_drv.h"
+#include "hermes_kms_formats.h"
 
 /* ------------------------------------------------------------------------- */
 /* configfs: create and remove Hermes cards at runtime                        */
@@ -627,6 +628,25 @@ HERMES_KMS_CONFIG_STRING_ATTR(manufacturer, hermes_kms_valid_manufacturer)
 HERMES_KMS_CONFIG_STRING_ATTR(monitor_name, hermes_kms_valid_monitor_name)
 HERMES_KMS_CONFIG_STRING_ATTR(output_prefix, hermes_kms_valid_output_prefix)
 
+/* An optional :AR24+XR24 suffix applies to just this modifier. */
+static int hermes_kms_parse_modifier_formats(char *list, u8 *mask)
+{
+	char *name;
+
+	while ((name = strsep(&list, "+"))) {
+		u8 bit;
+
+		if (strlen(name) != 4)
+			return -EINVAL;
+		bit = hermes_kms_format_bit(fourcc_code(name[0], name[1],
+						       name[2], name[3]));
+		if (!bit || (*mask & bit))
+			return -EINVAL;
+		*mask |= bit;
+	}
+	return 0;
+}
+
 static ssize_t hermes_kms_config_scanout_modifiers_show(
 	struct config_item *item, char *page)
 {
@@ -636,10 +656,23 @@ static ssize_t hermes_kms_config_scanout_modifiers_show(
 
 	mutex_lock(&cfg->lock);
 	for (i = 1; i < HERMES_KMS_PLANE_MODIFIER_SLOTS &&
-	     cfg->display.modifiers[i] != DRM_FORMAT_MOD_INVALID; i++)
+	     cfg->display.modifiers[i] != DRM_FORMAT_MOD_INVALID; i++) {
+		unsigned int j;
+		char separator = ':';
+
 		used += sysfs_emit_at(page, used, "%s0x%llx",
 				      i == 1 ? "" : ",",
 				      cfg->display.modifiers[i]);
+		for (j = 0; j < ARRAY_SIZE(hermes_kms_formats); j++) {
+			__le32 name = cpu_to_le32(hermes_kms_formats[j]);
+
+			if (!(cfg->display.modifier_formats[i] & BIT(j)))
+				continue;
+			used += sysfs_emit_at(page, used, "%c%.4s", separator,
+					      (char *)&name);
+			separator = '+';
+		}
+	}
 	used += sysfs_emit_at(page, used, "\n");
 	mutex_unlock(&cfg->lock);
 	return used;
@@ -652,6 +685,7 @@ static ssize_t hermes_kms_config_scanout_modifiers_store(
 	u64 parsed[HERMES_KMS_PLANE_MODIFIER_SLOTS] = {
 		DRM_FORMAT_MOD_LINEAR, DRM_FORMAT_MOD_INVALID,
 	};
+	u8 masks[HERMES_KMS_PLANE_MODIFIER_SLOTS] = {};
 	char *input, *cursor, *part;
 	unsigned int n = 1, j;
 	int ret = 0;
@@ -663,11 +697,11 @@ static ssize_t hermes_kms_config_scanout_modifiers_store(
 	while (*cursor) {
 		u64 modifier;
 
-		part = strsep(&cursor, ",");
-		if (!part || !*strim(part) ||
-		    n >= HERMES_KMS_PLANE_MODIFIER_SLOTS - 1 ||
-		    kstrtoull(strim(part), 0, &modifier) ||
-		    modifier == DRM_FORMAT_MOD_INVALID) {
+		part = strim(strsep(&cursor, ","));
+		if (n >= HERMES_KMS_PLANE_MODIFIER_SLOTS - 1 ||
+		    kstrtoull(strsep(&part, ":"), 0, &modifier) ||
+		    modifier == DRM_FORMAT_MOD_INVALID ||
+		    hermes_kms_parse_modifier_formats(part, &masks[n])) {
 			ret = -EINVAL;
 			goto out;
 		}
@@ -688,8 +722,10 @@ static ssize_t hermes_kms_config_scanout_modifiers_store(
 	mutex_lock(&cfg->lock);
 	if (cfg->enabled)
 		ret = -EBUSY;
-	else
+	else {
 		memcpy(cfg->display.modifiers, parsed, sizeof(parsed));
+		memcpy(cfg->display.modifier_formats, masks, sizeof(masks));
+	}
 	mutex_unlock(&cfg->lock);
 out:
 	kfree(input);

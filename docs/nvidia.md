@@ -94,6 +94,26 @@ compare with `--retry-single-plane` on the profile and retest the reduced
 list without the retry. A compression flag alone cannot tell you how
 many memory planes GBM will return.
 
+A paired `--sweep --verify-pixels` prints `configfs-candidate=` when it
+finds between one and 15 verified non-linear layouts and no registered buffer
+fails verification. Each suffix names only the formats that passed for that
+modifier. The candidate can include compressed NVIDIA storage on a virtual
+card. The [physical scanout filter](#lessons-from-nvdriver-and-nova) used by
+`--list-modifiers` stays conservative.
+
+```sh
+report=$(LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" --sweep --verify-pixels) &&
+    mods=$(printf '%s\n' "$report" | sed -n 's/^configfs-candidate=//p') &&
+    test -n "$mods" &&
+    LD_PRELOAD="$pair" "$probe" --card "$card" --gpu "$gpu" --profile "$mods" --verify-pixels
+```
+
+This retests the combined list without modifying a card. Check the selected
+layout under the intended workload and remove pairs that fail the consumer
+test before writing the [per-card profile](configfs.md#per-format-scanout-modifiers).
+Repeat for each resolution in use. Existing per-format restrictions on the
+test card still apply at ADDFB2, even when the probe simulates a wider list.
+
 The private pixel check uses synchronous GL readback. It cannot establish
 zero-copy capture or NVENC compatibility. Keep the separate cross-process
 and capture tests below.

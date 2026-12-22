@@ -5,25 +5,7 @@
  */
 
 #include "hermes_kms_drv.h"
-
-/*
- * Scanout formats offered to the compositor. The driver stores no pixels and
- * reports the fourcc verbatim through ACQUIRE_FRAME, so the list only has to
- * cover what a compositor might reasonably compose into and an encoder might
- * import.
- *
- * The 2101010 entries make ten-bit-per-channel composition possible, which is
- * the prerequisite for wide gamut and HDR. The EDID defaults to ten bits per
- * primary when it advertises HDR, and eight bits for SDR-only cards.
- */
-static const u32 hermes_kms_formats[] = {
-	DRM_FORMAT_XRGB8888,
-	DRM_FORMAT_ARGB8888,
-	DRM_FORMAT_XRGB2101010,
-	DRM_FORMAT_ARGB2101010,
-	DRM_FORMAT_XBGR2101010,
-	DRM_FORMAT_ABGR2101010,
-};
+#include "hermes_kms_formats.h"
 
 /* The cursor plane only needs the standard alpha cursor format. */
 static const u32 hermes_kms_cursor_formats[] = {
@@ -106,26 +88,31 @@ static const struct drm_plane_helper_funcs hermes_kms_plane_helper_funcs = {
 };
 
 /*
- * Hermes-KMS latches the scanout framebuffer, holds a reference and hands the
- * very same buffer to the capture consumer; it never samples a pixel. Every
- * layout the compositor's render GPU can produce is therefore acceptable, and
- * ACQUIRE_FRAME preserves explicit modifiers. Implicit imports are reported
- * as DRM_FORMAT_MOD_INVALID, since their actual layout is unknown.
- *
- * Without this hook the DRM core falls back to the plane's modifier list, and
- * a plane initialised with no list gets the core default of
- * DRM_FORMAT_MOD_LINEAR alone. That rejects a tiled/compressed scanout at
- * atomic check time (drm_atomic_plane_check -> drm_plane_has_format) and costs
- * the compositor a detiled render target for no reason.
- *
- * The plane's format list is checked by drm_plane_has_format() before this
- * hook runs, and create_in_format_blob() only ever asks about listed
- * modifiers, so accepting unconditionally is correct for both callers.
+ * DRM calls this both to build IN_FORMATS and to validate framebuffers.
+ * A per-card mask confines a modifier to tested RGB formats. Keep accepting
+ * unlisted layouts for direct PRIME passthrough as before. The virtual
+ * primary only holds a reference to the buffer and never samples it.
  */
+bool hermes_kms_format_mod_supported(const struct hermes_kms_display_config *display,
+				     u32 format, u64 modifier)
+{
+	unsigned int i;
+
+	for (i = 1; i < ARRAY_SIZE(display->modifiers); i++) {
+		if (display->modifiers[i] == DRM_FORMAT_MOD_INVALID)
+			break;
+		if (display->modifiers[i] == modifier)
+			return !display->modifier_formats[i] ||
+			       (display->modifier_formats[i] & hermes_kms_format_bit(format));
+	}
+	return true;
+}
+
 static bool hermes_kms_plane_format_mod_supported(struct drm_plane *plane,
 						  u32 format, u64 modifier)
 {
-	return true;
+	return hermes_kms_format_mod_supported(&to_hermes_kms(plane->dev)->display,
+					       format, modifier);
 }
 
 static const struct drm_plane_funcs hermes_kms_plane_funcs = {
@@ -209,7 +196,7 @@ int hermes_kms_planes_init(struct hermes_kms_output *output)
 				       &hermes_kms_plane_funcs,
 				       hermes_kms_formats,
 				       ARRAY_SIZE(hermes_kms_formats),
-				       output->hdev->plane_modifiers,
+				       output->hdev->display.modifiers,
 				       DRM_PLANE_TYPE_PRIMARY, NULL);
 	if (ret)
 		return ret;
