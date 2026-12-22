@@ -3,8 +3,10 @@
 A Hermes-KMS card is a display with no render engine. The compositor that
 drives it renders on a real GPU and hands each finished frame to the card. How
 it gets the frame there decides whether 10-bit and HDR reach the card, and
-whether a CPU copy runs every frame. This page covers the two compositors that
-have been run on Hermes-KMS cards, and what each needs.
+whether a CPU copy runs every frame. This page covers Gamescope and KWin on
+physical GPUs.
+See the [VM test matrix](compositor-vms.md) for COSMIC, Hyprland, Sway,
+niri, MangoWM and Umbriel with Hermes and Hestia.
 
 Tested on one machine (RX 9070 XT, Linux 7.3, KWin 6.8.3, Gamescope 3.17,
 Hermes-KMS 0.4.1 with `hdr_enable=Y color_depth=10`). Other GPUs, drivers and
