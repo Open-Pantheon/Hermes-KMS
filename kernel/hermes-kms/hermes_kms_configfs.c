@@ -511,6 +511,7 @@ static ssize_t hermes_kms_config_##name##_store(struct config_item *item,  \
 HERMES_KMS_CONFIG_BOOL_ATTR(initial_enabled)
 HERMES_KMS_CONFIG_BOOL_ATTR(non_desktop)
 HERMES_KMS_CONFIG_BOOL_ATTR(writeback)
+HERMES_KMS_CONFIG_BOOL_ATTR(strict_modifiers)
 
 /*
  * An inherited HDR default is dropped at probe when the mode range excludes the
@@ -700,7 +701,7 @@ static ssize_t hermes_kms_config_scanout_modifiers_store(
 		part = strim(strsep(&cursor, ","));
 		if (n >= HERMES_KMS_PLANE_MODIFIER_SLOTS - 1 ||
 		    kstrtoull(strsep(&part, ":"), 0, &modifier) ||
-		    modifier == DRM_FORMAT_MOD_INVALID ||
+		    !hermes_kms_modifier_listable(modifier) ||
 		    hermes_kms_parse_modifier_formats(part, &masks[n])) {
 			ret = -EINVAL;
 			goto out;
@@ -782,6 +783,7 @@ CONFIGFS_ATTR(hermes_kms_config_, initial_enabled);
 CONFIGFS_ATTR(hermes_kms_config_, non_desktop);
 CONFIGFS_ATTR(hermes_kms_config_, hdr_enable);
 CONFIGFS_ATTR(hermes_kms_config_, writeback);
+CONFIGFS_ATTR(hermes_kms_config_, strict_modifiers);
 CONFIGFS_ATTR(hermes_kms_config_, serial_base);
 CONFIGFS_ATTR(hermes_kms_config_, manufacturer);
 CONFIGFS_ATTR(hermes_kms_config_, monitor_name);
@@ -812,6 +814,7 @@ static struct configfs_attribute *hermes_kms_config_attrs[] = {
 	&hermes_kms_config_attr_non_desktop,
 	&hermes_kms_config_attr_hdr_enable,
 	&hermes_kms_config_attr_writeback,
+	&hermes_kms_config_attr_strict_modifiers,
 	&hermes_kms_config_attr_serial_base,
 	&hermes_kms_config_attr_manufacturer,
 	&hermes_kms_config_attr_monitor_name,

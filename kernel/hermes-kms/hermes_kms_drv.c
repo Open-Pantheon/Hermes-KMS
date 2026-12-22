@@ -5,6 +5,7 @@
  */
 
 #include "hermes_kms_drv.h"
+#include "hermes_kms_formats.h"
 
 static bool initial_enabled;
 bool hermes_kms_hotplug_events = true;
@@ -120,6 +121,11 @@ module_param_array(scanout_modifiers, ullong, &scanout_modifier_count, 0444);
 MODULE_PARM_DESC(scanout_modifiers,
 		 "Extra DRM format modifiers to advertise for scanout, beyond linear (up to 15). Any modifier is accepted regardless; this list is what IN_FORMATS-driven compositors can choose from");
 
+static bool strict_modifiers;
+module_param(strict_modifiers, bool, 0444);
+MODULE_PARM_DESC(strict_modifiers,
+		 "Accept only linear and scanout_modifiers, so that a compositor falls back instead of sending a layout the capture consumer can't import (default false)");
+
 /*
  * Device ids and output identities are allocated rather than derived, because
  * cards now come and go at runtime. Deriving an output name from
@@ -214,9 +220,12 @@ static void hermes_kms_init_plane_modifiers(void)
 		    count < HERMES_KMS_PLANE_MODIFIER_SLOTS - 1; i++) {
 		u64 modifier = scanout_modifiers[i];
 
-		if (modifier == DRM_FORMAT_MOD_INVALID) {
-			pr_warn("%s: ignoring DRM_FORMAT_MOD_INVALID in scanout_modifiers\n",
-				HERMES_KMS_DRIVER_NAME);
+		if (!hermes_kms_modifier_listable(modifier)) {
+			pr_warn("%s: ignoring 0x%llx in scanout_modifiers: %s\n",
+				HERMES_KMS_DRIVER_NAME, modifier,
+				modifier == DRM_FORMAT_MOD_INVALID ?
+				"it names no layout" :
+				"its extra memory planes can't be scanned out");
 			continue;
 		}
 		for (j = 0; j < count; j++) {
@@ -529,6 +538,7 @@ void hermes_kms_default_display_config(
 		.hdr_enable = hdr_enable,
 		.hdr_reference_peak_nits = hdr_reference_peak_nits,
 		.writeback = writeback,
+		.strict_modifiers = strict_modifiers,
 	};
 	memcpy(display->modifiers, hermes_kms_plane_modifiers,
 	       sizeof(display->modifiers));

@@ -75,6 +75,7 @@ settings initially inherit module parameters, except for the generic identity.
 | `output_prefix` | 1–20 ASCII letters, digits, hyphens or underscores; generic default `VIRTUAL-`. |
 | `serial_base` | 0 through `INT_MAX - 8`. Nonzero reserves consecutive output identities/EDID serials; 0 uses automatic allocation. The initial value is derived from the configfs group name. |
 | `scanout_modifiers` | Up to 15 comma-separated extra layouts with optional [format restrictions](#per-format-scanout-modifiers). A blank line clears extras. |
+| `strict_modifiers` | Boolean, default 0; refuse [every other layout](#strict-layouts). |
 | `enabled` | Boolean; create/remove the DRM card. Invalid or inconsistent profiles fail on enable. |
 | `card` | Read-only `cardN` name while enabled; empty while disabled. |
 | `render_node` | Read-only `renderDN` name while enabled; empty while disabled. |
@@ -111,12 +112,37 @@ takes numbers only.
   Repeated modifiers, duplicate names within a suffix, empty suffixes,
   unknown formats and `DRM_FORMAT_MOD_INVALID` are rejected. An invalid
   write leaves the entire previous profile intact.
+- Layouts that keep compression data in memory planes of their own are rejected
+  too: AMD DCC before GFX12, and most Intel CCS. The card could only refuse the
+  buffers a compositor allocates with them. The module parameter skips them
+  with a warning.
 - All primary planes on the card advertise the same pairs in `IN_FORMATS`.
   The driver rejects explicit ADDFB2 requests that contradict a suffix.
-  An unlisted modifier remains eligible for explicit PRIME passthrough.
+  An unlisted modifier remains eligible for explicit PRIME passthrough,
+  unless the card is [strict](#strict-layouts).
   The profile controls negotiation and does not restrict access to buffers.
 - Cursor planes stay linear. The setting is independent of other cards and
   survives disabling and re-enabling the same configfs group.
+
+## Strict layouts
+
+By default a card takes layouts it doesn't list. The driver never reads the
+pixels, and a compositor that can't draw into a linear buffer may send its GPU's
+own layout, which keeps the frame free of copies. The frame's modifier tells the
+capture consumer what it got. A consumer that can't import that layout has no
+picture, though.
+
+With `strict_modifiers=1` ADDFB2 refuses, with `EINVAL`:
+
+- explicit modifiers other than linear and those in `scanout_modifiers`;
+- imported buffers without a modifier. Only their exporter knows the layout.
+  The card's own dumb buffers are linear and still accepted.
+
+The compositor then has to choose again. Aquamarine and KWin copy the frame into
+a linear buffer, and others may fail to light the output. VirGL guests always
+import without a modifier. Like the profile, the setting covers the whole card
+and can change only while the card is disabled. The module parameter of the same
+name sets it for static cards and gives configfs cards their default.
 
 ## Private compositor cards and access policy
 

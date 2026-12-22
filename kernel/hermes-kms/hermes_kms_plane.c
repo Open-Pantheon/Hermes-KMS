@@ -91,9 +91,12 @@ static const struct drm_plane_helper_funcs hermes_kms_plane_helper_funcs = {
 
 /*
  * DRM calls this both to build IN_FORMATS and to validate framebuffers.
- * A per-card mask confines a modifier to tested RGB formats. Keep accepting
- * unlisted layouts for direct PRIME passthrough as before. The virtual
- * primary only holds a reference to the buffer and never samples it.
+ * A per-card mask confines a modifier to tested RGB formats. The virtual
+ * primary only holds a reference to the buffer and never samples it, so an
+ * unlisted layout passes through too. A compositor can pick one from its GPU's
+ * own list, for example when linear cannot be rendered. That keeps the frame
+ * free of copies, but only a consumer that can import the layout can use it.
+ * strict_modifiers is for the others: it makes the compositor fall back.
  */
 bool hermes_kms_format_mod_supported(const struct hermes_kms_display_config *display,
 				     u32 format, u64 modifier)
@@ -107,7 +110,7 @@ bool hermes_kms_format_mod_supported(const struct hermes_kms_display_config *dis
 			return !display->modifier_formats[i] ||
 			       (display->modifier_formats[i] & hermes_kms_format_bit(format));
 	}
-	return true;
+	return modifier == DRM_FORMAT_MOD_LINEAR || !display->strict_modifiers;
 }
 
 static bool hermes_kms_plane_format_mod_supported(struct drm_plane *plane,

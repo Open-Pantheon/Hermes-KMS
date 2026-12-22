@@ -146,13 +146,20 @@ printf '0x0300000000e08014:AR24+XR24,0x0300000000608014:AB30,0x0300000000608013'
 check "per-format modifiers" "$profile" "$(cat "$mods")"
 for bad in 1: 1:NV12 1:AR24+ 1:+XR24 1:AB30+AB30 1:AR24:XR24 \
            1:AR24,1:XR24 0:AR24 0xffffffffffffff:AR24 1:AR24,2:X \
-           1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16; do
+           1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 \
+           0x200000000082b04 0x20000001861a704 0x100000000000004 \
+           0x100000000000008 0x10000000000000d; do
 	if printf '%s' "$bad" > "$mods" 2>/dev/null; then
 		printf 'FAIL: invalid modifier list accepted %s\n' "$bad" >&2
 		FAIL=1
 	fi
 done
 check "invalid writes preserve profile" "$profile" "$(cat "$mods")"
+# Compressed layouts without memory planes of their own: AMD GFX12, Intel LNL.
+printf '0x200000000002005,0x100000000000010' > "$mods"
+check "compressed layouts in one plane" 0x200000000002005,0x100000000000010 "$(cat "$mods")"
+printf '%s' "$profile" > "$mods"
+check "default strict_modifiers" 0 "$(cat "$CONFIGFS/stream1/strict_modifiers")"
 
 # A session card with no index would land on no udev seat and no broker.
 printf session > "$CONFIGFS/stream1/role"
@@ -185,7 +192,12 @@ RENDER="$(cat "$CONFIGFS/stream1/render_node")"
 }
 
 refuse "live modifier change" "$mods" 1:XR24
-"$REPO/tests/scanout-modifiers" "/dev/dri/$CARD"
+refuse "live strict_modifiers change" "$CONFIGFS/stream1/strict_modifiers" 1
+OTHER="$(for card in /dev/dri/card*; do
+	[ "$card" = "/dev/dri/$CARD" ] || ! "$CTL" --device "$card" identity >/dev/null 2>&1 ||
+		{ printf '%s\n' "$card"; break; }
+done)"
+"$REPO/tests/scanout-modifiers" "/dev/dri/$CARD" "$OTHER"
 IDENTITY="$("$CTL" --device "/dev/dri/$CARD" identity)"
 check "identity device_role" session \
 	"$(printf '%s\n' "$IDENTITY" | value device_role)"
@@ -271,7 +283,13 @@ printf 1 > "$CONFIGFS/stream1/enabled"
 sleep 0.5
 check "card count after re-enable" 3 "$(hermes_cards)"
 check "independent modifier profile" "" "$(cat "$CONFIGFS/interloper/scanout_modifiers")"
-"$REPO/tests/scanout-modifiers" "/dev/dri/$(cat "$CONFIGFS/stream1/card")"
+OTHER="/dev/dri/$(cat "$CONFIGFS/interloper/card")"
+"$REPO/tests/scanout-modifiers" "/dev/dri/$(cat "$CONFIGFS/stream1/card")" "$OTHER"
+printf 0 > "$CONFIGFS/stream1/enabled"
+printf 1 > "$CONFIGFS/stream1/strict_modifiers"
+printf 1 > "$CONFIGFS/stream1/enabled"
+sleep 0.5
+"$REPO/tests/scanout-modifiers" "/dev/dri/$(cat "$CONFIGFS/stream1/card")" "$OTHER" strict
 check "identity survives creation-order change" PROJECT-1024 \
 	"$("$CTL" --device "/dev/dri/$(cat "$CONFIGFS/stream1/card")" identity | value output)"
 rmdir "$CONFIGFS/stream1"

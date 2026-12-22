@@ -207,6 +207,8 @@ struct hermes_kms_display_config {
 	u64 modifiers[HERMES_KMS_PLANE_MODIFIER_SLOTS];
 	/* Zero permits every primary format, including for legacy lists. */
 	u8 modifier_formats[HERMES_KMS_PLANE_MODIFIER_SLOTS];
+	/* Refuse every other layout, and imports that name none. */
+	bool strict_modifiers;
 };
 
 static inline bool hermes_kms_hdr_range_supported(const struct hermes_kms_display_config *display)

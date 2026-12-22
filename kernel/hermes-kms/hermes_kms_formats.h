@@ -23,6 +23,42 @@ static const u32 hermes_kms_formats[] = {
 	DRM_FORMAT_ABGR2101010,
 };
 
+/*
+ * Whether a layout keeps compression metadata in memory planes of its own, on
+ * top of an RGB format's single plane. The core describes these formats with
+ * one plane, so ADDFB2 refuses the others. drm_fourcc.h defines the planes.
+ */
+static inline bool hermes_kms_modifier_has_aux_planes(u64 modifier)
+{
+	/* From GFX12 on, AMD keeps DCC metadata out of the buffer's planes. */
+	if (IS_AMD_FMT_MOD(modifier))
+		return AMD_FMT_MOD_GET(DCC, modifier) &&
+		       AMD_FMT_MOD_GET(TILE_VERSION, modifier) <=
+			       AMD_FMT_MOD_TILE_VER_GFX11;
+
+	switch (modifier) {
+	case I915_FORMAT_MOD_Y_TILED_CCS:
+	case I915_FORMAT_MOD_Yf_TILED_CCS:
+	case I915_FORMAT_MOD_Y_TILED_GEN12_RC_CCS:
+	case I915_FORMAT_MOD_Y_TILED_GEN12_MC_CCS:
+	case I915_FORMAT_MOD_Y_TILED_GEN12_RC_CCS_CC:
+	case I915_FORMAT_MOD_4_TILED_DG2_RC_CCS_CC:
+	case I915_FORMAT_MOD_4_TILED_MTL_RC_CCS:
+	case I915_FORMAT_MOD_4_TILED_MTL_MC_CCS:
+	case I915_FORMAT_MOD_4_TILED_MTL_RC_CCS_CC:
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* Whether a card can offer this layout beside linear, which it always does. */
+static inline bool hermes_kms_modifier_listable(u64 modifier)
+{
+	return modifier != DRM_FORMAT_MOD_INVALID &&
+	       !hermes_kms_modifier_has_aux_planes(modifier);
+}
+
 static inline u8 hermes_kms_format_bit(u32 format)
 {
 	unsigned int i;

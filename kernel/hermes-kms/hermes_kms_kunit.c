@@ -12,6 +12,7 @@
 #include <kunit/test.h>
 
 #include "hermes_kms_drv.h"
+#include "hermes_kms_formats.h"
 
 struct hermes_kms_test_card {
 	struct platform_device *pdev;
@@ -739,5 +740,90 @@ static struct kunit_suite hermes_kms_export_suite = {
 	.test_cases = hermes_kms_export_cases,
 };
 
+#define HERMES_KMS_TEST_NVIDIA_TILED \
+	DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(0, 1, 3, 0x06, 4)
+
+/* Layouts whose metadata needs planes of its own can't be offered. */
+static void hermes_kms_test_aux_planes(struct kunit *test)
+{
+	/* The tile version, DCC and retile bits are all that is looked at. */
+	const u64 dcc = AMD_FMT_MOD_SET(DCC, 1);
+	const u64 gfx11 = AMD_FMT_MOD_SET(TILE_VERSION, AMD_FMT_MOD_TILE_VER_GFX11);
+	const u64 gfx12 = AMD_FMT_MOD_SET(TILE_VERSION, 5);
+	const struct {
+		u64 modifier;
+		bool listable;
+	} layouts[] = {
+		{ fourcc_mod_code(AMD, gfx11), true },
+		{ fourcc_mod_code(AMD, gfx11 | dcc), false },
+		{ fourcc_mod_code(AMD, gfx11 | dcc | AMD_FMT_MOD_SET(DCC_RETILE, 1)), false },
+		{ fourcc_mod_code(AMD, gfx12 | dcc), true },
+		{ I915_FORMAT_MOD_4_TILED, true },
+		{ I915_FORMAT_MOD_Y_TILED_CCS, false },
+		{ I915_FORMAT_MOD_4_TILED_DG2_RC_CCS, true },
+		{ I915_FORMAT_MOD_4_TILED_DG2_RC_CCS_CC, false },
+		{ HERMES_KMS_TEST_NVIDIA_TILED, true },	/* compressed, in one plane */
+		{ DRM_FORMAT_MOD_INVALID, false },
+	};
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(layouts); i++)
+		KUNIT_EXPECT_EQ_MSG(test, layouts[i].listable,
+				    hermes_kms_modifier_listable(layouts[i].modifier),
+				    "0x%llx", layouts[i].modifier);
+}
+
+/*
+ * Which layouts a card takes: linear always, a listed one for its formats, any
+ * other unless the card is strict.
+ */
+static void hermes_kms_test_strict_modifiers(struct kunit *test)
+{
+	struct hermes_kms_display_config display = {
+		.modifiers = {
+			DRM_FORMAT_MOD_LINEAR, HERMES_KMS_TEST_NVIDIA_TILED,
+			I915_FORMAT_MOD_4_TILED, DRM_FORMAT_MOD_INVALID,
+		},
+	};
+	const struct {
+		u32 format;
+		u64 modifier;
+		bool usual, strict;
+	} cases[] = {
+		{ DRM_FORMAT_XRGB2101010, DRM_FORMAT_MOD_LINEAR, true, true },
+		{ DRM_FORMAT_XRGB8888, HERMES_KMS_TEST_NVIDIA_TILED, true, true },
+		{ DRM_FORMAT_XRGB2101010, HERMES_KMS_TEST_NVIDIA_TILED, false, false },
+		{ DRM_FORMAT_XRGB2101010, I915_FORMAT_MOD_4_TILED, true, true },
+		{ DRM_FORMAT_XRGB8888, I915_FORMAT_MOD_X_TILED, true, false },
+	};
+	int i;
+
+	display.modifier_formats[1] = hermes_kms_format_bit(DRM_FORMAT_XRGB8888);
+	for (i = 0; i < ARRAY_SIZE(cases); i++) {
+		display.strict_modifiers = false;
+		KUNIT_EXPECT_EQ_MSG(test, cases[i].usual,
+				    hermes_kms_format_mod_supported(&display, cases[i].format,
+								    cases[i].modifier),
+				    "case %d", i);
+		display.strict_modifiers = true;
+		KUNIT_EXPECT_EQ_MSG(test, cases[i].strict,
+				    hermes_kms_format_mod_supported(&display, cases[i].format,
+								    cases[i].modifier),
+				    "case %d, strict", i);
+	}
+}
+
+static struct kunit_case hermes_kms_layout_cases[] = {
+	KUNIT_CASE(hermes_kms_test_aux_planes),
+	KUNIT_CASE(hermes_kms_test_strict_modifiers),
+	{ }
+};
+
+static struct kunit_suite hermes_kms_layout_suite = {
+	.name = "hermes_kms_layout",
+	.test_cases = hermes_kms_layout_cases,
+};
+
 kunit_test_suites(&hermes_kms_mode_suite, &hermes_kms_damage_suite,
-		  &hermes_kms_session_suite, &hermes_kms_export_suite);
+		  &hermes_kms_session_suite, &hermes_kms_export_suite,
+		  &hermes_kms_layout_suite);

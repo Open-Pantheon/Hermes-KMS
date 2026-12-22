@@ -47,6 +47,31 @@ static bool hermes_kms_fb_modifier_valid(struct drm_device *drm,
 					       cmd->pixel_format, cmd->modifier[0]);
 }
 
+/*
+ * An import without a modifier may be tiled, and only its exporter knows. A
+ * card that takes listed layouts alone refuses it. The card's own buffers are
+ * linear, whatever ADDFB2 was told.
+ */
+static struct drm_framebuffer *
+hermes_kms_fb_check_implicit(struct drm_device *drm,
+			     const struct drm_mode_fb_cmd2 *cmd,
+			     struct drm_framebuffer *fb)
+{
+	struct drm_gem_object *obj;
+
+	if (IS_ERR(fb) || (cmd->flags & DRM_MODE_FB_MODIFIERS) ||
+	    !to_hermes_kms(drm)->display.strict_modifiers)
+		return fb;
+
+	obj = drm_gem_fb_get_obj(fb, 0);
+	if (!obj || !obj->import_attach)
+		return fb;
+
+	drm_dbg_kms(drm, "refusing an import without a modifier (strict_modifiers)\n");
+	drm_framebuffer_put(fb);
+	return ERR_PTR(-EINVAL);
+}
+
 #if HERMES_KMS_HAVE_FB_CREATE_FORMAT_INFO
 static struct drm_framebuffer *
 hermes_kms_fb_create(struct drm_device *drm, struct drm_file *file,
@@ -55,7 +80,8 @@ hermes_kms_fb_create(struct drm_device *drm, struct drm_file *file,
 {
 	if (!hermes_kms_fb_modifier_valid(drm, cmd))
 		return ERR_PTR(-EINVAL);
-	return drm_gem_fb_create(drm, file, info, cmd);
+	return hermes_kms_fb_check_implicit(drm, cmd,
+					    drm_gem_fb_create(drm, file, info, cmd));
 }
 #else
 static struct drm_framebuffer *
@@ -64,7 +90,8 @@ hermes_kms_fb_create(struct drm_device *drm, struct drm_file *file,
 {
 	if (!hermes_kms_fb_modifier_valid(drm, cmd))
 		return ERR_PTR(-EINVAL);
-	return drm_gem_fb_create(drm, file, cmd);
+	return hermes_kms_fb_check_implicit(drm, cmd,
+					    drm_gem_fb_create(drm, file, cmd));
 }
 #endif
 

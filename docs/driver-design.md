@@ -212,6 +212,11 @@ intersection is a userspace property. `scanout_modifiers=` therefore lets
 userspace, which can query both through GBM/EGL/VA, publish up to 15 extra
 layouts alongside the always-present linear entry. The default is linear-only.
 
+A compositor may also send a layout nobody listed, when its GPU can't draw into
+the ones that are. The card takes it unless `strict_modifiers` is set, which
+[makes the compositor fall back](configfs.md#strict-layouts) for consumers that
+can't import it.
+
 The cursor plane keeps the core's linear-only list and no pass-through hook.
 Its image is published as a separate ARGB8888 stream that consumers are
 documented to composite themselves, often on the CPU, so a tiled cursor would
@@ -1048,6 +1053,8 @@ The module supports these topology and initial-state parameters:
   NVIDIA import fix and not an allocator for imported GPU buffers)
 - `scanout_modifiers` (up to 15 extra `IN_FORMATS` layouts; linear is always
   advertised. Only configfs cards support optional per-format restrictions)
+- `strict_modifiers` (default off; refuse layouts outside that list, and imports
+  that name none)
 
 Topology, initial mode/state and `non_desktop` are read-only after module load.
 `hotplug_events` remains a runtime diagnostic switch. The root-only

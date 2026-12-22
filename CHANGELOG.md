@@ -28,6 +28,10 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- [`strict_modifiers`](docs/configfs.md#strict-layouts), per card and as a module
+  parameter, refuses buffers whose layout the card doesn't list or that name
+  none. A compositor whose GPU can't draw into a linear buffer then copies,
+  instead of sending a layout the capture consumer can't import. Off by default.
 - [Variable refresh rate](docs/driver-design.md#variable-refresh-rate) on
   virtual outputs. The compositor can switch each CRTC between fixed and
   adaptive pacing with `VRR_ENABLED`. Fixed refresh remains the default.
@@ -204,6 +208,9 @@ subject to change between minor releases.
   requests from restarting its vblank timer, including with VRR enabled.
 - Packed 32-bit clients using UAPI v10 or earlier receive the fourth damage
   coordinate (`damage_y2`) along with the other three.
+- `scanout_modifiers` no longer takes compressed layouts that need memory planes
+  of their own (AMD DCC before GFX12, most Intel CCS). A card advertised them
+  and then refused every buffer a compositor allocated with them.
 - The GPU-pairing preload allocates only on the GPU it reported to the
   compositor. It remembers that GPU's PCI address and checks the render node
   after opening it. Before, a node renumbered in between could lead it to

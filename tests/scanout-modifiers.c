@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0
 // Exercise the two-output profile in vm-configfs-test.sh without a GPU.
 // Synthetic layout metadata only. Never display or sample the dumb BO.
+//
+// Usage: scanout-modifiers CARD OTHER_CARD [strict]
+// OTHER_CARD exports the buffer that CARD imports. With strict, CARD has
+// strict_modifiers=1 and must refuse what its profile does not list.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -31,8 +35,12 @@ static const uint64_t layouts[] = {
 	UINT64_C(0x0300000000608012), /* unlisted passthrough */
 };
 
+static bool strict;
+
 static bool allowed(uint32_t format, uint64_t mod)
 {
+	if (strict && mod == layouts[4])
+		return false;
 	if (mod == layouts[1])
 		return format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_XRGB8888;
 	if (mod == layouts[2])
@@ -88,9 +96,41 @@ static int check_planes(int fd)
 	return 0;
 }
 
+/* A buffer from elsewhere: only a named layout says how to read it. */
+static int check_import(int fd, const char *exporter)
+{
+	uint32_t handles[4] = {0}, pitches[4] = {0}, offsets[4] = {0}, local, fb;
+	uint64_t size, linear[4] = {DRM_FORMAT_MOD_LINEAR};
+	int other = open(exporter, O_RDWR | O_CLOEXEC), dmabuf = -1, ret;
+
+	CHECK(other >= 0);
+	CHECK(!drmModeCreateDumbBuffer(other, 640, 480, 32, 0, &local, pitches, &size));
+	CHECK(!drmPrimeHandleToFD(other, local, DRM_CLOEXEC, &dmabuf));
+	CHECK(!drmPrimeFDToHandle(fd, dmabuf, handles));
+
+	CHECK(!drmModeAddFB2WithModifiers(fd, 640, 480, DRM_FORMAT_XRGB8888, handles,
+		pitches, offsets, linear, &fb, DRM_MODE_FB_MODIFIERS));
+	CHECK(!drmModeRmFB(fd, fb));
+
+	fb = 0;
+	ret = drmModeAddFB2(fd, 640, 480, DRM_FORMAT_XRGB8888, handles, pitches, offsets, &fb, 0);
+	if (strict) {
+		CHECK(ret && errno == EINVAL && !fb);
+	} else {
+		CHECK(!ret);
+		CHECK(!drmModeRmFB(fd, fb));
+	}
+	CHECK(!drmCloseBufferHandle(fd, handles[0]));
+	CHECK(!drmModeDestroyDumbBuffer(other, local));
+	close(dmabuf);
+	close(other);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
-	CHECK(argc == 2);
+	CHECK(argc == 3 || (argc == 4 && !strcmp(argv[3], "strict")));
+	strict = argc == 4;
 	int fd = open(argv[1], O_RDWR | O_CLOEXEC);
 	CHECK(fd >= 0);
 	CHECK(!drmSetClientCap(fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1));
@@ -112,8 +152,15 @@ int main(int argc, char **argv)
 			}
 		}
 	}
+	/* The card's own buffers are linear, so naming no layout is fine. */
+	uint32_t implicit = 0;
+	CHECK(!drmModeAddFB2(fd, 640, 480, DRM_FORMAT_XRGB8888, handles, pitches, offsets,
+		&implicit, 0));
+	CHECK(!drmModeRmFB(fd, implicit));
 	CHECK(!drmModeDestroyDumbBuffer(fd, handles[0]));
+	CHECK(!check_import(fd, argv[2]));
 	close(fd);
-	puts("PASS: two primary and two cursor IN_FORMATS blobs, 30 ADDFB2 combinations");
+	printf("PASS: two primary and two cursor IN_FORMATS blobs, 30 ADDFB2 combinations, imports%s\n",
+	       strict ? ", strict" : "");
 	return 0;
 }
