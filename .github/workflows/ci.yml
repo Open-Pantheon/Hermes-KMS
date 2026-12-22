@@ -42,7 +42,7 @@ jobs:
             udev
 
       - name: Run userspace regression checks
-        run: make check check-hdr-build check-gpu-pair check-kwin-helper
+        run: make check check-hdr-build check-gpu-pair check-kwin-helper check-hyprland-helper
 
       # vm-obs-source-test.sh runs it; that needs a software GL that imports
       # DMA-BUFs, which the VM job's runner is not known to have.
@@ -60,7 +60,8 @@ jobs:
         run: |
           mapfile -t shell_files < <(
             git ls-files '*.sh' '*.install' 'scripts/hermes-kms-*' \
-              tools/hermes-kms-kwin/hermes-kms-kwin
+              tools/hermes-kms-kwin/hermes-kms-kwin \
+              tools/hermes-kms-hyprland/hermes-kms-hyprland
           )
           for script in "${shell_files[@]}"; do
             bash -n "$script"
@@ -70,6 +71,7 @@ jobs:
           dash -n scripts/hermes-kms-setup
           dash -n scripts/hermes-kms-display
           dash -n tools/hermes-kms-kwin/hermes-kms-kwin
+          dash -n tools/hermes-kms-hyprland/hermes-kms-hyprland
           xmllint --noout packaging/polkit/io.github.mroz59.hermes-kms.policy
           udevadm verify udev/72-hermes-kms-session-seats.rules
           udevadm verify udev/72-hermes-kms-render-access.rules
@@ -243,6 +245,8 @@ jobs:
           grep -Fqx 'depend = hermes-kms-dkms-git' "$compositor_dir/.PKGINFO"
           test -f "$compositor_dir/usr/lib/hermes-kms/libhermes-kms-gpu-pair.so"
           test -x "$compositor_dir/usr/lib/hermes-kms/hermes-kms-kwin"
+          test -f "$compositor_dir/usr/lib/hermes-kms/libhermes-kms-aquamarine.so"
+          test -x "$compositor_dir/usr/lib/hermes-kms/hermes-kms-hyprland"
           test ! -e "$compositor_dir/usr/src"
           cd release-assets
           sha256sum -- * > SHA256SUMS
@@ -482,6 +486,8 @@ jobs:
           dpkg-deb -x "${compositor[0]}" "$compositor_dir"
           test -f "$compositor_dir/usr/lib/hermes-kms/libhermes-kms-gpu-pair.so"
           test -x "$compositor_dir/usr/lib/hermes-kms/hermes-kms-kwin"
+          test -f "$compositor_dir/usr/lib/hermes-kms/libhermes-kms-aquamarine.so"
+          test -x "$compositor_dir/usr/lib/hermes-kms/hermes-kms-hyprland"
           test ! -e "$compositor_dir/usr/src"
           dpkg-deb -f "${compositor[0]}" Depends | grep -q 'hermes-kms-dkms'
           dpkg-deb -f "${compositor[0]}" Depends | grep -q 'libdrm2'
@@ -558,6 +564,8 @@ jobs:
           rpm -qp --scripts "${core[0]}" | grep -q 'dkms add'
           rpm -qpl "${compositor[0]}" | grep -Fqx '/usr/lib/hermes-kms/libhermes-kms-gpu-pair.so'
           rpm -qpl "${compositor[0]}" | grep -Fqx '/usr/lib/hermes-kms/hermes-kms-kwin'
+          rpm -qpl "${compositor[0]}" | grep -Fqx '/usr/lib/hermes-kms/libhermes-kms-aquamarine.so'
+          rpm -qpl "${compositor[0]}" | grep -Fqx '/usr/lib/hermes-kms/hermes-kms-hyprland'
           rpm -qp --requires "${compositor[0]}" | grep -q '^hermes-kms-dkms'
           rpm -qp --requires "${compositor[0]}" | grep -q '^libdrm.so.2'
           cd native-assets

@@ -56,9 +56,29 @@ failed to initialize EGL in that configuration. Both passed with VirGL.
   the snapshot from `HEADLESS-1` failed the color check as expected.
   Keep `XDG_RUNTIME_DIR` short enough for Hyprland's control socket.
 
+### Hyprland without a patch
+
+Repeated on 2026-12-23 with stock Hyprland 0.57.2 and Aquamarine 0.16.0, started
+by [`hermes-kms-hyprland`](compositors.md#hermes-kms-hyprland) with its preload
+instead of a changed library. The driver was the tree that added
+`strict_modifiers`.
+
+| Run | Sequence | DRM scanout | Decoded colors |
+| --- | --- | --- | --- |
+| No preload | 0 → 0 | No frame | No KMS image |
+| Preload, given the card | 2 → 135 | XR24, imported from `virtio_gpu` | Pass |
+| Preload, as a desktop session | 8 → 133 | XR24, imported from `virtio_gpu` | Pass |
+| Preload, card with `strict_modifiers=1` | 11 → 137 | XR24, local and linear: copied by the CPU | Pass |
+
+In the last run the card refused the guest's buffers, which name no layout, and
+the preload reported the copy with that reason. In another run we killed
+Hyprland with `SIGSEGV`. `start-hyprland` restarted it with `--safe-mode`, where
+the preload stayed inactive and the Hermes output had no picture, as documented.
+
 ### Two compatibility findings
 
-**Hyprland.** Stock Aquamarine listed the HRM monitor but failed EGL
+**Hyprland.** The preload above now does what this patch did. Stock Aquamarine
+listed the HRM monitor but failed EGL
 initialization for the secondary renderer and logged `initMgpu: no renderer`.
 The [experimental one-line patch](patches/aquamarine-0.16-hermes-kms.patch)
 routes the exact DRM driver name `hermes-kms` through Aquamarine 0.16's
@@ -123,6 +143,23 @@ Wayland mode selects the monitor by its HRM description, then passes
 its registry index to Hermes. Generic DRM enumerates planes separately.
 If its order differs, set `HERMES_VM_KMS_INDEX` inside the guest command.
 The pixel check fails if the wrong display was captured.
+
+For stock Hyprland with the preload, build it and set `HERMES_VM_PRELOAD` to
+`card` or `session` inside the guest. `HERMES_VM_STRICT=1` loads the driver with
+strict layouts and expects the copy:
+
+```bash
+make tools aquamarine-preload
+run_hyprland_vm() {
+    vng --run --disable-microvm --memory 2400M --cpus 4 \
+        --overlay-rwdir /lib/modules --append modprobe.blacklist=hermes_kms \
+        --exec "$1 bash scripts/vm-compositor-stream-test.sh Hyprland ${2:-wlr}" \
+        --qemu-opts="-device virtio-gpu-gl-pci -display egl-headless,rendernode=/dev/dri/renderD128"
+}
+run_hyprland_vm HERMES_VM_PRELOAD=card
+run_hyprland_vm HERMES_VM_PRELOAD=session
+run_hyprland_vm 'HERMES_VM_PRELOAD=card HERMES_VM_STRICT=1'
+```
 
 For the Aquamarine comparison, use an unmodified
 [v0.16.0 checkout](https://github.com/hyprwm/aquamarine/tree/b77d67648336223a6c8fb88844ae316e7b72b574)

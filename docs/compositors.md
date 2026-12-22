@@ -4,7 +4,7 @@ A Hermes-KMS card is a display with no render engine. The compositor that
 drives it renders on a real GPU and hands each finished frame to the card. How
 it gets the frame there decides whether 10-bit and HDR reach the card, and
 whether a CPU copy runs every frame. This page covers Gamescope and KWin on
-physical GPUs.
+physical GPUs, and Hyprland, which has only run in VMs so far.
 See the [VM test matrix](compositor-vms.md) for COSMIC, Hyprland, Sway,
 niri, MangoWM and Umbriel with Hermes and Hestia.
 
@@ -163,3 +163,74 @@ commit a Hermes-KMS card rejects.
 A KWin change that lets a display-only device import buffers from the primary
 GPU would make the preload unnecessary. Until KWin has one, the preload is the
 supported way.
+
+## Hyprland
+
+Stock Hyprland connects a Hermes-KMS display but never shows a frame on it.
+Aquamarine, its backend library, draws on the main GPU and then blits the frame
+with the other card's own renderer, and a Hermes-KMS card has none.
+
+Aquamarine also has a path for display-only cards, which hands the main GPU's
+buffer to the card by dma-buf. That is the path without a copy, but Aquamarine
+takes it only for cards whose DRM driver is called `evdi`. The preload
+`libhermes-kms-aquamarine.so` gives it that name for Hermes-KMS cards. Only
+Aquamarine gets this answer, and nothing installed is changed.
+
+### hermes-kms-hyprland
+
+The compositor package installs a login session, **Hyprland (Hermes-KMS)**, next
+to the stock one. It runs:
+
+```sh
+/usr/lib/hermes-kms/hermes-kms-hyprland -- start-hyprland
+```
+
+- Run `hermes-kms-hyprland --check` to see the GPU, the cards and the preload it
+  would use. For a private session card, add `--card CARD`, and `--gpu GPU` if
+  the first GPU is not the one to draw on.
+- If the preload is missing, or `Hyprland` has file capabilities, which make the
+  dynamic loader ignore it, the launcher says so and starts Hyprland unchanged.
+- After a crash, `start-hyprland` brings Hyprland back in safe mode. The preload
+  does nothing there. Hermes-KMS displays stay black until the next login.
+- With uwsm, put the launcher in the `Exec` line of a copy of
+  `hyprland.desktop`. An `LD_PRELOAD` in uwsm's environment files would also
+  reach other user services.
+
+The pointer is drawn into the frame on these displays. Capture sees it there,
+and not as a separate cursor.
+
+### When the copy comes back
+
+Aquamarine copies each frame through system memory when the card refuses the
+GPU's buffer. The picture is right, but it costs CPU time, and capture gets a
+buffer the GPU doesn't own. Aquamarine goes on copying until Hyprland restarts.
+The preload reports it once, on Hyprland's standard error, with the reason. To
+check a running display:
+
+```sh
+hermes-kmsctl --device /dev/dri/cardN status | grep framebuffer_
+```
+
+`framebuffer_imported=true` with the GPU's driver as the exporter means no copy.
+
+Aquamarine asks the GPU for a linear buffer, which every Hermes-KMS card takes.
+If the GPU can't draw into one, which NVIDIA's may not, Aquamarine picks a layout
+from the list of the GPU's **own** display, not from the card's.
+
+| What Aquamarine offers | What happens |
+| --- | --- |
+| One plane, not in `scanout_modifiers` | The card takes it: no copy. The frame's modifier names the layout, and the capture consumer must be able to import it. |
+| The same, with an Aquamarine newer than 0.16.0 | Aquamarine checks the card's list first and copies. Add the layout to [`scanout_modifiers`](configfs.md#per-format-scanout-modifiers). |
+| Extra planes for compression (AMD DCC before GFX12, Intel CCS) | The card refuses it, listed or not: a copy. |
+| Anything unlisted, or without a modifier, on a card with `strict_modifiers=1` | The card refuses it: a copy. |
+
+Set [`strict_modifiers`](configfs.md#strict-layouts) when the consumer can't
+import what the GPU produces: a slower picture instead of none.
+
+With Hyprland's `render:direct_scanout`, a fullscreen program's own buffer is
+offered to the card in the same way. By Aquamarine's source, one refused buffer
+starts the copying for that card, so leave the option off here.
+
+**Tested** with stock Hyprland 0.57.2 and Aquamarine 0.16.0
+[in VMs](compositor-vms.md#hyprland-without-a-patch) with a virtual GPU. Physical
+GPUs, NVIDIA, HDR and 10-bit output have not been tested.

@@ -37,12 +37,12 @@ pkgver() {
 build() {
   cd "$srcdir/Hermes-KMS"
   # Only the compositor package has compiled userspace; the module is built by DKMS.
-  make gpu-pair
+  make gpu-pair aquamarine-preload
 }
 
 check() {
   cd "$srcdir/Hermes-KMS"
-  make check-gpu-pair check-kwin-helper
+  make check-gpu-pair check-kwin-helper check-hyprland-helper
 }
 
 package_hermes-kms-dkms-git() {
@@ -85,8 +85,9 @@ package_hermes-kms-seatd-git() {
 package_hermes-kms-compositor-git() {
   cd "$srcdir/Hermes-KMS"
 
-  pkgdesc="KWin support for Hermes-KMS virtual displays: GPU rendering, 10-bit and HDR without a CPU copy"
+  pkgdesc="KWin and Hyprland support for Hermes-KMS virtual displays: GPU rendering, 10-bit and HDR without a CPU copy"
   depends=('hermes-kms-dkms-git' 'libdrm' 'mesa')
-  optdepends=('kwin: hermes-kms-kwin starts it on a Hermes-KMS card')
+  optdepends=('kwin: hermes-kms-kwin starts it on a Hermes-KMS card'
+              'hyprland: hermes-kms-hyprland starts it with Hermes-KMS displays')
   make DESTDIR="$pkgdir" install-compositor
 }

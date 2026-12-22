@@ -16,6 +16,12 @@ comp=${1:?specify compositor}
 mode=${2:-scanout}
 prefix=${3:-/usr}
 aq=${4:-}
+# HERMES_VM_PRELOAD=card starts Hyprland through hermes-kms-hyprland on the
+# Hermes card, and =session as its desktop session does, on cards it finds.
+# HERMES_VM_STRICT=1 loads the driver with strict_modifiers=1. VirGL buffers
+# name no layout, so the card then refuses them and Hyprland has to copy.
+preload=${HERMES_VM_PRELOAD:-}
+strict=${HERMES_VM_STRICT:-0}
 user=$(stat -c %U "$repo")
 uid=$(id -u "$user")
 [[ $uid != 0 && -x $ctl && -x $pattern && -d $prefix/bin ]]
@@ -64,7 +70,8 @@ modprobe virtio_gpu
 modprobe drm_shmem_helper
 modprobe uinput
 udevadm settle
-insmod "$repo/kernel/hermes-kms/hermes_kms.ko" initial_enabled=0 devices=1 outputs=1 hotplug_events=1
+insmod "$repo/kernel/hermes-kms/hermes_kms.ko" initial_enabled=0 devices=1 outputs=1 hotplug_events=1 \
+	strict_modifiers="$strict"
 trap cleanup EXIT
 udevadm settle
 card=
@@ -95,7 +102,15 @@ case "$comp" in
 		if [[ -n $aq ]]; then
 			[[ -f $aq/libaquamarine.so.15 ]]
 			cmd=(env LD_LIBRARY_PATH="$aq" "${cmd[@]}")
-		fi ;;
+		fi
+		helper="$repo/tools/hermes-kms-hyprland"
+		launcher=("$helper/hermes-kms-hyprland" --preload "$helper/libhermes-kms-aquamarine.so")
+		case "$preload" in
+			card) cmd=("${launcher[@]}" --card "$card" --gpu "$gpu" -- "${cmd[@]}") ;;
+			session) cmd=(env -u AQ_DRM_DEVICES "${launcher[@]}" -- start-hyprland -- "${cmd[@]:1}") ;;
+			'') ;;
+			*) echo 'Expected HERMES_VM_PRELOAD=card or session' >&2; exit 2 ;;
+		esac ;;
 	*) echo "Unknown compositor $comp" >&2; exit 2 ;;
 esac
 envs=(HOME="$home" PATH="$prefix/bin:/usr/bin:/bin" LANG=C.UTF-8
@@ -156,6 +171,21 @@ control frame --require-dmabuf --sync-file >"$work/frame"
 grep -E '^(size|format|modifier|imported|exporter|sync_file_valid|dmabuf_valid)=' "$work/frame"
 grep -qx dmabuf_valid=true "$work/frame"
 grep -qx sync_file_valid=true "$work/frame"
+# Where the frame lives says whether Hyprland copied it.
+if [[ $strict == 1 ]]; then
+	grep -qx imported=false "$work/frame"
+	grep -qx 'modifier=0x0000000000000000' "$work/frame"
+elif [[ -n $preload ]]; then
+	grep -qx imported=true "$work/frame"
+fi
+if [[ -n $preload ]]; then
+	copied=$(grep -a 'frames are now copied' "$work/compositor" || true)
+	if [[ $strict == 1 ]]; then
+		grep -F 'no modifier, 1 plane: Invalid argument' <<<"$copied"
+	else
+		[[ -z $copied ]] || { echo "$copied" >&2; exit 1; }
+	fi
+fi
 if [[ $mode == scanout ]]; then exit 0; fi
 
 # Capture the existing display. Keep the owner alive and prevent a second

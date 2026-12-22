@@ -86,6 +86,8 @@ help:
 		'make obs-plugin'      'Build the optional OBS Studio source' \
 		'make check'           'Run userspace checks without loading the driver' \
 		'make check-gpu-pair'  'Test GPU pairing with simulated devices' \
+		'make aquamarine-preload' 'Build the Hyprland preload' \
+		'make check-hyprland-helper' 'Test the Hyprland preload and launcher' \
 		'make check-kwin-helper' 'Test the KWin launcher' \
 		'make test-binaries'   'Build the DRM integration tests without running them' \
 		'make clean-tools'     'Remove userspace build products' \
@@ -437,7 +439,7 @@ $(KWIN_PROBE): tools/hermes-kwin-probe/hermes_kwin_probe.cpp tools/hermes-kwin-p
 .PHONY: gpu-pair check-gpu-pair check-kwin-helper install-compositor
 gpu-pair: tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
 
-tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so: tools/hermes-kms-gpu-pair/hermes_kms_gpu_pair.c
+tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so: tools/hermes-kms-gpu-pair/hermes_kms_gpu_pair.c tools/hermes_preload.h
 	@test -n "$(GPU_PAIR_CFLAGS)$(GPU_PAIR_LIBS)" || { printf 'missing libdrm/gbm pkg-config metadata\n' >&2; exit 1; }
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -shared $(GPU_PAIR_CFLAGS) $(LDFLAGS) -o $@ $< -ldl $(GPU_PAIR_LIBS)
 
@@ -453,8 +455,39 @@ check-kwin-helper: tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
 	HERMES_KMS_KWIN_TEST_PRELOAD=tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so \
 		sh tools/hermes-kms-kwin/test-hermes-kms-kwin.sh
 
+# The same for Hyprland, where one answer of libdrm's is enough. Its test runs
+# the preload between stand-ins for libdrm and for libaquamarine.
+HYPRLAND_DIR := tools/hermes-kms-hyprland
+AQUAMARINE_PRELOAD := $(HYPRLAND_DIR)/libhermes-kms-aquamarine.so
+
+.PHONY: aquamarine-preload check-hyprland-helper
+aquamarine-preload: $(AQUAMARINE_PRELOAD)
+
+$(AQUAMARINE_PRELOAD): $(HYPRLAND_DIR)/hermes_kms_aquamarine.c tools/hermes_preload.h
+	@test -n "$(GPU_PAIR_LIBS)" || { printf 'missing libdrm pkg-config metadata\n' >&2; exit 1; }
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -shared $(GPU_PAIR_CFLAGS) $(LDFLAGS) -o $@ $< -ldl $(GPU_PAIR_LIBS)
+
+check-hyprland-helper: $(AQUAMARINE_PRELOAD)
+	$(CC) $(CFLAGS) $(GPU_PAIR_CFLAGS) -DSTAND_IN_DRM -fPIC -shared \
+		-o $(HYPRLAND_DIR)/libdrm-stand-in.so $(HYPRLAND_DIR)/test_aquamarine.c
+	$(CC) $(CFLAGS) $(GPU_PAIR_CFLAGS) -DSTAND_IN_CALLER -fPIC -shared \
+		-o $(HYPRLAND_DIR)/libaquamarine-stand-in.so $(HYPRLAND_DIR)/test_aquamarine.c
+	$(CC) $(CFLAGS) $(GPU_PAIR_CFLAGS) -o $(HYPRLAND_DIR)/test_aquamarine \
+		$(HYPRLAND_DIR)/test_aquamarine.c $(HYPRLAND_DIR)/libaquamarine-stand-in.so \
+		$(HYPRLAND_DIR)/libdrm-stand-in.so -Wl,-rpath,'$$ORIGIN'
+	LD_PRELOAD="$(CURDIR)/$(AQUAMARINE_PRELOAD)" $(HYPRLAND_DIR)/test_aquamarine
+	LD_PRELOAD="$(CURDIR)/$(AQUAMARINE_PRELOAD)" $(HYPRLAND_DIR)/test_aquamarine --safe-mode
+	HERMES_KMS_HYPRLAND_TEST_PRELOAD=$(AQUAMARINE_PRELOAD) \
+		sh $(HYPRLAND_DIR)/test-hermes-kms-hyprland.sh
+
 # The compositor support files, at the paths hermes-kms-kwin and its callers expect.
-install-compositor: tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
+install-compositor: tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so $(AQUAMARINE_PRELOAD)
+	install -Dm0755 $(AQUAMARINE_PRELOAD) \
+		'$(DESTDIR)/usr/lib/hermes-kms/libhermes-kms-aquamarine.so'
+	install -Dm0755 $(HYPRLAND_DIR)/hermes-kms-hyprland \
+		'$(DESTDIR)/usr/lib/hermes-kms/hermes-kms-hyprland'
+	install -Dm0644 $(HYPRLAND_DIR)/hyprland-hermes-kms.desktop \
+		'$(DESTDIR)/usr/share/wayland-sessions/hyprland-hermes-kms.desktop'
 	install -Dm0755 tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so \
 		'$(DESTDIR)/usr/lib/hermes-kms/libhermes-kms-gpu-pair.so'
 	install -Dm0755 tools/hermes-kms-kwin/hermes-kms-kwin \
@@ -607,7 +640,9 @@ uninstall-dev-udev:
 TEST_BINARIES := tests/capture-bench tests/color-pipeline tests/damage tests/events \
 	tests/flip-events tests/hdr-capture tests/libhermeskms tests/scanout-modifiers tests/session-isolation tests/writeback
 OPTIONAL_BINARIES := $(OBS_PLUGIN) tests/obs-source $(KWIN_PROBE) \
-	tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair
+	tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair \
+	$(AQUAMARINE_PRELOAD) $(HYPRLAND_DIR)/test_aquamarine \
+	$(HYPRLAND_DIR)/libdrm-stand-in.so $(HYPRLAND_DIR)/libaquamarine-stand-in.so
 
 clean-tools:
 	$(RM) -- $(TOOL_BINARIES) $(TEST_BINARIES) $(OPTIONAL_BINARIES)

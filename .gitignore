@@ -43,6 +43,8 @@ modules.builtin
 /tools/hermes-imported-scanout-test/hermes-imported-scanout-test
 /tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so
 /tools/hermes-kms-gpu-pair/test_gpu_pair
+/tools/hermes-kms-hyprland/*.so
+/tools/hermes-kms-hyprland/test_aquamarine
 /tools/hermes-kms-import-check/hermes-kms-import-check
 /tools/hermes-kmsctl/hermes-kmsctl
 /tools/hermes-kwin-probe/hermes-kwin-probe

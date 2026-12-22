@@ -28,6 +28,11 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- Stock Hyprland shows its desktop on Hermes-KMS displays without a CPU copy. The
+  compositor package adds a "Hyprland (Hermes-KMS)" login session, which starts
+  it through [`hermes-kms-hyprland`](docs/compositors.md#hermes-kms-hyprland)
+  and a preload for its Aquamarine library. The preload also says when frames
+  are copied after all, and why. Tested in VMs only.
 - [`strict_modifiers`](docs/configfs.md#strict-layouts), per card and as a module
   parameter, refuses buffers whose layout the card doesn't list or that name
   none. A compositor whose GPU can't draw into a linear buffer then copies,

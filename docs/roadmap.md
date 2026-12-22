@@ -139,7 +139,7 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   compositors) and GNOME/Mutter (cursor plane, imported scanout buffers) are
   covered by VM regressions; what is missing is the same on real hardware, and
   `scripts/vm-wlroots-test.sh` exercises labwc's DRM backend with pixman in a
-  VM. GPU rendering and Hyprland/Aquamarine need their own validation.
+  VM. GPU rendering and Hyprland/Aquamarine on physical GPUs need their own validation.
 - Real-host validation of separate cursor composition, including clipped cursor
   edges, hotspot placement, visibility transitions, and in-place image updates.
 - Compositor recovery handling beyond owner-fd disconnect and hotplug.

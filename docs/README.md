@@ -8,7 +8,7 @@
 | --- | --- |
 | Build or install the driver | [Installation and packages](installation.md) · [Installer contract](installer-contract.md) |
 | Create a virtual display | [Configfs](configfs.md) · [Saved display profiles](display-profiles.md) |
-| Connect a compositor | [Gamescope and KWin](compositors.md) · [Wayland VM tests](compositor-vms.md) · [KWin GPU pairing](kwin-gpu-pairing.md) |
+| Connect a compositor | [Gamescope, KWin and Hyprland](compositors.md) · [Wayland VM tests](compositor-vms.md) · [KWin GPU pairing](kwin-gpu-pairing.md) |
 | Capture in OBS Studio | [OBS source](obs.md) |
 | Run checks or reproduce a bug | [Tests and benchmarks](testing.md) · [NVIDIA diagnostics](nvidia.md) |
 

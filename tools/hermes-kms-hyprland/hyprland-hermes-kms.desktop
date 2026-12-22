@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Hyprland (Hermes-KMS)
+Comment=Hyprland with GPU buffers on Hermes-KMS virtual displays
+Exec=/usr/lib/hermes-kms/hermes-kms-hyprland -- start-hyprland
+TryExec=start-hyprland
+Type=Application
+DesktopNames=Hyprland
+Keywords=tiling;wayland;compositor;

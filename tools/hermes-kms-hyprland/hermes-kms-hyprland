@@ -1,0 +1,153 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# hermes-kms-hyprland: start stock Hyprland so that Hermes-KMS displays work.
+#
+#   hermes-kms-hyprland [--card CARD] [--gpu GPU] [--preload LIB] -- COMMAND [ARGS...]
+#   hermes-kms-hyprland --check [--card CARD] [--gpu GPU] [--preload LIB]
+#   hermes-kms-hyprland --version
+#
+# COMMAND is normally `start-hyprland`. It runs with
+# LD_PRELOAD=libhermes-kms-aquamarine.so, which makes Aquamarine (Hyprland's
+# backend library) scan the GPU's buffers out on Hermes-KMS cards directly,
+# without a CPU copy. Nothing installed is changed. The preload acts only inside
+# the process that uses Aquamarine and leaves LD_PRELOAD there, so the programs
+# Hyprland starts don't load it. In Hyprland's safe mode, which start-hyprland
+# uses after a crash, it does nothing.
+#
+# Which cards Hyprland uses:
+#   - By default all of its seat's, as always. AQ_DRM_DEVICES is set only when
+#     no GPU is marked as the boot display, because Aquamarine would then draw
+#     on the first card it finds, and that may be a Hermes-KMS card. An
+#     AQ_DRM_DEVICES from the environment is left alone.
+#   - With --card, only GPU and CARD. For a session card, the caller must make
+#     CARD readable and writable for this user.
+#   GPU is the GPU's cardN node. The default is the first with a render node
+#   that is not a Hermes-KMS card.
+#
+# If the preload can't work, it says why on stderr and runs COMMAND unchanged,
+# so the desktop still starts. With --card that is an error instead: without the
+# preload, CARD would stay black.
+#
+# Exit status: 0 ok, 2 usage, 3 a required file or device is missing or
+# unsuitable; otherwise COMMAND's.
+#
+# Tests only: HERMES_KMS_HYPRLAND_SYSFS (sysfs root), HERMES_KMS_HYPRLAND_DEVDIR
+# (DRM device directory).
+
+set -eu
+
+version=1
+prog=${0##*/}
+sysfs=${HERMES_KMS_HYPRLAND_SYSFS:-/sys}
+devdir=${HERMES_KMS_HYPRLAND_DEVDIR:-/dev/dri}
+preload=/usr/lib/hermes-kms/libhermes-kms-aquamarine.so
+card='' gpu='' check=0
+
+usage() {
+	sed -n 's/^#   \(hermes-kms-hyprland \)/\1/p' "$0" >&2
+	exit 2
+}
+fail() {
+	printf '%s: %s\n' "$prog" "$1" >&2
+	exit 3
+}
+
+# The sysfs directory of a character device's parent, following symlinks.
+device() {
+	numbers=$(stat -L -c '%t %T' "$1")
+	printf '%s/dev/char/%d:%d/device' "$sysfs" "0x${numbers% *}" "0x${numbers#* }"
+}
+hermes_role() {
+	cat "$(device "$1")/hermes_kms_role" 2>/dev/null || true
+}
+has_render_node() {
+	for render in "$(device "$1")"/drm/renderD*; do
+		[ -e "$render" ] && return 0
+	done
+	return 1
+}
+
+while [ $# -gt 0 ]; do
+	case $1 in
+	--card) [ $# -ge 2 ] || usage; card=$2; shift 2 ;;
+	--gpu) [ $# -ge 2 ] || usage; gpu=$2; shift 2 ;;
+	--preload) [ $# -ge 2 ] || usage; preload=$2; shift 2 ;;
+	--check) check=1; shift ;;
+	--version) echo "$prog $version"; exit 0 ;;
+	--) shift; break ;;
+	*) usage ;;
+	esac
+done
+[ "$check" = 1 ] || [ $# -gt 0 ] || usage
+
+# Say why the preload can't be used, then run Hyprland without it.
+give_up() {
+	[ -z "$card" ] && [ "$check" = 0 ] || fail "$1"
+	shift_reason=$1
+	shift
+	printf '%s: %s; starting Hyprland without it, so Hermes-KMS displays stay black\n' \
+		"$prog" "$shift_reason" >&2
+	exec "$@"
+}
+
+[ -f "$preload" ] && [ -r "$preload" ] || give_up "preload $preload is missing" "$@"
+case $preload in *[:\ ]*) give_up "the preload's path must not contain ':' or a space" "$@" ;; esac
+# The dynamic loader ignores LD_PRELOAD for a program with file capabilities.
+if hyprland=$(command -v Hyprland) && command -v getcap >/dev/null &&
+	[ -n "$(getcap "$(readlink -f "$hyprland")" 2>/dev/null)" ]; then
+	give_up "$hyprland has file capabilities, which disable LD_PRELOAD" "$@"
+fi
+
+if [ -n "$card" ]; then
+	[ -c "$card" ] || fail "$card is not a character device"
+	[ -n "$(hermes_role "$card")" ] || fail "$card is not a Hermes-KMS card"
+fi
+if [ -n "$gpu" ]; then
+	[ -c "$gpu" ] || fail "$gpu is not a character device"
+	[ -z "$(hermes_role "$gpu")" ] || fail "$gpu is a Hermes-KMS card, not a GPU"
+fi
+
+gpus='' others='' hermes='' boot=0
+for node in "$devdir"/card*; do
+	[ -c "$node" ] || continue
+	role=$(hermes_role "$node")
+	if [ -n "$role" ]; then
+		# Session cards belong to other seats.
+		[ "$role" = session ] || hermes="$hermes:$node"
+	elif has_render_node "$node"; then
+		gpus="$gpus:$node"
+		if [ "$(cat "$(device "$node")/boot_vga" 2>/dev/null || true)" = 1 ]; then boot=1; fi
+	else
+		others="$others:$node"
+	fi
+done
+if [ -z "$gpu" ]; then
+	gpu=${gpus#:}
+	gpu=${gpu%%:*}
+else
+	boot=0
+fi
+
+devices=
+if [ -n "$card" ]; then
+	[ -n "$gpu" ] || fail "no GPU with a render node found in $devdir"
+	devices=$gpu:$card
+elif [ -z "${AQ_DRM_DEVICES:-}" ] && [ "$boot" = 0 ] && [ -n "$gpu" ]; then
+	devices=$gpu
+	old_ifs=$IFS
+	IFS=:
+	for node in $gpus$others$hermes; do
+		[ -z "$node" ] || [ "$node" = "$gpu" ] || devices=$devices:$node
+	done
+	IFS=$old_ifs
+fi
+[ -z "$devices" ] || export AQ_DRM_DEVICES="$devices"
+
+if [ "$check" = 1 ]; then
+	printf 'ok gpu=%s devices=%s preload=%s hermes=%s\n' "${gpu:-none}" \
+		"${AQ_DRM_DEVICES:-default}" "$preload" "${card:-${hermes#:}}"
+	exit 0
+fi
+export LD_PRELOAD="$preload${LD_PRELOAD:+ $LD_PRELOAD}"
+exec "$@"

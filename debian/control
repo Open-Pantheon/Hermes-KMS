@@ -30,9 +30,10 @@ Description: Optional private seat broker for Hermes-KMS isolated sessions
 Package: hermes-kms-compositor
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, hermes-kms-dkms (= ${binary:Version})
-Suggests: kwin-wayland
-Description: KWin support for Hermes-KMS virtual displays
+Suggests: kwin-wayland, hyprland
+Description: KWin and Hyprland support for Hermes-KMS virtual displays
  A preload library that pairs Hermes-KMS cards with the real GPU inside KWin,
  so KWin renders on the GPU and scans out on the card without a per-frame CPU
  copy, 10-bit and HDR included, plus hermes-kms-kwin, which starts stock KWin
- on a Hermes-KMS card with it. Not needed for Gamescope.
+ on a Hermes-KMS card with it. The same for Hyprland, with a login session of
+ its own. Not needed for Gamescope.
