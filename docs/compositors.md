@@ -6,7 +6,8 @@ it gets the frame there decides whether 10-bit and HDR reach the card, and
 whether a CPU copy runs every frame. This page covers Gamescope and KWin on
 physical GPUs, and Hyprland, which has only run in VMs so far.
 See the [VM test matrix](compositor-vms.md) for COSMIC, Hyprland, Sway,
-niri, MangoWM and Umbriel with Hermes and Hestia.
+niri, MangoWM and Umbriel with Hermes and Hestia, and for GNOME, Cinnamon,
+labwc, Wayfire, Cage, SwayFX, Weston and KWin.
 
 Tested on one machine (RX 9070 XT, Linux 7.3, KWin 6.8.3, Gamescope 3.17,
 Hermes-KMS 0.4.1 with `hdr_enable=Y color_depth=10`). Other GPUs, drivers and
@@ -95,6 +96,11 @@ Requirements and limits:
 - **One GPU.** The preload allocates only on the GPU it reported to KWin,
   recognized by its PCI address even if its render node was renumbered since.
   If that GPU is gone, KWin takes its unmodified path.
+- **A black display on one card.** With `--card`, KWin 6.8.4 may never light the
+  display while the pointer is all there is to draw.
+  [Seen in VMs](compositor-vms.md#nine-more-compositors), and not yet checked on
+  a physical GPU. `KWIN_FORCE_SW_CURSOR=1` in the environment avoids it, at the
+  price of a pointer drawn into the frame.
 - **No real-time scheduling.** The copy has no `CAP_SYS_NICE`, so KWin cannot
   raise its own scheduling priority.
 - **Environment.** KWin passes its environment to what it starts. The preload

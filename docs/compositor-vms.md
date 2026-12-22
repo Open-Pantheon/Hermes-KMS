@@ -75,6 +75,51 @@ the preload reported the copy with that reason. In another run we killed
 Hyprland with `SIGSEGV`. `start-hyprland` restarted it with `--safe-mode`, where
 the preload stayed inactive and the Hermes output had no picture, as documented.
 
+### Nine more compositors
+
+Also on 2026-12-23, with stock packages on the same kind of guest. We took the
+most used compositors that this page did not cover yet, by
+[Arch's package statistics](https://pkgstats.archlinux.de/) of November 2026.
+Those count Arch users only: GNOME is the default of Ubuntu, Fedora and Debian,
+and Cinnamon that of Linux Mint.
+
+| Compositor | Arch installs | DRM scanout | Picture | Stream |
+| --- | ---: | --- | --- | --- |
+| KWin 6.8.4, paired session | 44 % | AB30, imported | Pass | Not run |
+| GNOME Shell 51.2 (Mutter) | 16 % | AR30, imported | Pass | Not possible here |
+| Weston 15.0.1 | 9 % | XR24, imported | Pass | Not run |
+| Cage 0.3.1 | 6 % | XR24, imported | Pass | Pass, `wlr` |
+| labwc 0.20.3 | 3 % | XR24, imported | Pass | Pass, `wlr` |
+| Cinnamon 6.8.5 (Muffin 6.8.7) | 3 % | XR24, imported | Pass | Not possible here |
+| Wayfire 0.11.0 | 0.6 % | XR24, imported | Pass | Pass, `wlr` |
+| SwayFX 0.6.2 | 0.6 % | XR24, imported | Pass | Pass, `wlr` |
+| River 0.5.2 | 0.6 % | Background only | Not tested | Not run |
+
+**Imported** means that the card scans out the GPU's own buffer, without a copy.
+**Picture** is the test pattern read back by the GPU, with exact colours, from the
+DMA-BUF that the driver hands to capture. labwc is also what Budgie and LXQt run on,
+and Wayfire is under MATE's Wayland session.
+
+- **Mutter and Muffin start by copying.** They switch to the GPU's buffer once
+  an import has worked, after a moment. An early sample shows a local `XR30` or
+  `XR24` buffer.
+- **No stream of GNOME and Cinnamon.** They have no `wlr` capture. Hermes can
+  read any compositor through `capture=kms`, but its software encoder path
+  creates its GL context on the captured card. A Hermes-KMS card has no GL
+  driver, so Mesa falls back to the CPU, which cannot see a VirGL buffer, and the
+  stream is black. labwc gives the same black picture that way. A hardware
+  encoder uses another path, which needs a physical GPU to test.
+- **River needs a window manager.** In this version it is a separate program, and
+  we found none in the Arch or CachyOS repositories. Without one River closes
+  every layer surface.
+- **KWin with one card only.** With nothing but `RENDER:CARD` in
+  `KWIN_DRM_DEVICES`, as `hermes-kms-kwin --card` sets it, KWin 6.8.4 never lit
+  the display. It is KWin's choice of planes: when the pointer is the only thing
+  to draw, it
+  [moves the pointer to the primary plane](https://github.com/KDE/kwin/blob/v6.8.4/src/compositor.cpp),
+  and the card rightly refuses a 24×24 primary. It happens without our preload
+  and with the 0.5.0 driver too. `KWIN_FORCE_SW_CURSOR=1` avoids it.
+
 ### Two compatibility findings
 
 **Hyprland.** The preload above now does what this patch did. Stock Aquamarine
@@ -160,6 +205,24 @@ run_hyprland_vm HERMES_VM_PRELOAD=card
 run_hyprland_vm HERMES_VM_PRELOAD=session
 run_hyprland_vm 'HERMES_VM_PRELOAD=card HERMES_VM_STRICT=1'
 ```
+
+For compositors that are not installed, unpack their packages, and the
+dependencies you lack, into one directory. `HERMES_VM_OVERLAY` lays its `usr` over
+the guest's. GNOME and Cinnamon need a login session, so boot them with systemd:
+
+```bash
+vm() {
+    vng --run --disable-microvm $1 --memory 2600M --cpus 4 \
+        --overlay-rwdir /lib/modules --append modprobe.blacklist=hermes_kms \
+        --exec "HERMES_VM_OVERLAY=$PWD/build/packages bash scripts/vm-compositor-stream-test.sh $2" \
+        --qemu-opts="-device virtio-gpu-gl-pci -display egl-headless,rendernode=/dev/dri/renderD128"
+}
+vm '' 'labwc wlr'                      # also wayfire, cage, sway
+vm '' 'kwin scanout'                   # also weston
+vm --systemd 'gnome-shell scanout'     # also cinnamon
+```
+
+`HERMES_VM_SAVE=PREFIX` keeps the pictures and logs, if the guest can write there.
 
 For the Aquamarine comparison, use an unmodified
 [v0.16.0 checkout](https://github.com/hyprwm/aquamarine/tree/b77d67648336223a6c8fb88844ae316e7b72b574)

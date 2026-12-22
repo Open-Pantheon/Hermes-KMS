@@ -1,5 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-/* Draw on one Wayland output and check the decoded Hestia P6 snapshot. */
+/*
+ * Draw on one Wayland output and check the decoded Hestia P6 snapshot.
+ *
+ *   compositor-pattern OUTPUT       by connector name, or "hermes" for the
+ *                                   first Hermes-KMS display
+ *   compositor-pattern --check PPM
+ *
+ * Covers the output with a layer surface, or with a fullscreen window where the
+ * compositor has no layer shell.
+ */
 #include <gtk/gtk.h>
 #include <gtk4-layer-shell.h>
 #include <stdio.h>
@@ -71,6 +80,17 @@ static gboolean tick(gpointer area)
 	return G_SOURCE_CONTINUE;
 }
 
+static gboolean matches(GdkMonitor *monitor, const char *name)
+{
+	const char *description = gdk_monitor_get_description(monitor);
+	const char *model = gdk_monitor_get_model(monitor);
+
+	if (strcmp(name, "hermes"))
+		return !g_strcmp0(gdk_monitor_get_connector(monitor), name);
+	return (description && strstr(description, "Hermes KMS")) ||
+	       (model && strstr(model, "Hermes KMS"));
+}
+
 int main(int argc, char **argv)
 {
 	GListModel *monitors;
@@ -80,29 +100,32 @@ int main(int argc, char **argv)
 	if (argc != 2)
 		return 2;
 	gtk_init();
-	if (!gtk_layer_is_supported())
-		return 2;
 	monitors = gdk_display_get_monitors(gdk_display_get_default());
 	for (unsigned int i = 0; i < g_list_model_get_n_items(monitors); ++i) {
 		g_autoptr(GdkMonitor) monitor = g_list_model_get_item(monitors, i);
 		GtkWindow *window;
 		GtkWidget *area;
 
-		if (g_strcmp0(gdk_monitor_get_connector(monitor), argv[1]))
+		if (!matches(monitor, argv[1]))
 			continue;
 		window = GTK_WINDOW(gtk_window_new());
-		gtk_layer_init_for_window(window);
-		gtk_layer_set_monitor(window, monitor);
-		gtk_layer_set_layer(window, GTK_LAYER_SHELL_LAYER_OVERLAY);
-		gtk_layer_set_exclusive_zone(window, -1);
-		for (int edge = 0; edge < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; ++edge)
-			gtk_layer_set_anchor(window, edge, TRUE);
+		if (gtk_layer_is_supported()) {
+			gtk_layer_init_for_window(window);
+			gtk_layer_set_monitor(window, monitor);
+			gtk_layer_set_layer(window, GTK_LAYER_SHELL_LAYER_OVERLAY);
+			gtk_layer_set_exclusive_zone(window, -1);
+			for (int edge = 0; edge < GTK_LAYER_SHELL_EDGE_ENTRY_NUMBER; ++edge)
+				gtk_layer_set_anchor(window, edge, TRUE);
+		} else {
+			gtk_window_fullscreen_on_monitor(window, monitor);
+		}
 		area = gtk_drawing_area_new();
 		gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), paint, NULL, NULL);
 		gtk_window_set_child(window, area);
 		gtk_window_present(window);
 		g_timeout_add(40, tick, area);
-		g_print("pattern on %s\n", argv[1]);
+		g_print("pattern on %s, %s\n", gdk_monitor_get_connector(monitor),
+			gtk_layer_is_supported() ? "layer surface" : "fullscreen");
 		g_main_loop_run(g_main_loop_new(NULL, FALSE));
 	}
 	fprintf(stderr, "No such output: %s\n", argv[1]);

@@ -33,6 +33,9 @@ subject to change between minor releases.
   it through [`hermes-kms-hyprland`](docs/compositors.md#hermes-kms-hyprland)
   and a preload for its Aquamarine library. The preload also says when frames
   are copied after all, and why. Tested in VMs only.
+- The [compositor VM test](docs/compositor-vms.md#nine-more-compositors) also covers
+  KWin, GNOME, Cinnamon, Weston, labwc, Cage, Wayfire and SwayFX. It checks the
+  picture in the buffer that the driver returns, and not only in a stream.
 - [`strict_modifiers`](docs/configfs.md#strict-layouts), per card and as a module
   parameter, refuses buffers whose layout the card doesn't list or that name
   none. A compositor whose GPU can't draw into a linear buffer then copies,
