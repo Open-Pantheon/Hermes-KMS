@@ -317,6 +317,17 @@ struct drm_hermes_kms_acquire_frame2 {
 	struct drm_hermes_kms_frame_color color;
 };
 
+/*
+ * Wait until the primary-frame stream advances beyond after_sequence, or
+ * until a session/authorization change wakes and fails the wait. Input: zero
+ * the entire structure and set after_sequence and timeout_ms. timeout_ms is
+ * a deadline, not a poll interval: the wait returns as soon as the condition
+ * is met, and timeout_ms=0 is a non-blocking poll. The kernel rounds the
+ * sleep up to its jiffy granularity (CONFIG_HZ): on an HZ=250 kernel a
+ * 1-4 ms timeout may actually sleep a full jiffy (4 ms), while HZ=1000
+ * kernels map milliseconds 1:1. Do not rely on sub-jiffy timeouts; use
+ * timeout_ms=0 in a userspace poll loop when finer control is needed.
+ */
 struct drm_hermes_kms_wait_frame {
 	__aligned_u64 flags;
 	__aligned_u64 after_sequence;
@@ -334,7 +345,9 @@ struct drm_hermes_kms_wait_frame {
  * request supplies both last-consumed sequences and timeout_ms, with every
  * other field zero. A successful response sets one or both READY flags and
  * returns coherent current sequences, timestamps and output status. Session
- * revocation wakes the wait and fails it with EACCES.
+ * revocation wakes the wait and fails it with EACCES. timeout_ms follows the
+ * same contract as WAIT_FRAME: a deadline rounded up to jiffy granularity,
+ * with 0 meaning a non-blocking poll (see drm_hermes_kms_wait_frame).
  */
 struct drm_hermes_kms_wait_update {
 	__aligned_u64 flags;

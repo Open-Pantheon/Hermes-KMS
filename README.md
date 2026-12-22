@@ -70,6 +70,18 @@ The compositor owns the card and the capture consumer only reads frames:
    when supported. A fallback may copy the pixels; the kernel export alone
    does not prove that the complete pipeline is zero-copy.
 
+**Exported file mode.** Buffers the driver allocates itself are exported
+read-only, so a capture descriptor cannot be mapped `PROT_WRITE` and drawn
+into. When the compositor scans out a buffer imported from another GPU — the
+usual zero-copy case — the driver hands back that buffer's original DMA-BUF
+instead, and a DMA-BUF has exactly one backing file, so the export inherits
+the exporter's mode (usually read-write); narrowing it would mean copying the
+pixels and giving up zero-copy. Device importers are not bound by file mode
+either way, but userspace *can* map such a capture fd `PROT_WRITE` and modify
+the compositor's buffer. Treat capture fds as read-only by convention, or use
+a copy-based capture path where write isolation of the descriptor is a hard
+requirement.
+
 An earlier KWin/720p measurement was ~8 us/frame for `ACQUIRE_FRAME` versus
 ~180 us/frame for EVDI's CPU copy. This measures acquisition overhead, not
 end-to-end streaming latency or every GPU/resolution combination.

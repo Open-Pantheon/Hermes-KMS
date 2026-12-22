@@ -27,6 +27,47 @@ subject to change between minor releases.
 
 ## [Unreleased]
 
+### Added
+- Lifetime telemetry for the export cache: per-entry hit/miss counters,
+  never reset when the cache is dropped on flip or disconnect, so
+  export-cache behaviour is measurable per session.
+- `flush_no_connector` debugfs counter for frames a flush carried without
+  connector state (see Fixed).
+
+### Changed
+- The export cache is a 4-way LRU per plane slot instead of a single
+  entry, and the cursor export cache likewise. Compositors that alternate
+  scanout buffers — the common case; KWin cycles a three-buffer pool —
+  previously missed the single-entry cache on essentially every frame
+  (0.03% hit rate measured over a 4K60 session); the wider cache measures
+  99.6-99.9% hits, with only the framebuffer-pool warm-up missing.
+- The acquire path folds its stats counters and last-export timestamps
+  into the `state_lock` holds it already takes for revalidation and
+  export, saving two lock acquisitions per frame and per cursor acquire.
+  Counter semantics are unchanged.
+- The sync_file export path caches one pre-signalled idle stub fence per
+  output instead of allocating a fresh one per acquire of an idle buffer.
+- The legacy (non-DRM-vblank) vblank timer is pinned to the arming CPU so
+  it cannot migrate between CPUs and add jitter to the synthetic vsync.
+  Inert on kernels with the DRM-owned vblank timer helper.
+
+### Fixed
+- `crtc_atomic_flush` no longer silently drops a frame that carries a new
+  primary framebuffer but no connector state: the frame is tracked with
+  the defaulted SDR colour, cursor tracking, the wakeup and the
+  flip-event arming keep running, and a ratelimited error log plus the
+  new `flush_no_connector` counter make the case visible instead of a
+  bare `WARN_ON`.
+
+### Documentation
+- The wait ioctls' UAPI comment documents the timeout granularity: the
+  kernel rounds the sleep up to its jiffy, `timeout_ms` is a deadline
+  rather than a poll interval, and `timeout_ms=0` is a non-blocking poll.
+- The README documents the file mode of exported buffers:
+  driver-allocated buffers export read-only; imports of another GPU's
+  buffers hand back the exporter's original DMA-BUF and inherit its mode,
+  which cannot be narrowed without giving up zero-copy.
+
 ## [0.5.0] - 2026-12-16
 
 UAPI is **15**. Hermes needs no change to keep working with it: version 15

@@ -360,9 +360,40 @@ static unsigned int hermes_kms_live_device_count(void)
 /* Defined with the configfs subsystem, below the KMS and ioctl code. */
 static bool hermes_kms_dynamic_devices_available(void);
 
+/*
+ * Ways per plane slot in the export cache. Compositors scan out of a small
+ * pool of buffers that rotates across flips (measured: KWin cycles three
+ * framebuffers, ids 47/48/50), so a single entry per slot misses on every
+ * flip and re-exports continuously. Four ways cover the measured pool with
+ * margin; a compositor with a larger pool degrades to the old behaviour
+ * (LRU churn) instead of failing. Each installed way holds one GEM reference
+ * and one dma-buf reference, so pointer equality cannot suffer an ABA reuse
+ * after an imported GEM wrapper is destroyed.
+ */
+#define HERMES_KMS_EXPORT_CACHE_WAYS 4
+
+struct hermes_kms_export_cache_way {
+	struct drm_gem_object *obj;
+	struct dma_buf *dmabuf;
+};
+
 struct hermes_kms_export_cache {
-	struct drm_gem_object *obj[4];
-	struct dma_buf *dmabuf[4];
+	/*
+	 * [plane slot][way], in LRU order: way 0 is the most recently used.
+	 * All entries and counters are protected by the owning output's
+	 * export_lock.
+	 */
+	struct hermes_kms_export_cache_way ways[4][HERMES_KMS_EXPORT_CACHE_WAYS];
+	/*
+	 * Lifetime telemetry. A "miss" re-exports (or hands back the
+	 * importer's own dma-buf), which is the work the cache exists to
+	 * avoid; a compositor that alternates scanout buffers shows up here
+	 * as misses tracking frame_update_count. Never reset by
+	 * hermes_kms_drop_export_cache_locked(): dropping entries on flip or
+	 * disconnect must not erase the measurement.
+	 */
+	u64 hit_count;
+	u64 miss_count;
 };
 
 struct hermes_kms_output {
@@ -401,14 +432,26 @@ struct hermes_kms_output {
 	 * ACQUIRE_FRAME (60+ times per second) would force the consumer to
 	 * re-import and re-map on every frame, defeating zero-copy. Cache the
 	 * exported dma_buf keyed by the GEM object pointer and hand out a fresh
-	 * fd referencing the cached dma_buf while the BO is unchanged. The cache
-	 * holds a GEM reference as well as a dma-buf reference so pointer equality
-	 * cannot suffer an ABA reuse after an imported GEM wrapper is destroyed.
-	 * Protected by export_lock.
+	 * fd referencing the cached dma_buf while the BO is unchanged. The
+	 * compositor rotates a small pool of scanout buffers across flips, so
+	 * the cache is N-way LRU per plane slot (see
+	 * HERMES_KMS_EXPORT_CACHE_WAYS); a single entry missed on every flip
+	 * with KWin. The cache holds a GEM reference as well as a dma-buf
+	 * reference per way so pointer equality cannot suffer an ABA reuse
+	 * after an imported GEM wrapper is destroyed. Protected by
+	 * export_lock.
 	 */
 	struct mutex export_lock;
 	struct hermes_kms_export_cache frame_export_cache;
 	struct hermes_kms_export_cache cursor_export_cache;
+	/*
+	 * Pre-signalled stub fence reused for sync_file exports of an idle
+	 * buffer, instead of allocating a fresh stub per acquire. Created
+	 * lazily under state_lock (export_sync_file holds it) and put at
+	 * device removal. Each sync_file takes its own reference through the
+	 * existing export path; this field holds the cache's reference.
+	 */
+	struct dma_fence *idle_stub_fence;
 	u64 access_token[2];
 	atomic64_t authorization_generation;
 	/*
@@ -485,6 +528,13 @@ struct hermes_kms_output {
 	u32 framebuffer_damage_y2;
 	u64 color_state_change_count;
 	u64 frame_update_count;
+	/*
+	 * Flushes that carried a new scanout framebuffer but no connector
+	 * state. Handled by tracking with the default SDR color instead of
+	 * dropping the frame; a non-zero count means some compositor path
+	 * commits planes without connector state.
+	 */
+	u64 flush_no_connector_count;
 	atomic64_t vblank_count;	   /* vblanks the software timer has fired */
 	atomic64_t vblank_overrun_count;  /* timer ticks that fell behind */
 	u64 last_vblank_callback_ns;
@@ -750,20 +800,28 @@ hermes_kms_unlock_scoped_output(struct hermes_kms_file *context,
 	mutex_unlock(&context->lock);
 }
 
-/* Drop every cached dma-buf export. Caller must hold export_lock. */
+/*
+ * Drop every cached dma-buf export. Caller must hold export_lock. The
+ * hit/miss counters are lifetime telemetry and survive the drop.
+ */
 static void
 hermes_kms_drop_export_cache_locked(struct hermes_kms_export_cache *cache)
 {
-	unsigned int i;
+	unsigned int plane, way;
 
-	for (i = 0; i < ARRAY_SIZE(cache->dmabuf); i++) {
-		if (cache->dmabuf[i]) {
-			dma_buf_put(cache->dmabuf[i]);
-			cache->dmabuf[i] = NULL;
-		}
-		if (cache->obj[i]) {
-			drm_gem_object_put(cache->obj[i]);
-			cache->obj[i] = NULL;
+	for (plane = 0; plane < ARRAY_SIZE(cache->ways); plane++) {
+		for (way = 0; way < HERMES_KMS_EXPORT_CACHE_WAYS; way++) {
+			struct hermes_kms_export_cache_way *entry =
+				&cache->ways[plane][way];
+
+			if (entry->dmabuf) {
+				dma_buf_put(entry->dmabuf);
+				entry->dmabuf = NULL;
+			}
+			if (entry->obj) {
+				drm_gem_object_put(entry->obj);
+				entry->obj = NULL;
+			}
 		}
 	}
 }
@@ -1692,8 +1750,16 @@ static int hermes_kms_enable_vblank(struct drm_crtc *crtc)
 
 	output->vblank_period = ns_to_ktime(period_ns);
 	WRITE_ONCE(output->vblank_timer_enabled, true);
+	/*
+	 * Pin to the arming CPU: an unpinned REL timer can migrate between
+	 * arming and firing, and migration jitter lands directly on the
+	 * synthetic vsync that paces the compositor. Restarts keep the pin.
+	 * This path only compiles on kernels without the DRM-owned vblank
+	 * timer helper (HERMES_KMS_HAVE_DRM_VBLANK_TIMER=0, e.g. 6.8 LTS);
+	 * on newer kernels the DRM core owns the timer and this is inert.
+	 */
 	hrtimer_start(&output->vblank_timer, output->vblank_period,
-		      HRTIMER_MODE_REL);
+		      HRTIMER_MODE_REL_PINNED);
 	return 0;
 }
 
@@ -1824,6 +1890,7 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 {
 	struct hermes_kms_output *output =
 		crtc_to_hermes_kms_output(crtc);
+	struct drm_device *drm = &output->hdev->drm;
 	struct drm_plane *plane = &output->primary;
 	struct drm_plane_state *cursor_state;
 	struct drm_plane_state *old_plane_state;
@@ -1836,17 +1903,34 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 		.flags = HERMES_KMS_COLOR_VALID | HERMES_KMS_COLOR_RGB_FULL_RANGE,
 	};
 
-	if (WARN_ON(!conn_state))
-		return;
-	color.colorspace = conn_state->colorspace;
-	if (conn_state->hdr_output_metadata) {
-		const struct hdr_output_metadata *hdr =
-			conn_state->hdr_output_metadata->data;
+	/*
+	 * A commit can carry a new scanout framebuffer without connector
+	 * state (plane-only page flips from some compositor paths). The old
+	 * code dropped the whole flush on that: no sequence bump, no wakeup,
+	 * and any flip-completion event left un-armed, stalling the consumer
+	 * until its next timeout. Track with the default SDR color instead -
+	 * the color struct above is already initialized for that - and keep
+	 * the rest of the flush running. The next commit carrying connector
+	 * state restores the real colour metadata; the count and the log keep
+	 * an unexpected path visible.
+	 */
+	if (!conn_state) {
+		output->flush_no_connector_count++;
+		drm_err_ratelimited(drm,
+				    "%s flush without connector state; tracking with default SDR color (count %llu)\n",
+				    output->output_name,
+				    output->flush_no_connector_count);
+	} else {
+		color.colorspace = conn_state->colorspace;
+		if (conn_state->hdr_output_metadata) {
+			const struct hdr_output_metadata *hdr =
+				conn_state->hdr_output_metadata->data;
 
-		color.flags |= HERMES_KMS_COLOR_HDR_VALID;
-		/* Copy fields, not the blob's untrusted trailing padding. */
-		color.hdr.metadata_type = hdr->metadata_type;
-		color.hdr.hdmi_metadata_type1 = hdr->hdmi_metadata_type1;
+			color.flags |= HERMES_KMS_COLOR_HDR_VALID;
+			/* Copy fields, not the blob's untrusted trailing padding. */
+			color.hdr.metadata_type = hdr->metadata_type;
+			color.hdr.hdmi_metadata_type1 = hdr->hdmi_metadata_type1;
+		}
 	}
 
 	new_plane_state = drm_atomic_get_new_plane_state(state, plane);
@@ -2790,15 +2874,32 @@ hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
 {
 	struct drm_gem_object *obj;
 	struct dma_buf *dmabuf;
+	struct hermes_kms_export_cache_way *ways = cache->ways[index];
+	unsigned int i;
 
 	obj = drm_gem_fb_get_obj(fb, index);
 	if (!obj)
 		return ERR_PTR(-EINVAL);
 
-	if (cache->obj[index] == obj && cache->dmabuf[index]) {
-		get_dma_buf(cache->dmabuf[index]);
-		return cache->dmabuf[index];
+	/*
+	 * LRU scan; a hit promotes the way to the front. An installed way
+	 * always has both pointers, but check dmabuf anyway so a half-cleared
+	 * entry can never be handed out.
+	 */
+	for (i = 0; i < HERMES_KMS_EXPORT_CACHE_WAYS; i++) {
+		if (ways[i].obj != obj || !ways[i].dmabuf)
+			continue;
+		if (i > 0) {
+			struct hermes_kms_export_cache_way way = ways[i];
+
+			memmove(&ways[1], &ways[0], i * sizeof(ways[0]));
+			ways[0] = way;
+		}
+		cache->hit_count++;
+		get_dma_buf(ways[0].dmabuf);
+		return ways[0].dmabuf;
 	}
+	cache->miss_count++;
 
 	/*
 	 * The scanout object is not always one we allocated. A compositor that
@@ -2834,15 +2935,23 @@ hermes_kms_get_plane_dmabuf_locked(struct hermes_kms_export_cache *cache,
 			return dmabuf;
 	}
 
-	/* Replace the cache entry; the cache holds one reference to each object. */
-	if (cache->dmabuf[index])
-		dma_buf_put(cache->dmabuf[index]);
-	if (cache->obj[index])
-		drm_gem_object_put(cache->obj[index]);
+	/*
+	 * Insert at the front and evict the least recently used way. The
+	 * evicted way's references are dropped exactly as the old
+	 * single-entry replacement dropped them; each installed way holds
+	 * one GEM reference and one dma-buf reference for the cache, while
+	 * the returned reference belongs to the caller (the fd batch).
+	 */
+	if (ways[HERMES_KMS_EXPORT_CACHE_WAYS - 1].dmabuf)
+		dma_buf_put(ways[HERMES_KMS_EXPORT_CACHE_WAYS - 1].dmabuf);
+	if (ways[HERMES_KMS_EXPORT_CACHE_WAYS - 1].obj)
+		drm_gem_object_put(ways[HERMES_KMS_EXPORT_CACHE_WAYS - 1].obj);
+	memmove(&ways[1], &ways[0],
+		(HERMES_KMS_EXPORT_CACHE_WAYS - 1) * sizeof(ways[0]));
 	get_dma_buf(dmabuf);
 	drm_gem_object_get(obj);
-	cache->dmabuf[index] = dmabuf;
-	cache->obj[index] = obj;
+	ways[0].obj = obj;
+	ways[0].dmabuf = dmabuf;
 
 	return dmabuf;
 }
@@ -2863,18 +2972,21 @@ static int hermes_kms_export_frame_dmabufs(struct hermes_kms_output *output,
 	 * an acquire of an old framebuffer can repopulate the cache after a newer
 	 * flip/disconnect dropped it. The generation also catches an ABA where the
 	 * same framebuffer pointer is presented again by a later commit.
+	 *
+	 * The export stats ride this same lock hold, so the acquire path does
+	 * not have to re-take the lock just to bump counters.
 	 */
 	mutex_lock(&output->state_lock);
 	if (atomic64_read(&output->authorization_generation) !=
 	    authorization_generation) {
-		mutex_unlock(&output->state_lock);
-		return -EACCES;
+		ret = -EACCES;
+		goto out;
 	}
 	if (output->framebuffer != fb ||
 	    output->framebuffer_generation != framebuffer_generation ||
 	    atomic64_read(&output->frame_sequence) != frame_sequence) {
-		mutex_unlock(&output->state_lock);
-		return -ESTALE;
+		ret = -ESTALE;
+		goto out;
 	}
 	mutex_lock(&output->export_lock);
 	for (i = 0; i < frame->plane_count; i++) {
@@ -2898,14 +3010,21 @@ static int hermes_kms_export_frame_dmabufs(struct hermes_kms_output *output,
 		frame->dma_buf_fd[i] = fd;
 	}
 	mutex_unlock(&output->export_lock);
-	mutex_unlock(&output->state_lock);
 
+	if (!ret) {
+		frame->flags |= HERMES_KMS_FRAME_DMABUF_VALID;
+		frame->flags &= ~HERMES_KMS_FRAME_COPY_FALLBACK_REQUIRED;
+	}
+
+out:
 	if (ret)
-		return ret;
-
-	frame->flags |= HERMES_KMS_FRAME_DMABUF_VALID;
-	frame->flags &= ~HERMES_KMS_FRAME_COPY_FALLBACK_REQUIRED;
-	return 0;
+		output->dmabuf_export_fail_count++;
+	else {
+		output->dmabuf_export_count++;
+		output->last_dmabuf_export_ns = ktime_get_ns();
+	}
+	mutex_unlock(&output->state_lock);
+	return ret;
 }
 
 /*
@@ -2915,9 +3034,13 @@ static int hermes_kms_export_frame_dmabufs(struct hermes_kms_output *output,
  * and the consumer (e.g. VAAPI) must wait for that before sampling. Falls back
  * to an already-signalled stub when the buffer is idle, which is the common
  * case for this driver's synchronous update path.
+ *
+ * Caller must hold state_lock: the idle path lazily creates (and reuses)
+ * output->idle_stub_fence under it.
  */
 static struct dma_fence *
-hermes_kms_frame_fence(struct drm_framebuffer *fb, u64 timestamp_ns)
+hermes_kms_frame_fence(struct hermes_kms_output *output,
+		       struct drm_framebuffer *fb)
 {
 	struct dma_resv *seen[ARRAY_SIZE(fb->pitches)];
 	struct dma_fence *fences[ARRAY_SIZE(fb->pitches)];
@@ -2982,7 +3105,23 @@ put_fences:
 	return ERR_PTR(ret);
 
 idle:
-	return dma_fence_allocate_private_stub(ns_to_ktime(timestamp_ns));
+	/*
+	 * The buffer is idle: hand out a reference to the output's cached
+	 * pre-signalled stub instead of allocating a fresh one per acquire.
+	 * The stub's timestamp is fixed at creation and nothing reads it —
+	 * consumers poll the sync_file and read SYNC_IOC_FILE_INFO status,
+	 * and the per-frame timestamp reaches userspace through the
+	 * ACQUIRE_FRAME/WAIT_FRAME response structs.
+	 */
+	if (!output->idle_stub_fence) {
+		struct dma_fence *stub =
+			dma_fence_allocate_private_stub(ktime_get());
+
+		if (IS_ERR(stub))
+			return stub;
+		output->idle_stub_fence = stub;
+	}
+	return dma_fence_get(output->idle_stub_fence);
 }
 
 static int hermes_kms_export_sync_file(struct hermes_kms_output *output,
@@ -2991,8 +3130,7 @@ static int hermes_kms_export_sync_file(struct hermes_kms_output *output,
 				       u64 authorization_generation,
 				       bool cursor_buffer,
 				       u64 sequence,
-				       u64 image_sequence,
-				       u64 timestamp_ns, int *sync_file_fd,
+				       u64 image_sequence, int *sync_file_fd,
 				       struct hermes_kms_fd_batch *batch)
 {
 	struct dma_fence *fence;
@@ -3004,12 +3142,17 @@ static int hermes_kms_export_sync_file(struct hermes_kms_output *output,
 	 * Keep revocation and buffer replacement from racing fd installation.
 	 * Without this check a caller could pass the DMA-BUF revalidation, lose
 	 * its session, and still receive a new sync_file for the old buffer.
+	 *
+	 * The export stats ride this same lock hold, so neither acquire path
+	 * has to re-take the lock just to bump counters. This function is
+	 * shared by the frame and cursor acquires, which count the same
+	 * sync_file counters; each caller sets its own VALID flag.
 	 */
 	mutex_lock(&output->state_lock);
 	if (atomic64_read(&output->authorization_generation) !=
 	    authorization_generation) {
 		ret = -EACCES;
-		goto out_unlock;
+		goto out;
 	}
 	if (cursor_buffer) {
 		if (output->cursor_framebuffer != fb ||
@@ -3017,40 +3160,46 @@ static int hermes_kms_export_sync_file(struct hermes_kms_output *output,
 		    atomic64_read(&output->cursor_sequence) != sequence ||
 		    output->cursor_image_sequence != image_sequence) {
 			ret = -ESTALE;
-			goto out_unlock;
+			goto out;
 		}
 	} else if (output->framebuffer != fb ||
 		   output->framebuffer_generation != buffer_generation ||
 		   atomic64_read(&output->frame_sequence) != sequence) {
 		ret = -ESTALE;
-		goto out_unlock;
+		goto out;
 	}
 
-	fence = hermes_kms_frame_fence(fb, timestamp_ns);
+	fence = hermes_kms_frame_fence(output, fb);
 	if (IS_ERR(fence)) {
 		ret = PTR_ERR(fence);
-		goto out_unlock;
+		goto out;
 	}
 	if (!fence) {
 		ret = -ENOMEM;
-		goto out_unlock;
+		goto out;
 	}
 
 	sync_file = sync_file_create(fence);
 	dma_fence_put(fence);
 	if (!sync_file) {
 		ret = -ENOMEM;
-		goto out_unlock;
+		goto out;
 	}
 
 	fd = hermes_kms_fd_batch_add(batch, sync_file->file);
 	if (fd < 0) {
 		ret = fd;
-		goto out_unlock;
+		goto out;
 	}
 	*sync_file_fd = fd;
 
-out_unlock:
+out:
+	if (ret)
+		output->sync_file_export_fail_count++;
+	else {
+		output->sync_file_export_count++;
+		output->last_sync_file_export_ns = ktime_get_ns();
+	}
 	mutex_unlock(&output->state_lock);
 	return ret;
 }
@@ -3227,20 +3376,12 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	}
 
 	if (requested_flags & HERMES_KMS_FRAME_REQUEST_DMABUF) {
+		/* The export updates the stats under its own lock hold. */
 		ret = hermes_kms_export_frame_dmabufs(output, fb,
 						     framebuffer_generation,
 						     authorization_generation,
 						     sequence,
 						     frame, batch);
-		mutex_lock(&output->state_lock);
-		if (ret) {
-			output->dmabuf_export_fail_count++;
-			mutex_unlock(&output->state_lock);
-		} else {
-			output->dmabuf_export_count++;
-			output->last_dmabuf_export_ns = ktime_get_ns();
-			mutex_unlock(&output->state_lock);
-		}
 		if (ret)
 			goto out_put_fb;
 	} else {
@@ -3251,18 +3392,9 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 		ret = hermes_kms_export_sync_file(
 			output, fb, framebuffer_generation,
 			authorization_generation, false, sequence, 0,
-			frame->timestamp_ns,
 			&frame->sync_file_fd, batch);
-		mutex_lock(&output->state_lock);
-		if (ret) {
-			output->sync_file_export_fail_count++;
-			mutex_unlock(&output->state_lock);
-		} else {
-			output->sync_file_export_count++;
-			output->last_sync_file_export_ns = ktime_get_ns();
+		if (!ret)
 			frame->flags |= HERMES_KMS_FRAME_SYNC_FILE_VALID;
-			mutex_unlock(&output->state_lock);
-		}
 	}
 	if (!ret) {
 		context->last_acquire_output = output;
@@ -3337,15 +3469,15 @@ static int hermes_kms_export_cursor_dmabufs(
 	mutex_lock(&output->state_lock);
 	if (atomic64_read(&output->authorization_generation) !=
 	    authorization_generation) {
-		mutex_unlock(&output->state_lock);
-		return -EACCES;
+		ret = -EACCES;
+		goto out;
 	}
 	if (output->cursor_framebuffer != fb ||
 	    output->cursor_generation != cursor_generation ||
 	    atomic64_read(&output->cursor_sequence) != cursor_sequence ||
 	    output->cursor_image_sequence != cursor_image_sequence) {
-		mutex_unlock(&output->state_lock);
-		return -ESTALE;
+		ret = -ESTALE;
+		goto out;
 	}
 
 	mutex_lock(&output->export_lock);
@@ -3368,10 +3500,22 @@ static int hermes_kms_export_cursor_dmabufs(
 		cursor->dma_buf_fd[i] = fd;
 	}
 	mutex_unlock(&output->export_lock);
-	mutex_unlock(&output->state_lock);
 
 	if (!ret)
 		cursor->flags |= HERMES_KMS_CURSOR_DMABUF_VALID;
+
+out:
+	/*
+	 * The cursor and frame acquires share the dmabuf export counters;
+	 * the stats ride this lock hold so the caller need not re-take it.
+	 */
+	if (ret)
+		output->dmabuf_export_fail_count++;
+	else {
+		output->dmabuf_export_count++;
+		output->last_dmabuf_export_ns = ktime_get_ns();
+	}
+	mutex_unlock(&output->state_lock);
 	return ret;
 }
 
@@ -3452,35 +3596,21 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 		goto out_unlock_context;
 
 	if (requested_flags & HERMES_KMS_CURSOR_REQUEST_DMABUF) {
+		/* The export updates the stats under its own lock hold. */
 		ret = hermes_kms_export_cursor_dmabufs(
 			output, fb, cursor_generation, authorization_generation,
 			cursor->sequence, cursor->image_sequence,
 			cursor, batch);
-		mutex_lock(&output->state_lock);
-		if (ret) {
-			output->dmabuf_export_fail_count++;
-			mutex_unlock(&output->state_lock);
+		if (ret)
 			goto out_put_fb;
-		}
-		output->dmabuf_export_count++;
-		output->last_dmabuf_export_ns = ktime_get_ns();
-		mutex_unlock(&output->state_lock);
 	}
 	if (requested_flags & HERMES_KMS_CURSOR_REQUEST_SYNC_FILE) {
 		ret = hermes_kms_export_sync_file(
 			output, fb, cursor_generation, authorization_generation,
 			true, cursor->sequence, cursor->image_sequence,
-			cursor->timestamp_ns, &cursor->sync_file_fd, batch);
-		mutex_lock(&output->state_lock);
-		if (ret) {
-			output->sync_file_export_fail_count++;
-			mutex_unlock(&output->state_lock);
-			goto out_put_fb;
-		}
-		output->sync_file_export_count++;
-		output->last_sync_file_export_ns = ktime_get_ns();
-		cursor->flags |= HERMES_KMS_CURSOR_SYNC_FILE_VALID;
-		mutex_unlock(&output->state_lock);
+			&cursor->sync_file_fd, batch);
+		if (!ret)
+			cursor->flags |= HERMES_KMS_CURSOR_SYNC_FILE_VALID;
 	}
 
 out_put_fb:
@@ -4359,6 +4489,8 @@ static int hermes_kms_stats_show(struct seq_file *m, void *data)
 				   &output->frame_sequence));
 		seq_printf(m, "frame_update_count:    %llu\n",
 			   output->frame_update_count);
+		seq_printf(m, "flush_no_connector:   %llu\n",
+			   output->flush_no_connector_count);
 		seq_printf(m, "color_state_changes:   %llu\n",
 			   output->color_state_change_count);
 		seq_printf(m, "color_flags:           0x%x\n",
@@ -4398,6 +4530,23 @@ static int hermes_kms_stats_show(struct seq_file *m, void *data)
 			   output->dmabuf_export_count);
 		seq_printf(m, "dmabuf_export_fail:    %llu\n",
 			   output->dmabuf_export_fail_count);
+		/*
+		 * Cache counters are written under export_lock; take it here
+		 * (state -> export, the documented order) so the read is
+		 * consistent. Misses tracking frame_update_count means the
+		 * compositor alternates scanout buffers and the single-entry
+		 * cache is re-exporting every frame.
+		 */
+		mutex_lock(&output->export_lock);
+		seq_printf(m, "export_cache_frame_hit:  %llu\n",
+			   output->frame_export_cache.hit_count);
+		seq_printf(m, "export_cache_frame_miss: %llu\n",
+			   output->frame_export_cache.miss_count);
+		seq_printf(m, "export_cache_cursor_hit:  %llu\n",
+			   output->cursor_export_cache.hit_count);
+		seq_printf(m, "export_cache_cursor_miss: %llu\n",
+			   output->cursor_export_cache.miss_count);
+		mutex_unlock(&output->export_lock);
 		seq_printf(m, "sync_file_export:      %llu\n",
 			   output->sync_file_export_count);
 		seq_printf(m, "sync_file_export_fail: %llu\n",
@@ -5136,6 +5285,14 @@ static void hermes_kms_remove(struct platform_device *pdev)
 		output->cursor_framebuffer = NULL;
 		hermes_kms_clear_frame_locked(output);
 		hermes_kms_clear_cursor_metadata_locked(output);
+		/*
+		 * The idle stub is created under state_lock and shared with
+		 * every sync_file already handed out (each holds its own
+		 * reference, released when its fd closes); drop the cache's
+		 * reference here.
+		 */
+		dma_fence_put(output->idle_stub_fence);
+		output->idle_stub_fence = NULL;
 		mutex_unlock(&output->state_lock);
 
 		mutex_lock(&output->export_lock);
