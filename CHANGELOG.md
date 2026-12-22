@@ -192,6 +192,11 @@ subject to change between minor releases.
 
 ### Fixed
 
+- A sleeping virtual display keeps its session while dropping the last
+  frame and cursor from capture. Wake restores both and requests a full
+  refresh. The OBS source stops retrying the same missing frame while idle.
+- DRM now reports pre-multiplied cursor alpha and, on Linux 7.3 and later,
+  an opaque primary plane through the standard pixel blend mode property.
 - A failed copy of a frame or cursor reply leaves no DMA-BUF or sync_file
   descriptors open. Frame capture also releases any hold created for the
   failed request. The driver rechecks session access before installing files.

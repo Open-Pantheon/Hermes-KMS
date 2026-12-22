@@ -253,6 +253,8 @@ before running a test manually.
 - `scripts/vm-events-test.sh` — runs one epoll loop over two outputs through
   [`EVENTS`](events.md). It checks that each flip readies the right
   descriptor, and covers coalescing, masks, cursor, mode and colour changes.
+  It puts one output to sleep with DPMS while the other keeps flipping,
+  checks the idle vblank counter and verifies frame and cursor recovery.
   It also checks that revocation behind 120 unread frames, disconnection and
   public subscriptions are reported, that closing subscribed descriptors is
   safe, and that removing a configfs card with VRR active and a pending

@@ -802,8 +802,95 @@ static int set_property(uint32_t object, uint32_t property, uint64_t value)
 	return ret;
 }
 
+static void check_blend_mode(uint32_t plane, const char *name, bool optional)
+{
+	drmModeObjectProperties *props = drmModeObjectGetProperties(comp, plane,
+								    DRM_MODE_OBJECT_PLANE);
+	bool found = false;
+
+	if (!props) {
+		CHECK(false, "read properties on plane %u", plane);
+		return;
+	}
+	for (uint32_t i = 0; i < props->count_props && !found; i++) {
+		drmModePropertyRes *p = drmModeGetProperty(comp, props->props[i]);
+
+		if (p && !strcmp(p->name, "pixel blend mode")) {
+			found = true;
+			CHECK(p->count_enums == 1 && !strcmp(p->enums[0].name, name) &&
+			      p->enums[0].value == props->prop_values[i],
+			      "plane %u uses only %s blending", plane, name);
+		}
+		drmModeFreeProperty(p);
+	}
+	drmModeFreeObjectProperties(props);
+	if (!optional)
+		CHECK(found, "plane %u advertises its blend mode", plane);
+}
+
+/* DPMS retains the KMS configuration while the CRTC stops scanning out. */
+static void phase_dpms(void)
+{
+	struct output *o = &outs[0];
+	struct drm_hermes_kms_metrics before = { 0 }, after = { 0 };
+	struct drm_hermes_kms_acquire_frame frame = { 0 };
+	struct drm_hermes_kms_acquire_cursor cursor = { 0 };
+	struct drm_hermes_kms_status status = { 0 };
+	uint32_t dpms = object_property(o->connector, DRM_MODE_OBJECT_CONNECTOR, "DPMS");
+	uint64_t capture = HERMES_KMS_STATUS_SCANOUT_ACTIVE | HERMES_KMS_STATUS_FRAME_VALID |
+			   HERMES_KMS_STATUS_DMABUF_EXPORT_READY;
+	int fd = consumer(o, NULL);
+	long long got;
+
+	if (!dpms || fd < 0 || cursor_show(o, 20, 30) || subscribe(fd, ALL, NULL)) {
+		CHECK(false, "set up DPMS with a cursor and bound consumer");
+		goto out;
+	}
+	EXPECT(drmModeConnectorSetProperty(comp, o->connector, dpms, DRM_MODE_DPMS_OFF),
+	       0, "turn off the display without disconnecting it");
+	got = fetched(fd);
+	CHECK(got >= 0 && (got & (MODE | FRAME | CURSOR)) == (MODE | FRAME | CURSOR) &&
+	      !(got & (DISCONNECTED | REVOKED)), "DPMS off invalidates both snapshots");
+	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_GET_STATUS, &status), 0, "read sleeping status");
+	CHECK((status.flags & HERMES_KMS_STATUS_CONNECTED) && status.session_id == o->session_id &&
+	      !(status.flags & capture) && !status.active_width && !status.framebuffer_id,
+	      "the sleeping output keeps its session without active scanout");
+	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame), -ENODATA,
+	       "no stale frame while asleep");
+	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR, &cursor), 0, "query sleeping cursor");
+	CHECK(!(cursor.flags & (HERMES_KMS_CURSOR_VISIBLE | HERMES_KMS_CURSOR_BUFFER_VALID)),
+	      "no stale cursor while asleep");
+	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_GET_METRICS, &before), 0, "read sleeping counters");
+	EXPECT(flips(&outs[1], 6), 0, "another display can still flip");
+	CHECK(!xioctl(fd, DRM_IOCTL_HERMES_KMS_GET_METRICS, &after) &&
+	      before.vblank_count == after.vblank_count, "no timer ticks while asleep");
+	EXPECT(fetched(fd), 0, "the sleeping display stays idle");
+
+	EXPECT(drmModeConnectorSetProperty(comp, o->connector, dpms, DRM_MODE_DPMS_ON),
+	       0, "wake the display");
+	CHECK(!xioctl(fd, DRM_IOCTL_HERMES_KMS_GET_STATUS, &status) &&
+	      status.session_id == o->session_id && (status.flags & capture) == capture &&
+	      status.active_width == WIDTH, "the session resumes active scanout");
+	got = fetched(fd);
+	CHECK(got >= 0 && (got & (MODE | FRAME | CURSOR)) == (MODE | FRAME | CURSOR) &&
+	      !(got & (CONNECTED | REVOKED)), "wake republishes both snapshots");
+	memset(&frame, 0, sizeof(frame));
+	memset(&cursor, 0, sizeof(cursor));
+	CHECK(!xioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame) &&
+	      frame.framebuffer_id == o->fb[o->front] &&
+	      !(frame.flags & HERMES_KMS_FRAME_DAMAGE_VALID), "wake needs a full frame");
+	CHECK(!xioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR, &cursor) &&
+	      (cursor.flags & HERMES_KMS_CURSOR_VISIBLE) &&
+	      cursor.position_x == 20 && cursor.position_y == 30, "wake restores the cursor");
+out:
+	cursor_hide(o);
+	if (fd >= 0)
+		close(fd);
+}
+
 static void phase_color(void)
 {
+	struct drm_hermes_kms_identity id = { 0 };
 	uint32_t colorspace;
 	long long got;
 	int fd;
@@ -812,6 +899,10 @@ static void phase_color(void)
 		CHECK(false, "enable atomic: %s", strerror(errno));
 		return;
 	}
+	EXPECT(xioctl(comp, DRM_IOCTL_HERMES_KMS_GET_IDENTITY, &id), 0, "read plane ids");
+	/* Older DRM helpers cannot advertise only None on the primary plane. */
+	check_blend_mode(id.plane_id, "None", true);
+	check_blend_mode(id.cursor_plane_id, "Pre-multiplied", false);
 	colorspace = object_property(outs[0].connector, DRM_MODE_OBJECT_CONNECTOR, "Colorspace");
 	if (!colorspace) {
 		CHECK(false, "the connector has a Colorspace property (load with hdr_enable=1)");
@@ -1234,6 +1325,7 @@ int main(int argc, char **argv)
 	phase_two_outputs();
 	phase_coalesce();
 	phase_mask_and_cursor();
+	phase_dpms();
 	phase_mode();
 	phase_color();
 	phase_revoke();

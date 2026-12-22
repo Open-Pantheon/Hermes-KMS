@@ -151,7 +151,14 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 		color.hdr.hdmi_metadata_type1 = hdr->hdmi_metadata_type1;
 	}
 
-	new_plane_state = drm_atomic_get_new_plane_state(state, plane);
+	/*
+	 * DPMS off keeps the planes attached for the next wake. Do not
+	 * republish the buffers that atomic_disable just retired, even if
+	 * userspace stages another plane update while the CRTC is inactive.
+	 * The flip event below still needs completion.
+	 */
+	new_plane_state = new_crtc->active ?
+		drm_atomic_get_new_plane_state(state, plane) : NULL;
 	if (new_plane_state) {
 		old_plane_state = drm_atomic_get_old_plane_state(state, plane);
 		if (new_plane_state->fb && new_plane_state->crtc)
@@ -166,7 +173,8 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 		hermes_kms_track_frame(output, new_plane_state->fb, &color,
 				       damage.valid ? &damage : NULL, false);
 	}
-	cursor_state = drm_atomic_get_new_plane_state(state, &output->cursor);
+	cursor_state = new_crtc->active ?
+		drm_atomic_get_new_plane_state(state, &output->cursor) : NULL;
 	if (cursor_state)
 		hermes_kms_track_cursor(output, cursor_state, false);
 	if (new_plane_state || cursor_state)

@@ -69,6 +69,12 @@ be passed to `poll()` with `POLLPRI` instead.
 | `SESSION_REVOKED` | the access the subscription was made under is gone |
 | `DEVICE_REMOVED` | the card is being removed |
 
+When a compositor puts a display to sleep with DPMS, the connector stays
+connected. `GET_STATUS` clears `SCANOUT_ACTIVE` and `FRAME_VALID`.
+`ACQUIRE_FRAME` and `ACQUIRE_FRAME2` return `ENODATA` and the cursor has no
+visible image. Save the sequence from the notification and wait for the
+next update on the same binding. On wake refresh the entire frame and cursor.
+
 `SESSION_REVOKED` and `DEVICE_REMOVED` are delivered whatever the mask says,
 even to a subscription with mask 0.
 

@@ -104,12 +104,29 @@ can precede the page-flip event. `active_refresh_millihz` and the debugfs
 `hermes_kms_stats` and compare consecutive DRM event timestamps to measure
 the actual cadence. The capture ioctl ABI is unchanged.
 
+### Display power management
+
+With [DPMS off](https://docs.kernel.org/gpu/drm-kms.html#c.drm_crtc_state)
+the CRTC can retain its mode and planes. The disable hook retires the capture
+snapshots and stops the vblank timer. The flush hook still completes pending
+events but skips publication of inactive planes. The owner, bindings and
+connector survive. On wake the modeset includes the planes again, so even an
+unchanged framebuffer starts a new damage history.
+
 ### Scanout formats
 
 The primary plane offers `XRGB8888`/`ARGB8888` and the four `2101010` variants.
 The driver does not render or convert pixels and reports the fourcc verbatim through
 `ACQUIRE_FRAME`, so the list only has to cover what a compositor might compose
 into and an encoder might import.
+
+The primary image is opaque even in ARGB formats. On Linux 7.3 and later
+the primary advertises only `None` for `pixel blend mode`. The
+[older DRM helper](https://github.com/torvalds/linux/blob/v7.2/drivers/gpu/drm/drm_blend.c#L583)
+requires a pre-multiplied default, so the primary omits this property on
+older kernels. The cursor advertises only `Pre-multiplied` on all supported
+kernels. These properties describe how to compose the planes. Exported
+DMA-BUF pixels are unchanged.
 
 The ten-bit entries allow higher-precision wide-gamut and HDR scanout.
 With automatic depth, the synthetic EDID advertises ten bits per primary

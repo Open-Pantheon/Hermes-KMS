@@ -470,6 +470,7 @@ static void publish_session(const struct compositor *owner, uint32_t operation, 
 
 static void test_join(struct compositor *c, const char *render_node, const char *path)
 {
+	struct drm_hermes_kms_metrics before = { 0 }, after = { 0 };
 	struct drm_hermes_kms_set_output set = {
 		.enabled = 1, .width = 1280, .height = 720, .refresh_hz = 60,
 	};
@@ -485,6 +486,21 @@ static void test_join(struct compositor *c, const char *render_node, const char 
 	obs_data_set_string(settings, "session_file", path);
 	source = add_source(settings);
 	expect("joined", c, false, 1);
+
+	set_connector_property(c, "DPMS", DRM_MODE_DPMS_OFF);
+	expect_width(source, 0);
+	CHECK(ioctl(c->fd, DRM_IOCTL_HERMES_KMS_GET_METRICS, &before) == 0);
+	for (int i = 0; i < 100; i++) {
+		usleep(20000);
+		CHECK(ioctl(c->fd, DRM_IOCTL_HERMES_KMS_GET_METRICS, &after) == 0);
+		if (after.wait_count >= before.wait_count + 5)
+			break;
+	}
+	CHECK(after.wait_count >= before.wait_count + 5);
+	CHECK(after.acquire_no_frame_count == before.acquire_no_frame_count);
+	set_connector_property(c, "DPMS", DRM_MODE_DPMS_ON);
+	expect_width(source, c->width);
+	expect("wake without reconnecting", c, false, 1);
 
 	/* A revoked source goes dark, and returns with the next credentials. */
 	struct drm_hermes_kms_session_access revoke = {

@@ -2,7 +2,7 @@
 
 > **Hermes-KMS — A universal, high-performance virtual display infrastructure for Linux.**
 
-**Data:** 15 de dezembro de 2026; backlog revisado em 21 de dezembro de 2026
+Pesquisa iniciada em 15 de dezembro de 2026 e atualizada em 22 de dezembro de 2026.
 
 **Escopo:** pesquisa comparativa, arquitetura, interoperabilidade, segurança, desempenho, gerenciamento de monitores virtuais e roadmap.
 
@@ -12,6 +12,7 @@
 
 1. [Objetivo e estado atual](#1-objetivo-e-estado-atual)
 2. [Drivers e projetos concorrentes](#2-drivers-e-projetos-concorrentes)
+    - [Relatos de usuários e testes no Hermes](#26-relatos-de-usuários-e-testes-no-hermes)
 3. [Drivers e subsistemas complementares](#3-drivers-e-subsistemas-complementares)
 4. [Melhorias técnicas](#4-melhorias-técnicas)
 5. [Gerenciamento completo de monitores](#5-gerenciamento-completo-de-monitores)
@@ -191,6 +192,41 @@ O modelo Indirect Display Driver do Windows oferece abstrações para adaptadore
 O projeto Linux Virtual Display Driver da mesma organização é documentado como aplicação GTK3 baseada em XRandR, não um driver DRM/KMS equivalente. Vale estudá-lo pela experiência de gerenciamento.
 
 Fontes: [Microsoft IddCx](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/indirect-display-driver-model-overview), [Windows Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), [Linux Virtual Display Driver](https://github.com/VirtualDrivers/Linux-Virtual-Display-Driver).
+
+### 2.6. Relatos de usuários e testes no Hermes
+
+Os relatos abaixo orientaram os testes de 22 de dezembro de 2026. A amostra é qualitativa.
+Cada relato envolve também compositor, aplicação ou hardware. O mesmo sintoma em dois
+sistemas pode ter causas diferentes.
+
+| Relato | O que verificar no Hermes |
+|---|---|
+| [Sunshine #5209](https://github.com/LizardByte/Sunshine/issues/5209) relata falha na seleção da tela após inatividade. | Distinguir uma saída conectada em repouso de uma sessão encerrada. Verificar se o mesmo consumidor volta a capturar após a tela acordar. |
+| [EVDI #527](https://github.com/DisplayLink/evdi/issues/527) relata cintilação e problemas com o ponteiro no Wayland. No [teste com VKMS, Plasma e KRFB](https://discuss.kde.org/t/experiment-virtual-kms-vkms-krfb/44999), o ponteiro e as janelas paravam de atualizar. | Conferir os eventos de quadro e cursor separadamente, a composição do canal alfa e a primeira imagem após o repouso. A configuração do KWin com uma GPU de renderização separada ainda requer teste em hardware. |
+| [EVDI #522](https://github.com/DisplayLink/evdi/issues/522) relata consumo de CPU pelo processo DisplayLink sem monitor conectado. | Medir se o temporizador continua disparando com a saída apagada e se o OBS solicita repetidamente um quadro ausente. Esses contadores medem trabalho desnecessário, não a porcentagem de CPU. |
+| [EVDI #530](https://github.com/DisplayLink/evdi/issues/530) relata uma saída sem imagem por divergência entre os tamanhos esperado e recebido do EDID. | O Hermes gera seu próprio EDID. O teste [check-edid-conformity.sh](../scripts/check-edid-conformity.sh) verifica as variantes com e sem extensão CTA usando um decodificador independente. |
+| [Linux Virtual Display Driver #5](https://github.com/VirtualDrivers/Linux-Virtual-Display-Driver/issues/5) relata a desativação da tela física após a configuração da NVIDIA. | Manter a política da tela física no compositor. O teste com duas saídas do Hermes confirma que uma continua apresentando quadros enquanto a outra dorme. A combinação com uma tela física ainda precisa de validação. |
+| [Sunshine #5266](https://github.com/SunshineStream/Sunshine/issues/5266) pede resolução e frequência independentes do monitor físico. | O Hermes já aceita modos por saída com precisão de milihertz via `SET_OUTPUT`. Conferir o modo ativo em `GET_STATUS` após a escolha do compositor. |
+
+**Falhas reproduzidas e corrigidas.** Ao apagar a saída por DPMS, o DRM conserva os
+planos para reativação. O Hermes voltava a publicar os buffers durante o mesmo
+commit que os retirava da captura. A saída ainda aparecia ativa e a primeira
+captura ao acordar podia indicar uma área de atualização vazia. Agora o driver
+só publica planos de um CRTC ativo. Ao acordar, o consumidor recebe um quadro
+completo e recupera a posição do cursor na mesma sessão.
+
+O teste [events](../tests/events.c) verifica os dois monitores e os contadores
+de vblank. O teste [obs-source](../tests/obs-source.c) verifica se a fonte
+consome a notificação de tela apagada uma única vez e volta a exibir a imagem.
+O teste [writeback](../tests/writeback.c) compara pixels inclusive nas bordas do
+cursor. Estes testes exercitam o desligamento da saída pelo compositor. A
+suspensão do sistema inteiro e a retomada da GPU são cenários separados.
+
+Nas VMs com Linux 6.18 e 7.3, o contador de vblank da saída apagada ficou
+estável enquanto a outra apresentou seis quadros. Com libobs no Linux 7.3,
+cinco consultas consecutivas não geraram novas tentativas de adquirir o
+quadro ausente. Ao reativar a tela, a diferença máxima entre o padrão de
+referência e a saída do OBS foi de uma unidade de código por canal.
 
 ## 3. Drivers e subsistemas complementares
 

@@ -321,7 +321,9 @@ static int poll_frame(struct hermes_source *s)
 	int ret;
 
 	if (!s->frame) {
-		ret = hermeskms_wait_frame(s->device, s->frame_sequence, 0, NULL);
+		uint64_t sequence;
+
+		ret = hermeskms_wait_frame(s->device, s->frame_sequence, 0, &sequence);
 		if (ret == -EAGAIN || ret == -EINTR)
 			return 0;
 		if (ret)
@@ -330,8 +332,10 @@ static int poll_frame(struct hermes_source *s)
 					HERMESKMS_ACQUIRE_DMABUF | HERMESKMS_ACQUIRE_SYNC_FILE,
 					&s->frame);
 		if (ret == -ENODATA) {
-			/* The compositor turned the display off. */
+			/* Consume the blanking update once. A wake has a new sequence. */
+			s->frame_sequence = sequence;
 			s->screen_valid = false;
+			s->composed_valid = false;
 			return 0;
 		}
 		if (ret == -ESTALE || ret == -EINTR)
@@ -421,7 +425,7 @@ static void tick(void *data, float seconds)
 	gs_blend_state_push();
 	gs_enable_blending(false);
 	ret = poll_frame(s);
-	if (!ret && s->settings.cursor)
+	if (!ret && s->screen_valid && s->settings.cursor)
 		poll_cursor(s);
 	if (s->screen_valid && !s->composed_valid && cursor_shows(s))
 		compose(s);

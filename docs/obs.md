@@ -63,7 +63,9 @@ keeps on an HDR one.
 `scripts/vm-obs-source-test.sh` loads the plugin into a real libobs in a guest,
 draws on the display as a compositor would, and compares OBS's output with it:
 eight and ten bits, the cursor, a changed mode, PQ on an HDR canvas, a revoked
-session and a card that is removed. OBS renders with Mesa's software driver
+session and a card that is removed. It also puts a joined display to sleep
+and checks that the source stops acquiring the missing frame and resumes
+on wake with the existing binding. OBS renders with Mesa's software driver
 there. The import on a real GPU, and a desktop session with OBS's own window,
 have not been tested.
 

@@ -244,7 +244,7 @@ int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 	status->encoder_id = output->encoder.base.id;
 
 	crtc_state = output->crtc.state;
-	if (crtc_state && crtc_state->enable) {
+	if (crtc_state && crtc_state->active) {
 		status->flags |= HERMES_KMS_STATUS_SCANOUT_ACTIVE;
 		status->active_width = crtc_state->mode.hdisplay;
 		status->active_height = crtc_state->mode.vdisplay;

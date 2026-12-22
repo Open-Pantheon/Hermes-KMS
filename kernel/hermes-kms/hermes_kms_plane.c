@@ -4,6 +4,8 @@
  * composes into, and the cursor plane.
  */
 
+#include <drm/drm_blend.h>
+
 #include "hermes_kms_drv.h"
 #include "hermes_kms_formats.h"
 
@@ -203,6 +205,17 @@ int hermes_kms_planes_init(struct hermes_kms_output *output)
 	drm_plane_helper_add(&output->primary,
 			     &hermes_kms_plane_helper_funcs);
 
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+	/*
+	 * The base image is opaque, even in ARGB buffers. Older DRM helpers
+	 * require Pre-multiplied in every mask and force it as the default.
+	 */
+	ret = drm_plane_create_blend_mode_property(&output->primary,
+						   BIT(DRM_MODE_BLEND_PIXEL_NONE));
+	if (ret)
+		return ret;
+#endif
+
 	/*
 	 * Advertise FB_DAMAGE_CLIPS so the compositor can tell us which region
 	 * changed each frame; we forward it to the capture consumer via
@@ -222,5 +235,6 @@ int hermes_kms_planes_init(struct hermes_kms_output *output)
 	drm_plane_helper_add(&output->cursor,
 			     &hermes_kms_cursor_helper_funcs);
 
-	return 0;
+	return drm_plane_create_blend_mode_property(&output->cursor,
+						    BIT(DRM_MODE_BLEND_PREMULTI));
 }
