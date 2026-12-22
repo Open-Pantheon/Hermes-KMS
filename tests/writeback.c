@@ -118,7 +118,10 @@ static uint32_t cursor_pixel(uint32_t x, uint32_t y)
 
 static struct buffer allocate(int fd, uint32_t format, uint32_t width, uint32_t height)
 {
-	struct drm_mode_create_dumb dumb = { .width = width, .height = height, .bpp = 32 };
+	struct drm_mode_create_dumb dumb = {
+		.width = width, .height = height,
+		.bpp = format == DRM_FORMAT_XBGR16161616F ? 64 : 32,
+	};
 	struct drm_mode_map_dumb map = { 0 };
 	struct buffer b = { .format = format, .width = width, .height = height, .owner = fd };
 
@@ -503,6 +506,7 @@ static int refuse(const char *path, const char *other_path)
 	struct buffer alpha = create(card.fd, DRM_FORMAT_ARGB8888, 1280, 720);
 	struct buffer tiled = allocate(card.fd, DRM_FORMAT_XRGB8888, 1408, 800);
 	struct buffer tiled_target = allocate(card.fd, DRM_FORMAT_XRGB8888, 1280, 720);
+	struct buffer half_float = create(card.fd, DRM_FORMAT_XBGR16161616F, 1400, 800);
 	struct buffer unknown = import(card.fd, other, DRM_FORMAT_XRGB8888, 1280, 720,
 				       DRM_FORMAT_MOD_INVALID);
 	struct buffer unknown_primary = import(card.fd, other, DRM_FORMAT_XRGB8888, 1400, 800,
@@ -534,7 +538,9 @@ static int refuse(const char *path, const char *other_path)
 	CHECK(job_only(&card, &alpha, 0) == EINVAL);
 	CHECK(job_only(&card, &tiled_target, 0) == EINVAL);
 	CHECK(job_only(&card, &unknown, 0) == EINVAL);
-	/* Layouts the CPU cannot read still scan out, without a job. */
+	/* What the CPU cannot read still scans out, without a job. */
+	CHECK(show_only(&card, &half_float) == 0);
+	CHECK(job_only(&card, &target, 0) == EINVAL);
 	CHECK(show_only(&card, &tiled) == 0);
 	CHECK(job_only(&card, &target, 0) == EINVAL);
 	CHECK(show_only(&card, &unknown_primary) == 0);

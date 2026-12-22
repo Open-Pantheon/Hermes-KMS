@@ -9,13 +9,13 @@ verify the DKMS result and **only then** configure optional private session
 seats. It must not copy the kernel module or change display settings
 behind the package manager's back.
 
-## Stable release assets (starting with v0.4.1)
+## Stable release assets (v0.5.0; the same layout since v0.4.1)
 
 | Platform | Required package | Optional private-session package |
 | --- | --- | --- |
 | Arch/CachyOS | `hermes-kms-dkms-git-*.pkg.tar.zst` | `hermes-kms-seatd-git-*.pkg.tar.zst` |
-| Ubuntu/Debian | `hermes-kms-dkms_0.4.1-1_all.deb` | `hermes-kms-seatd_0.4.1-1_all.deb` |
-| Fedora Workstation | `hermes-kms-dkms-0.4.1-1.fc44.noarch.rpm` | `hermes-kms-seatd-0.4.1-1.fc44.noarch.rpm` |
+| Ubuntu/Debian | `hermes-kms-dkms_0.5.0-1_all.deb` | `hermes-kms-seatd_0.5.0-1_all.deb` |
+| Fedora Workstation | `hermes-kms-dkms-0.5.0-1.fc44.noarch.rpm` | `hermes-kms-seatd-0.5.0-1.fc44.noarch.rpm` |
 
 RPM release suffixes follow the build Fedora version (`fc44`, etc.);
 the installer must discover assets and validate their metadata, not assume
@@ -24,7 +24,7 @@ commit-derived build metadata. For reproducibility, use release-attached
 artifacts and compare the published `SHA256SUMS` instead of invoking a
 default-branch PKGBUILD.
 
-All three platforms keep the **same driver version 0.4.1 and UAPI 14**.
+All three platforms keep the **same driver version 0.5.0 and UAPI 15**.
 The source and package names for DKMS must remain `hermes-kms`, and the
 kernel module is `hermes_kms`.
 
@@ -33,17 +33,17 @@ kernel module is `hermes_kms`.
 On Ubuntu/Debian:
 
 ```sh
-sudo apt install ./hermes-kms-dkms_0.4.1-1_all.deb
+sudo apt install ./hermes-kms-dkms_0.5.0-1_all.deb
 # Optional, for private seat brokers:
-sudo apt install ./hermes-kms-seatd_0.4.1-1_all.deb
+sudo apt install ./hermes-kms-seatd_0.5.0-1_all.deb
 ```
 
 On Fedora Workstation, use the RPM matching the distribution version:
 
 ```sh
-sudo dnf install ./hermes-kms-dkms-0.4.1-1.fc44.noarch.rpm
+sudo dnf install ./hermes-kms-dkms-0.5.0-1.fc44.noarch.rpm
 # Optional:
-sudo dnf install ./hermes-kms-seatd-0.4.1-1.fc44.noarch.rpm
+sudo dnf install ./hermes-kms-seatd-0.5.0-1.fc44.noarch.rpm
 ```
 
 On Arch/CachyOS:
@@ -77,8 +77,8 @@ the safe upgrade boundary.
 4. Install the core package via `apt`, `dnf`, or `pacman`; optionally
    install the matching broker package if the user requests isolated sessions.
 5. Read `dkms status -m hermes-kms` and ensure the intended kernel has the
-   expected `0.4.1` module in an installed state. The installed DKMS source is
-   `/usr/src/hermes-kms-0.4.1/`. A package transaction alone is not proof.
+   expected `0.5.0` module in an installed state. The installed DKMS source is
+   `/usr/src/hermes-kms-0.5.0/`. A package transaction alone is not proof.
 6. If private sessions were requested and seatd is installed, run
    `sudo /usr/lib/hermes-kms/hermes-kms-setup configure --user <UID>` with
    an explicitly selected non-root UID. Do not infer a UID from a root service
@@ -119,11 +119,11 @@ the safe upgrade boundary.
 - Fedora: `packaging/rpm/hermes-kms.spec`, build with `rpmbuild` from the
   exact release commit archive.
 - Arch/CachyOS: `PKGBUILD`, with release CI pinning `#commit=<SHA>`.
-- CI validates each package format independently. The **published** v0.4.1
-  release contains the verified Arch, Debian/Ubuntu and Fedora packages,
+- CI validates each package format independently. The **published** releases
+  (v0.4.1 onward) contain the verified Arch, Debian/Ubuntu and Fedora packages,
   source archive and SHA-256 checksums.
 
 The future **Hermes repository** installer may handle Hermes, Hestia,
 libvirtualhid and a Gamescope fork independently, but they must not become
 prerequisites of the kernel-only core driver package. No working ecosystem
-installer is included in the Hermes-KMS v0.4.1 assets.
+installer is included in the Hermes-KMS release assets.

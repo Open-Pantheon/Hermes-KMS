@@ -136,7 +136,7 @@ builds a modifier list from device capabilities. Three details matter here.
    The [NVIDIA list](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/f6913565e860631c94879f463d0f3e0a7e7da9e2/kernel-open/nvidia-drm/nvidia-drm-drv.c#L946-L962)
    uses block heights from 32 GOBs down to 1. The probe now limits NVIDIA
    suggestions to uncompressed block-linear layouts in that range with
-   reserved bits clear. All six RGB formats have 32 bits per pixel, so the
+   reserved bits clear. The six RGB formats it checks have 32 bits per pixel, so the
    [GB20x sector layouts for 8 and 16 bpp](https://github.com/torvalds/linux/blob/v7.4/include/uapi/drm/drm_fourcc.h#L992-L1007)
    are excluded. It keeps the GPU's actual modifier bits. The kernel
    still accepts other layouts for virtual scanout. Test those individually.

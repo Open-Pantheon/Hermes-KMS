@@ -99,8 +99,8 @@ that mode. The compositor controls the output's active colour state and
 Write `scanout_modifiers` while the card is disabled. A number (decimal or
 `0x` hexadecimal) advertises the modifier for all primary formats. Append
 a colon and one or more fourccs joined with `+` to limit that modifier to
-particular formats. The six names are `XR24`, `AR24`, `XR30`, `AR30`, `XB30`
-and `AB30`. Readback uses hexadecimal and the driver's format order.
+particular formats. The eight names are `XR24`, `AR24`, `XR30`, `AR30`, `XB30`,
+`AB30`, `XB4H` and `AB4H`. Readback uses hexadecimal and the driver's format order.
 
 For example, `0x0300000000e08014:AR24` exposes that layout only for ARGB8888.
 Treat this as a syntax example. Check the chosen GPU, resolution and consumer

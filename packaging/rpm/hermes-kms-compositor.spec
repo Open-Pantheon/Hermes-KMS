@@ -2,7 +2,7 @@
 # separately from the noarch DKMS source and seat broker in hermes-kms.spec.
 # Built with the same source tarball from the exact release commit.
 Name:           hermes-kms-compositor
-Version:        0.4.1
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        KWin support for Hermes-KMS virtual displays
 License:        MIT
@@ -48,5 +48,7 @@ make DESTDIR=%{buildroot} install-compositor
 /usr/lib/systemd/user/plasma-kwin_wayland.service.d/hermes-kms.conf
 
 %changelog
+* Wed Dec 09 2026 Hermes-KMS contributors - 0.5.0-1
+- First release of the compositor support package, with Hermes-KMS 0.5.0.
 * Tue Dec 01 2026 Hermes-KMS contributors - 0.4.1-1
 - Compositor support package: GPU pairing preload and hermes-kms-kwin.

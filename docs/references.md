@@ -1,6 +1,6 @@
 # Upstream references and integration boundaries
 
-Reviewed on 2026-10-25 alongside `main` (driver 0.4.0, UAPI v14). These references
+Reviewed on 2026-10-25 alongside driver 0.4.0 (UAPI v14). These references
 explain the external APIs used by the driver and tools. They are not evidence
 that every GPU/compositor combination works. The repository's
 [UAPI header](../include/uapi/drm/hermes_kms_drm.h), [HDR contract](hdr-capture.md)

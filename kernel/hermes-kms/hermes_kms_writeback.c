@@ -16,8 +16,9 @@ struct hermes_kms_packing {
 };
 
 /*
- * Every format of the primary plane. Alpha, where there is any, is ignored:
- * premultiplied pixels over black keep their colour values.
+ * The primary plane's integer formats. A job is refused while a half-float
+ * buffer is on screen. Alpha, where there is any, is ignored: premultiplied
+ * pixels over black keep their colour values.
  */
 static const struct hermes_kms_packing hermes_kms_packings[] = {
 	{ DRM_FORMAT_XRGB8888, { 16, 8, 0 }, 8 },

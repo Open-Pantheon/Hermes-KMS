@@ -12,8 +12,8 @@ The canonical version lives in the driver source as three defines in
 
 ```c
 #define HERMES_KMS_DRIVER_MAJOR 0
-#define HERMES_KMS_DRIVER_MINOR 4
-#define HERMES_KMS_DRIVER_PATCH 1
+#define HERMES_KMS_DRIVER_MINOR 5
+#define HERMES_KMS_DRIVER_PATCH 0
 ```
 
 The `GET_VERSION` ioctl and generated DKMS/package versions read these defines.
@@ -118,24 +118,6 @@ subject to change between minor releases.
   while preserving the original whole-Hz fields and ioctl sizes.
   `hermes-kmsctl hold` and `enable` accept decimals and ratios such as
   `1920x1080@59.940` and `1920x1080@60000/1001`.
-- `hermes-kms-kwin --session` starts a whole Plasma desktop's KWin with the
-  GPU-pairing preload, so the Hermes-KMS host display gets 10-bit frames from
-  the GPU instead of KWin's 8-bit CPU copy. `hermes-kms-compositor` installs a
-  `plasma-kwin_wayland.service` drop-in that uses it. It is off by default
-  (beta): a first line of `enabled` in `~/.config/hermes-kms/kwin-session`
-  turns it on for that user at their next login.
-  If anything it needs is missing, or KWin crashes twice in a row with it,
-  KWin starts unchanged. The preload now
-  removes itself from `LD_PRELOAD`, so apps started by KWin don't load it.
-- `SET_OUTPUT` takes `HERMES_KMS_SET_OUTPUT_SDR_ONLY` (uapi 15, capability
-  `HERMES_KMS_CAP_SDR_ONLY_OUTPUT`). On a card loaded with `hdr_enable`, the
-  output connects as an SDR monitor: its EDID is the base block without the
-  HDR extension, and commits with HDR metadata or a BT2020 colorspace are
-  refused. A host can then give a client that asked for SDR an SDR session
-  even when the compositor (Gamescope with Steam, for one) turns HDR on
-  whenever the monitor offers it. Changing the flag on a connected output
-  re-probes the connector and sends a hotplug. Older drivers reject the flag
-  with `-EINVAL`.
 - `scripts/vm-run-tests.sh` runs the GPU-less validation scripts, each in its
   own virtme-ng guest, and fails a test when the guest kernel printed a
   warning, a lockdep report or a sanitizer report during it. CI runs it on a
@@ -194,10 +176,6 @@ subject to change between minor releases.
   [driver design](docs/driver-design.md#source-layout) lists what each holds.
   The module name, its parameters and the UAPI are unchanged. The version
   defines moved to the header with the rest.
-- Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten
-  bits with HDR and eight with SDR. The compositor selects the active mode,
-  and `hdr_enable=0` requests the previous SDR advertisement.
-- Refer to Hermes consistently in the EGL/CUDA validation tool and driver test diagnostics.
 
 ### Fixed
 
@@ -226,15 +204,7 @@ subject to change between minor releases.
 - The preferred mode now uses the nearest kHz pixel clock for the requested
   refresh at every width. Previously only widths rounded down by CVT got
   this correction, so 1920×1080 at 144 Hz could run at 143.905 Hz.
-- Connecting an output is limited to the configured Hermes account. Each
-  device has a root-writable `hermes_kms_control_uid` attribute, which the
-  packaged udev helper sets from `/etc/hermes-kms/session-user`; a configfs
-  card's `access_uid` serves when it is unset. Other accounts that can open
-  the render node still capture with a session token but get `EACCES` from
-  `SET_OUTPUT`. Hosts without a configured account keep the earlier behaviour.
 
-- Frame and cursor DMA-BUFs exported from driver-owned buffers are read-only
-  files. Capture consumers only read them.
 - `ADDFB2` with `DRM_MODE_FB_MODIFIERS` refuses `DRM_FORMAT_MOD_INVALID` with
   `EINVAL`. That value names no layout, so the framebuffer could not tell a
   capture consumer how to read the buffer. IGT's `kms_addfb_basic`
@@ -274,6 +244,101 @@ subject to change between minor releases.
   module under test.
 - `vm-systemd-broker-test.sh` waits up to ten seconds for the broker's socket
   instead of one, which a slow guest needed.
+
+## [0.5.0] - 2026-12-16
+
+UAPI is **15**. Hermes needs no change to keep working with it: version 15
+only adds the SDR-only flag below, and older consumers never set it. Hermes
+0.8.1 and newer know UAPI 15; Hermes 0.8.0 knows UAPI 14 and says in its
+preflight that the driver is newer. Upgrade
+from 0.4.1 by installing the new packages and rebooting; do not unload the
+module under a running compositor.
+
+Highlights: virtual displays advertise HDR10 by default, an output can be
+connected as SDR only, KWin can render on the GPU with the new compositor
+package, the module builds on Linux 7.4, and several descriptor and lifecycle
+fixes that 0.4.1 lacks.
+
+### Added
+- `hermes-kms-kwin --session` starts a whole Plasma desktop's KWin with the
+  GPU-pairing preload, so the Hermes-KMS host display gets 10-bit frames from
+  the GPU instead of KWin's 8-bit CPU copy. `hermes-kms-compositor` installs a
+  `plasma-kwin_wayland.service` drop-in that uses it. It is off by default
+  (beta): a first line of `enabled` in `~/.config/hermes-kms/kwin-session`
+  turns it on for that user at their next login.
+  If anything it needs is missing, or KWin crashes twice in a row with it,
+  KWin starts unchanged. The preload now
+  removes itself from `LD_PRELOAD`, so apps started by KWin don't load it.
+- Load-time option `hdr_reference_peak_nits` (100-10000, default 0). When set,
+  the HDR EDID extension declares that reference peak and frame-average
+  luminance, so KWin can build its HDR output metadata from it. The default
+  leaves those EDID fields unspecified, as before (#33, #34).
+- `libhermes-kms-gpu-pair.so`, a compositor preload that pairs a Hermes-KMS
+  card with the real GPU. Stock KWin otherwise renders a Hermes-KMS output
+  with a CPU copy into an 8-bit buffer; with the preload it renders on the GPU
+  and scans out on the card, ten-bit and HDR included. Gamescope does not need
+  it (#31).
+- `hermes-kms-kwin` starts stock KWin on a Hermes-KMS card with the preload,
+  and `hermes-kms-kwin --check` tells a host whether that path is usable.
+  See [compositors on Hermes-KMS cards](docs/compositors.md) (#31).
+- A `hermes-kms-compositor` package for Arch, Debian/Ubuntu and Fedora that
+  ships the preload and `hermes-kms-kwin`. It is optional and
+  architecture-specific; the DKMS and seatd packages stay architecture-free.
+- `SET_OUTPUT` takes `HERMES_KMS_SET_OUTPUT_SDR_ONLY` (uapi 15, capability
+  `HERMES_KMS_CAP_SDR_ONLY_OUTPUT`). On a card loaded with `hdr_enable`, the
+  output connects as an SDR monitor: its EDID is the base block without the
+  HDR extension, and commits with HDR metadata or a BT2020 colorspace are
+  refused. A host can then give a client that asked for SDR an SDR session
+  even when the compositor (Gamescope with Steam, for one) turns HDR on
+  whenever the monitor offers it. Changing the flag on a connected output
+  re-probes the connector and sends a hotplug. Older drivers reject the flag
+  with `-EINVAL`.
+
+### Changed
+- Virtual displays advertise HDR10 by default. Automatic EDID depth uses ten
+  bits with HDR and eight with SDR. The compositor selects the active mode,
+  and `hdr_enable=0` requests the previous SDR advertisement.
+- Refer to Hermes consistently in the EGL/CUDA validation tool and driver test diagnostics.
+- The Arch PKGBUILD is `x86_64` overall, with the DKMS source and seat broker
+  split packages still `any`, so makepkg accepts the compositor package.
+
+### Fixed
+- dkms.conf no longer sets `CLEAN`, which DKMS 3.1 and later ignore and warn
+  about ("Deprecated feature: CLEAN") on every build; DKMS starts each build
+  from a fresh copy of the source either way.
+
+- A card whose probe failed while publishing its first sysfs attribute gives
+  its output numbers back. It kept them, so a later card could not use them
+  and a fixed `serial_base` could conflict with outputs that no longer
+  existed.
+
+- Upgrading the Fedora RPM unregisters the old version from DKMS. The
+  package removed its DKMS registration only when it was erased, so an upgrade
+  left the previous version registered with its source gone, and DKMS kept
+  trying to build it for new kernels. The incoming package now drops every
+  other registered version when it is installed, which also cleans up after an
+  upgrade from 0.4.1.
+
+- Connecting an output is limited to the configured Hermes account. Each
+  device has a root-writable `hermes_kms_control_uid` attribute, which the
+  packaged udev helper sets from `/etc/hermes-kms/session-user`; a configfs
+  card's `access_uid` serves when it is unset. Other accounts that can open
+  the render node still capture with a session token but get `EACCES` from
+  `SET_OUTPUT`. Hosts without a configured account keep the earlier behaviour.
+
+- Frame and cursor DMA-BUFs exported from driver-owned buffers are read-only
+  files. Capture consumers only read them.
+
+- scRGB HDR games can create a swapchain inside an isolated Gamescope session.
+  The primary plane now also offers `XBGR16161616F` and `ABGR16161616F`.
+  Gamescope accepts client buffers only in formats the plane offers, and Mesa's
+  WSI only lists a swapchain format the compositor accepts, so
+  `R16G16B16A16_SFLOAT` with `EXTENDED_SRGB_LINEAR` (the HDR path most DX12
+  games take through vkd3d-proton) failed with `VK_ERROR_INITIALIZATION_FAILED`,
+  and some games crashed on the failure. Gamescope still composites these
+  buffers into its `2101010` output, so the captured frame format does not
+  change.
+
 - A connector's status in sysfs follows the output when it is connected or
   disconnected. DRM only refreshed it on a probe, so a session card whose
   compositor had exited kept reading `connected` after its output was turned
@@ -290,6 +355,11 @@ subject to change between minor releases.
   failed, which could close a file another thread of the caller had opened
   under that number in between. Descriptors are now reserved as they are
   exported, then installed together or given back.
+
+- The 32-bit ACQUIRE_FRAME path does the same. A 32-bit client on a 64-bit
+  kernel still had its descriptors installed before the reply was copied back,
+  and closed by number if that copy failed. They now stay reserved until the
+  reply has reached the caller.
 
 - The module builds on Linux 7.4. That release removed `.reset` from
   `struct drm_crtc_funcs` and `struct drm_plane_funcs` in favour of the

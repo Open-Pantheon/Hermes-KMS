@@ -713,7 +713,7 @@ static int hermes_kms_probe(struct platform_device *pdev)
 	 */
 	ret = device_create_file(&pdev->dev, &dev_attr_hermes_kms_role);
 	if (ret)
-		return ret;
+		goto err_free_identities;
 	ret = device_create_file(&pdev->dev,
 				 &dev_attr_hermes_kms_session_index);
 	if (ret)

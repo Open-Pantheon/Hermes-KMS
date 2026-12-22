@@ -5,8 +5,8 @@ reference consumer, but neither the capture interface nor its authorization
 model depends on that application, Steam, or any process name. It does not
 manage EVDI; EVDI remains a supported fallback for consumers that choose it.
 
-This document describes the development tree (UAPI v20). The 0.4.1 release
-ships UAPI v14. [CHANGELOG.md](../CHANGELOG.md) tracks subsequent changes. See [references.md](references.md) for upstream mechanisms and
+This document describes the development tree (UAPI v20). The 0.5.0 release
+ships UAPI v15. [CHANGELOG.md](../CHANGELOG.md) tracks subsequent changes. See [references.md](references.md) for upstream mechanisms and
 [configfs.md](configfs.md) for the complete per-card configuration interface.
 
 ## Target architecture
@@ -115,7 +115,15 @@ unchanged framebuffer starts a new damage history.
 
 ### Scanout formats
 
-The primary plane offers `XRGB8888`/`ARGB8888` and the four `2101010` variants.
+The primary plane offers `XRGB8888`/`ARGB8888`, the four `2101010` variants and
+`XBGR16161616F`/`ABGR16161616F`. The half-float pair is not a composition
+target: compositors derive the client buffer formats they accept from the
+primary plane, and Mesa's WSI only offers a Vulkan swapchain format on a
+surface the compositor accepts, so without it an scRGB HDR swapchain cannot be
+created inside an isolated Gamescope session. A compositor could still scan
+such a buffer out. The colour state doesn't say that it holds scRGB, so the
+OBS source and writeback refuse it.
+
 The driver does not render or convert pixels and reports the fourcc verbatim through
 `ACQUIRE_FRAME`, so the list only has to cover what a compositor might compose
 into and an encoder might import.

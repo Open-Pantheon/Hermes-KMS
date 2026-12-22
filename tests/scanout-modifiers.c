@@ -26,6 +26,7 @@
 static const uint32_t formats[] = {
 	DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888, DRM_FORMAT_ARGB2101010,
 	DRM_FORMAT_XRGB2101010, DRM_FORMAT_ABGR2101010, DRM_FORMAT_XBGR2101010,
+	DRM_FORMAT_ABGR16161616F, DRM_FORMAT_XBGR16161616F,
 };
 static const uint64_t layouts[] = {
 	DRM_FORMAT_MOD_LINEAR,
@@ -137,7 +138,8 @@ int main(int argc, char **argv)
 	CHECK(!check_planes(fd));
 	uint32_t handles[4] = {0}, pitches[4] = {0}, offsets[4] = {0};
 	uint64_t size;
-	CHECK(!drmModeCreateDumbBuffer(fd, 640, 480, 32, 0, handles, pitches, &size));
+	/* Wide enough for the formats with 64 bits per pixel. */
+	CHECK(!drmModeCreateDumbBuffer(fd, 640, 480, 64, 0, handles, pitches, &size));
 	for (size_t f = 0; f < ARRAY_SIZE(formats); f++) {
 		for (size_t m = 0; m < ARRAY_SIZE(layouts); m++) {
 			uint64_t modifiers[4] = {layouts[m]};
@@ -160,7 +162,7 @@ int main(int argc, char **argv)
 	CHECK(!drmModeDestroyDumbBuffer(fd, handles[0]));
 	CHECK(!check_import(fd, argv[2]));
 	close(fd);
-	printf("PASS: two primary and two cursor IN_FORMATS blobs, 30 ADDFB2 combinations, imports%s\n",
+	printf("PASS: two primary and two cursor IN_FORMATS blobs, 40 ADDFB2 combinations, imports%s\n",
 	       strict ? ", strict" : "");
 	return 0;
 }

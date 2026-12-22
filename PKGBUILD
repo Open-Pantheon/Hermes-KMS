@@ -9,7 +9,7 @@
 pkgname=(hermes-kms-dkms-git hermes-kms-seatd-git hermes-kms-compositor-git)
 pkgbase=hermes-kms-git
 _pkgbase=hermes-kms
-pkgver=0.4.1
+pkgver=0.5.0
 pkgrel=1
 pkgdesc="Hermes-KMS zero-copy virtual display DRM/KMS driver (DKMS)"
 # x86_64 for the compositor package; the DKMS source and seat broker are 'any'.

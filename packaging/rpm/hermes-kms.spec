@@ -1,7 +1,7 @@
 # Hermes-KMS native Fedora packages: DKMS source + optional private seatd.
 # Built with a source tarball from the exact release commit.
 Name:           hermes-kms-dkms
-Version:        0.4.1
+Version:        0.5.0
 Release:        1%{?dist}
 Summary:        Hermes-KMS virtual display driver (DKMS source)
 License:        GPL-2.0-only AND MIT
@@ -49,6 +49,14 @@ cp -a Makefile dkms.conf include kernel \
 # A packaging operation must never load or force-unload a graphics module.
 # Attempt the current-kernel DKMS build if exact headers are available.
 if command -v dkms >/dev/null 2>&1; then
+    # Drop every other registered version, as make dkms-install does. On an
+    # upgrade the outgoing package's %%preun leaves its version registered,
+    # and its source is gone by now.
+    for version in $(dkms status -m hermes-kms 2>/dev/null |
+                     awk -F '[/,:]' '$1 == "hermes-kms" && $2 != "" && !seen[$2]++ { print $2 }'); do
+        [ "$version" = '%{version}' ] && continue
+        dkms remove -m hermes-kms -v "$version" --all || :
+    done
     if ! dkms status -m hermes-kms -v %{version} 2>/dev/null | grep -q .; then
         dkms add -m hermes-kms -v %{version} || :
     fi
@@ -70,6 +78,10 @@ fi
 echo 'If Hermes-KMS was already loaded, reboot before testing the updated module.'
 
 %preun
+# Only on erase. On an upgrade %%posttrans of the incoming package removes the
+# outgoing version. Removing it here would also unregister and delete the
+# module when a package of the same version replaces this one (a rebuild from
+# a newer commit), before that package has built its own.
 if [ "$1" -eq 0 ] && command -v dkms >/dev/null 2>&1; then
     dkms remove -m hermes-kms -v %{version} --all || :
 fi
@@ -110,5 +122,10 @@ printf '%s\n' 'Optional private seats can be configured with:' \
 /usr/share/polkit-1/actions/io.github.mroz59.hermes-kms.policy
 
 %changelog
+* Wed Dec 09 2026 MrOz59 <74338254+MrOz59@users.noreply.github.com> - 0.5.0-1
+- Hermes-KMS 0.5.0 (UAPI 15).
+- Remove the previous version from DKMS on upgrade.
+- Security (GHSA-x7w7-h6g7-44p6): only the configured account may connect
+  or disconnect outputs; capture DMA-BUFs are exported read-only.
 * Mon Nov 02 2026 MrOz59 <74338254+MrOz59@users.noreply.github.com> - 0.4.1-1
 - Initial native RPM packaging with DKMS driver and optional private seats.

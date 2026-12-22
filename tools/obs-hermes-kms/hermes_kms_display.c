@@ -209,6 +209,13 @@ static bool is_ten_bit(uint32_t format)
 	       format == DRM_FORMAT_XBGR2101010 || format == DRM_FORMAT_ABGR2101010;
 }
 
+/* Half floats are left out: nothing says whether they hold scRGB. */
+static bool is_supported(uint32_t format)
+{
+	return is_ten_bit(format) || format == DRM_FORMAT_XRGB8888 ||
+	       format == DRM_FORMAT_ARGB8888;
+}
+
 /* Begin drawing code values, unconverted, into a texture of the source's own. */
 static bool begin_picture(gs_texrender_t **target, bool ten_bit, uint32_t width, uint32_t height)
 {
@@ -252,6 +259,14 @@ static void take_frame(struct hermes_source *s)
 	uint64_t modifiers[4];
 	gs_texture_t *imported;
 
+	if (!is_supported(info->format)) {
+		if (!s->import_failed)
+			LOG(LOG_ERROR, "cannot show a frame in format %.4s",
+			    (const char *)&info->format);
+		s->import_failed = true;
+		drop_frame(s);
+		return;
+	}
 	for (size_t i = 0; i < 4; i++)
 		modifiers[i] = info->modifier;
 	imported = gs_texture_create_from_dmabuf(info->width, info->height, info->format,

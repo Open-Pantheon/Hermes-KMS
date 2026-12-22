@@ -1,3 +1,15 @@
+hermes-kms (0.5.0-1) unstable; urgency=medium
+
+  * Hermes-KMS 0.5.0, UAPI 15 (SDR-only outputs).
+  * Advertise HDR10 by default; hdr_enable=0 keeps the SDR advertisement.
+  * New hermes-kms-compositor package: GPU pairing preload and hermes-kms-kwin.
+  * Build on Linux 7.4.
+  * Descriptor, connector status, output index and probe cleanup fixes.
+  * Security (GHSA-x7w7-h6g7-44p6): only the configured account may connect
+    or disconnect outputs, and capture DMA-BUFs are exported read-only.
+
+ -- MrOz59 <74338254+MrOz59@users.noreply.github.com>  Wed, 09 Dec 2026 00:00:00 +0000
+
 hermes-kms (0.4.1-1) unstable; urgency=medium
 
   * Native Debian/Ubuntu DKMS and optional private seat broker packages.

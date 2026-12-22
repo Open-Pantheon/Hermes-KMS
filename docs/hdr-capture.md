@@ -1,7 +1,7 @@
 # HDR capture contract (UAPI v14)
 
-This contract is implemented in `main` (driver 0.4.0, UAPI v14); it is not a
-proposal. Driver contract coverage and full HDR streaming validation are separate.
+This contract was introduced in UAPI v14 and is implemented in driver 0.5.0
+(UAPI v15); it is not a proposal. Driver contract coverage and full HDR streaming validation are separate.
 See [the README](../README.md#current-state) for current status and
 [upstream references](references.md) for the external APIs.
 

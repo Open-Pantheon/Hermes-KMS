@@ -51,6 +51,7 @@ keeps on an HDR one.
 - OBS has to run on the GPU that the compositor renders with, or one that can
   import its buffers. Otherwise the log says that a frame cannot be imported,
   with the format and modifier.
+- Frames in half-float formats are not shown.
 - One source owns or captures one display, so the source cannot be duplicated.
   Add it to other scenes as an existing source.
 - The capture is not held against the compositor

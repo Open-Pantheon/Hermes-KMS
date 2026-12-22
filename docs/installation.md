@@ -101,23 +101,26 @@ not install the `hermes-kmsctl` executable. If the helper is missing, check
 The release also builds **native Fedora RPM** and **Ubuntu/Debian DEB**
 packages. Each distribution has a DKMS core package
 (`hermes-kms-dkms`) and an optional private-session broker
-(`hermes-kms-seatd`). Package versions and UAPI match the Arch release;
+(`hermes-kms-seatd`), plus the optional, architecture-specific
+`hermes-kms-compositor` (KWin GPU pairing, and Hyprland in the development tree,
+see [compositors on Hermes-KMS cards](compositors.md)). Package versions and
+UAPI match the Arch release;
 neither host Hermes nor libvirtualhid is a dependency of the driver package.
 
 On Ubuntu/Debian, install the attached `.deb` files using `apt`:
 
 ```bash
-sudo apt install ./hermes-kms-dkms_0.4.1-1_all.deb
+sudo apt install ./hermes-kms-dkms_0.5.0-1_all.deb
 # Optional isolated session brokers:
-sudo apt install ./hermes-kms-seatd_0.4.1-1_all.deb
+sudo apt install ./hermes-kms-seatd_0.5.0-1_all.deb
 ```
 
 On **mutable** Fedora Workstation, use the RPMs matching your Fedora release:
 
 ```bash
-sudo dnf install ./hermes-kms-dkms-0.4.1-1.fc44.noarch.rpm
+sudo dnf install ./hermes-kms-dkms-0.5.0-1.fc44.noarch.rpm
 # Optional isolated session brokers:
-sudo dnf install ./hermes-kms-seatd-0.4.1-1.fc44.noarch.rpm
+sudo dnf install ./hermes-kms-seatd-0.5.0-1.fc44.noarch.rpm
 ```
 
 Install kernel headers/devel files **matching the target kernel** before the

@@ -43,13 +43,13 @@ monitor.
 
 The target must have the size of the mode, a linear layout, and one of the
 formats in `WRITEBACK_PIXEL_FORMATS`: `XRGB8888`, `XRGB2101010` or
-`XBGR2101010`. Every primary-plane format converts to each of them, rounded to
-the nearest value. The pixels keep the colour state of the output's connector:
+`XBGR2101010`. The primary plane's 8-bit and 10-bit formats convert to each of
+them, rounded to the nearest value. The pixels keep the colour state of the output's connector:
 nothing converts between SDR and HDR, and `Colorspace` and
 `HDR_OUTPUT_METADATA` describe the target as they do the primary plane.
 
 The commit fails with `EINVAL` when the CPU cannot read what is on screen: a
-primary framebuffer with a tiled or compressed modifier, or an imported one
+primary framebuffer in half floats, one with a tiled or compressed modifier, or an imported one
 without a modifier, whose layout is unknown. A compositor that renders on a GPU
 usually picks such a modifier; it has to use linear buffers for writeback.
 

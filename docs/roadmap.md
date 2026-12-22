@@ -1,7 +1,7 @@
 # Hermes-KMS roadmap
 
 This roadmap covers the development tree (UAPI v20) following the
-0.4.1 release (UAPI v14).
+0.5.0 release (UAPI v15).
 Implemented driver features, VM coverage and end-to-end product validation are
 separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 
@@ -103,6 +103,9 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   ioctl layouts. Driver/VM tests cover atomic metadata delivery, authorization,
   malformed state and nonblocking transitions. Full GPU/client HDR validation
   remains an integration task; see [hdr-capture.md](hdr-capture.md).
+- UAPI v15 SDR-only outputs: `SET_OUTPUT_SDR_ONLY` connects an output on an
+  HDR card with a base-block EDID and refuses HDR commits, so a host can give a
+  client that asked for SDR an SDR session. Covered by a virtme-ng regression.
 - An optional DRM writeback connector (`writeback=1`), which copies the composed
   picture on the CPU through the standard KMS interface. Capture stays the way
   to stream. See [writeback.md](writeback.md).

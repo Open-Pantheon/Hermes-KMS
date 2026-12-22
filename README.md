@@ -37,9 +37,9 @@ monitors, or [configfs](docs/configfs.md) to manage cards at runtime.
 
 ## Current state
 
-The development tree implements **UAPI v20**. The **v0.4.1** release
-(2026-11-02) ships **UAPI v14**. See [the changelog](CHANGELOG.md) and the
-[0.4.1 release notes](docs/releases/v0.4.1.md) for fixes, package installation,
+The development tree implements **UAPI v20**. The **v0.5.0** release
+(2026-12-16) ships **UAPI v15**. See [the changelog](CHANGELOG.md) and the
+[0.5.0 release notes](docs/releases/v0.5.0.md) for changes, package installation,
 and validation limits. CI builds passed, but not all GPU/HDR, reboot and
 multi-session runtime tests have been completed against the release artifacts.
 
