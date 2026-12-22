@@ -615,9 +615,14 @@ static int unattended(const char *path, bool forever)
 	struct card card = card_open(path, 1280, 720);
 	struct buffer primary = create(card.fd, DRM_FORMAT_XRGB8888, 1400, 800);
 	struct buffer target = create(card.fd, DRM_FORMAT_XRGB2101010, 1280, 720);
+	/* Looked up once: the card may go at any time in the loop. */
+	const uint32_t fb_id = property(card.fd, card.writeback, DRM_MODE_OBJECT_CONNECTOR,
+					"WRITEBACK_FB_ID");
+	const uint32_t fence_ptr = property(card.fd, card.writeback, DRM_MODE_OBJECT_CONNECTOR,
+					    "WRITEBACK_OUT_FENCE_PTR");
 	unsigned long count = 0;
 
-	CHECK(card.writeback);
+	CHECK(card.writeback && fb_id && fence_ptr);
 	light(&card, &primary);
 	do {
 		drmModeAtomicReq *req = drmModeAtomicAlloc();
@@ -625,10 +630,9 @@ static int unattended(const char *path, bool forever)
 		int ret;
 
 		CHECK(req);
-		set(req, &card, card.writeback, DRM_MODE_OBJECT_CONNECTOR, "WRITEBACK_FB_ID",
-		    target.fb);
-		set(req, &card, card.writeback, DRM_MODE_OBJECT_CONNECTOR,
-		    "WRITEBACK_OUT_FENCE_PTR", (uint64_t)(uintptr_t)&fence);
+		CHECK(drmModeAtomicAddProperty(req, card.writeback, fb_id, target.fb) >= 0);
+		CHECK(drmModeAtomicAddProperty(req, card.writeback, fence_ptr,
+					       (uint64_t)(uintptr_t)&fence) >= 0);
 		do
 			ret = drmModeAtomicCommit(card.fd, req, DRM_MODE_ATOMIC_NONBLOCK, NULL) ?
 				errno : 0;
