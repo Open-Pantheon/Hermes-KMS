@@ -191,6 +191,10 @@ subject to change between minor releases.
   requests from restarting its vblank timer, including with VRR enabled.
 - Packed 32-bit clients using UAPI v10 or earlier receive the fourth damage
   coordinate (`damage_y2`) along with the other three.
+- `GETFB2` no longer calls an imported buffer linear when the compositor named no
+  layout. Screen grabbers that use it could misread such a buffer. Capture now
+  reports a cursor image of unknown layout as `DRM_FORMAT_MOD_INVALID` too, as it
+  does for frames.
 - `scanout_modifiers` no longer takes compressed layouts that need memory planes
   of their own (AMD DCC before GFX12, most Intel CCS). A card advertised them
   and then refused every buffer a compositor allocated with them.

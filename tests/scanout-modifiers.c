@@ -97,6 +97,17 @@ static int check_planes(int fd)
 	return 0;
 }
 
+/* The layout that a screen grabber learns from GETFB2. */
+static uint64_t reported_layout(int fd, uint32_t fb)
+{
+	drmModeFB2 *info = drmModeGetFB2(fd, fb);
+	uint64_t layout = info && info->flags & DRM_MODE_FB_MODIFIERS ?
+		info->modifier : UINT64_MAX;
+
+	drmModeFreeFB2(info);
+	return layout;
+}
+
 /* A buffer from elsewhere: only a named layout says how to read it. */
 static int check_import(int fd, const char *exporter)
 {
@@ -111,6 +122,7 @@ static int check_import(int fd, const char *exporter)
 
 	CHECK(!drmModeAddFB2WithModifiers(fd, 640, 480, DRM_FORMAT_XRGB8888, handles,
 		pitches, offsets, linear, &fb, DRM_MODE_FB_MODIFIERS));
+	CHECK(reported_layout(fd, fb) == DRM_FORMAT_MOD_LINEAR);
 	CHECK(!drmModeRmFB(fd, fb));
 
 	fb = 0;
@@ -119,6 +131,7 @@ static int check_import(int fd, const char *exporter)
 		CHECK(ret && errno == EINVAL && !fb);
 	} else {
 		CHECK(!ret);
+		CHECK(reported_layout(fd, fb) == DRM_FORMAT_MOD_INVALID);
 		CHECK(!drmModeRmFB(fd, fb));
 	}
 	CHECK(!drmCloseBufferHandle(fd, handles[0]));
@@ -158,6 +171,7 @@ int main(int argc, char **argv)
 	uint32_t implicit = 0;
 	CHECK(!drmModeAddFB2(fd, 640, 480, DRM_FORMAT_XRGB8888, handles, pitches, offsets,
 		&implicit, 0));
+	CHECK(reported_layout(fd, implicit) == DRM_FORMAT_MOD_LINEAR);
 	CHECK(!drmModeRmFB(fd, implicit));
 	CHECK(!drmModeDestroyDumbBuffer(fd, handles[0]));
 	CHECK(!check_import(fd, argv[2]));

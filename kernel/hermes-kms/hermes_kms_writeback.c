@@ -184,14 +184,11 @@ static void hermes_kms_free_writeback_job(struct hermes_kms_writeback_job *wb)
 
 /*
  * Whether the CPU can address this framebuffer's pixels by line and column. An
- * imported buffer without an explicit modifier has a layout only its exporter
- * knows; this driver's own buffers are always linear.
+ * import that named no layout is recorded as INVALID.
  */
 static bool hermes_kms_fb_is_linear(const struct drm_framebuffer *fb)
 {
-	return fb->modifier == DRM_FORMAT_MOD_LINEAR &&
-	       ((fb->flags & DRM_MODE_FB_MODIFIERS) ||
-		!fb->obj[0]->import_attach);
+	return fb->modifier == DRM_FORMAT_MOD_LINEAR;
 }
 
 static int hermes_kms_writeback_atomic_check(struct drm_connector *connector,

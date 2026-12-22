@@ -39,10 +39,6 @@ static void hermes_kms_set_frame_origin_locked(struct hermes_kms_output *output,
 	if (!output->framebuffer_imported)
 		return;
 
-	/* Plain ADDFB2 stores zero even for implicitly tiled imports. */
-	if (!(fb->flags & DRM_MODE_FB_MODIFIERS))
-		output->framebuffer_modifier = DRM_FORMAT_MOD_INVALID;
-
 	buf = obj->import_attach->dmabuf;
 	name = buf->owner ? module_name(buf->owner) : buf->exp_name;
 	if (name)

@@ -511,9 +511,15 @@ static int refuse(const char *path, const char *other_path)
 				       DRM_FORMAT_MOD_INVALID);
 	struct buffer unknown_primary = import(card.fd, other, DRM_FORMAT_XRGB8888, 1400, 800,
 					       DRM_FORMAT_MOD_INVALID);
+	struct buffer unknown_cursor = import(card.fd, other, DRM_FORMAT_ARGB8888, CURSOR, CURSOR,
+					      DRM_FORMAT_MOD_INVALID);
+	struct drm_hermes_kms_acquire_cursor shown = {
+		.dma_buf_fd = { -1, -1, -1, -1 }, .sync_file_fd = -1,
+	};
+	drmModeAtomicReq *req = drmModeAtomicAlloc();
 	uint64_t sequence;
 
-	CHECK(other >= 0 && card.writeback);
+	CHECK(other >= 0 && card.writeback && req);
 	add_fb(card.fd, &tiled, tiled.handle, I915_FORMAT_MOD_X_TILED);
 	add_fb(card.fd, &tiled_target, tiled_target.handle, I915_FORMAT_MOD_X_TILED);
 	fill(&primary, primary_pixel);
@@ -546,7 +552,18 @@ static int refuse(const char *path, const char *other_path)
 	CHECK(show_only(&card, &unknown_primary) == 0);
 	CHECK(job_only(&card, &target, 0) == EINVAL);
 	CHECK(target.pixels[0] == 0x12345678);
+	/* A cursor of unknown layout shows, and capture hears that it is unknown. */
 	CHECK(show_only(&card, &primary) == 0);
+	place(req, &card, card.id.cursor_plane_id, &unknown_cursor, 0, 0, 10, 10, CURSOR, CURSOR);
+	CHECK(drmModeAtomicCommit(card.fd, req, 0, NULL) == 0);
+	CHECK(ioctl(card.fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR, &shown) == 0);
+	CHECK(shown.modifier == DRM_FORMAT_MOD_INVALID);
+	CHECK(job_only(&card, &target, 0) == EINVAL);
+	CHECK(target.pixels[0] == 0x12345678);
+	drmModeAtomicSetCursor(req, 0);
+	place(req, &card, card.id.cursor_plane_id, NULL, 0, 0, 0, 0, 0, 0);
+	CHECK(drmModeAtomicCommit(card.fd, req, 0, NULL) == 0);
+	drmModeAtomicFree(req);
 	CHECK(job_only(&card, &target, 0) == 0);
 	CHECK(target.pixels[0] != 0x12345678);
 	printf("PASS: refuse\n");

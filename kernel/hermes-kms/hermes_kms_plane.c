@@ -171,13 +171,22 @@ static const struct drm_plane_helper_funcs hermes_kms_cursor_helper_funcs = {
 };
 
 /*
- * The cursor plane deliberately keeps the core's linear-only modifier list and
- * no pass-through hook. Its image is published as a separate ARGB8888 capture
+ * The cursor plane deliberately lists linear alone and passes no other layout
+ * through. It still takes an import that names none, whose layout is recorded
+ * as INVALID (hermes_kms_fb_mark_implicit()). Its image is published as a separate ARGB8888 capture
  * stream that consumers are documented to composite themselves, frequently on
  * the CPU, so a tiled cursor buffer would move detiling work to every consumer
  * to save the compositor nothing measurable.
  */
+static bool hermes_kms_cursor_format_mod_supported(struct drm_plane *plane,
+						   u32 format, u64 modifier)
+{
+	return modifier == DRM_FORMAT_MOD_LINEAR ||
+	       modifier == DRM_FORMAT_MOD_INVALID;
+}
+
 static const struct drm_plane_funcs hermes_kms_cursor_funcs = {
+	.format_mod_supported = hermes_kms_cursor_format_mod_supported,
 	.update_plane = drm_atomic_helper_update_plane,
 	.disable_plane = drm_atomic_helper_disable_plane,
 	.destroy = drm_plane_cleanup,

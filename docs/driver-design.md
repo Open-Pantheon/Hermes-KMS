@@ -210,7 +210,10 @@ for direct passthrough. A [per-format configfs restriction](configfs.md#per-form
 limits the named modifier at both ADDFB2 and plane validation. DRM uses
 [the same callback to build IN_FORMATS](https://github.com/torvalds/linux/blob/v7.3/drivers/gpu/drm/drm_plane.c#L243-L258).
 The driver rejects explicit `DRM_FORMAT_MOD_INVALID` because that value
-describes the absence of a known layout.
+describes the absence of a known layout. It records that value itself for an
+imported buffer that came without a modifier. Capture then reports it, and so
+does `GETFB2`, which would otherwise tell screen grabbers that the buffer is
+linear.
 
 Accepting a layout and advertising it are separate questions. A compositor that
 allocates strictly from the plane's `IN_FORMATS` blob can only choose what that
