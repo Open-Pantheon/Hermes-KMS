@@ -168,6 +168,10 @@ int hermes_kms_enable_vblank(struct drm_crtc *crtc)
 		return -EINVAL;
 
 	spin_lock_irqsave(&output->timer_lock, flags);
+	if (output->timer_shutdown) {
+		spin_unlock_irqrestore(&output->timer_lock, flags);
+		return -ENODEV;
+	}
 	output->vblank_period = ns_to_ktime(period_ns);
 	output->vblank_timer_enabled = true;
 	delay = output->vrr_enabled ? idle_period(output) : output->vblank_period;
@@ -187,4 +191,19 @@ void hermes_kms_disable_vblank(struct drm_crtc *crtc)
 	output->vblank_timer_enabled = false;
 	hrtimer_try_to_cancel(&output->vblank_timer);
 	spin_unlock_irqrestore(&output->timer_lock, flags);
+}
+
+/*
+ * Permanent stop after atomic shutdown. An in-flight ioctl may still try
+ * to get a vblank reference, so close the rearm path before draining.
+ */
+void hermes_kms_vblank_shutdown(struct hermes_kms_output *output)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&output->timer_lock, flags);
+	output->timer_shutdown = true;
+	output->vblank_timer_enabled = false;
+	spin_unlock_irqrestore(&output->timer_lock, flags);
+	hrtimer_cancel(&output->vblank_timer);
 }

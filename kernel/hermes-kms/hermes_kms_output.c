@@ -447,6 +447,10 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		u64 session_id;
 
 		mutex_lock(&output->state_lock);
+		if (READ_ONCE(hdev->removed)) {
+			hermes_kms_unlock_scoped_output(context, output);
+			return -ENODEV;
+		}
 		if (output->output_transitioning) {
 			mutex_unlock(&output->state_lock);
 			mutex_unlock(&context->lock);
@@ -495,7 +499,7 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		wake_up_interruptible(&output->frame_wait);
 		if (was_enabled) {
 			wake_up_interruptible(&output->connection_wait);
-			hotplug_sent = hermes_kms_hotplug_event(output);
+			hotplug_sent = hermes_kms_hotplug_event(output, false);
 		}
 		mutex_lock(&output->state_lock);
 		output->output_transitioning = false;
@@ -530,6 +534,10 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	}
 
 	mutex_lock(&output->state_lock);
+	if (READ_ONCE(hdev->removed)) {
+		hermes_kms_unlock_scoped_output(context, output);
+		return -ENODEV;
+	}
 	if (output->output_transitioning) {
 		mutex_unlock(&output->state_lock);
 		mutex_unlock(&context->lock);
@@ -608,11 +616,7 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		return 0;
 	}
 
-	/* Make the connector advertise the freshly requested mode and EDID. */
-	if (mode_changed || sdr_changed)
-		hermes_kms_reprobe_modes(output);
-
-	hotplug_sent = hermes_kms_hotplug_event(output);
+	hotplug_sent = hermes_kms_hotplug_event(output, mode_changed || sdr_changed);
 	if (session_transition) {
 		mutex_lock(&output->state_lock);
 		output->output_transitioning = false;

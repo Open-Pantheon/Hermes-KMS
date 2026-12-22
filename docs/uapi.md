@@ -269,6 +269,14 @@ Real state changes are rate-limited to a burst of ten per output per second;
 `EAGAIN` means no mutation occurred and may be retried with bounded backoff.
 Exact repeats and an already-idle disable are not charged.
 
+Use the exact ioctl definitions in the UAPI header for `ACQUIRE_FRAME`,
+`ACQUIRE_FRAME2` and `ACQUIRE_CURSOR`. The driver checks the command size
+and direction and also accepts the legacy packed frame on 32-bit clients.
+Only use the results after a successful return. On error discard the entire
+reply, including any partially copied fd numbers. The driver installs no
+descriptors and leaves no new hold for that request. If access is revoked
+during delivery the acquire can fail with `EACCES`.
+
 `ACQUIRE_FRAME` supports metadata-only acquisition by default. If userspace sets
 `HERMES_KMS_FRAME_REQUEST_DMABUF`, the driver exports DMA-BUF fds for the
 currently tracked scanout framebuffer and sets

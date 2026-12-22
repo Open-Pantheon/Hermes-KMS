@@ -125,39 +125,39 @@ static long hermes_kms_compat_acquire_frame(struct file *filp,
 					    unsigned long arg)
 {
 	struct drm_hermes_kms_acquire_frame_v10_compat frame32;
-	struct drm_hermes_kms_acquire_frame frame = { };
-	int ret;
+	struct hermes_kms_acquire_call call = {
+		.arg = compat_ptr(arg),
+		.cmd = DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME,
+		.compat_v10 = true,
+	};
 
-	if (copy_from_user(&frame32, compat_ptr(arg), sizeof(frame32)))
+	if (copy_from_user(&frame32, call.arg, sizeof(frame32)))
 		return -EFAULT;
 
 	/* The packed pre-v11 ABI has no receipt field. */
 	if ((frame32.flags & HERMES_KMS_FRAME_REQUEST_HOLD) ||
 	    memchr_inv(frame32.reserved, 0, sizeof(frame32.reserved)))
 		return -EINVAL;
-	frame.flags = frame32.flags;
-	frame.reserved0 = frame32.reserved0;
+	call.request.frame2.frame.flags = frame32.flags;
+	call.request.frame2.frame.reserved0 = frame32.reserved0;
 
-	ret = drm_ioctl_kernel(filp, hermes_kms_ioctl_acquire_frame, &frame,
-			       DRM_RENDER_ALLOW);
-	if (ret)
-		return ret;
+	return drm_ioctl_kernel(filp, hermes_kms_ioctl_acquire, &call, DRM_RENDER_ALLOW);
+}
 
-	/* Actual fields through damage_x2 precede the divergent trailing pad. */
-	memcpy(&frame32, &frame,
-	       offsetof(struct drm_hermes_kms_acquire_frame_v10_compat,
-			damage_x2) + sizeof(frame32.damage_x2));
-	/* Match the LP64 tail, including the zero hold_id and exporter. */
-	static_assert(sizeof(frame32.reserved) == sizeof(frame) -
+int hermes_kms_compat_put_frame(const struct hermes_kms_acquire_call *call)
+{
+	const struct drm_hermes_kms_acquire_frame *frame = &call->request.frame2.frame;
+	struct drm_hermes_kms_acquire_frame_v10_compat frame32;
+
+	/* Include all four damage coordinates, skipping only LP64 padding. */
+	memcpy(&frame32, frame,
+	       offsetof(struct drm_hermes_kms_acquire_frame_v10_compat, reserved));
+	static_assert(sizeof(frame32.reserved) == sizeof(*frame) -
 		      offsetof(struct drm_hermes_kms_acquire_frame, hold_id));
-	memcpy(frame32.reserved, (const u8 *)&frame +
+	memcpy(frame32.reserved, (const u8 *)frame +
 	       offsetof(struct drm_hermes_kms_acquire_frame, hold_id),
 	       sizeof(frame32.reserved));
-	if (copy_to_user(compat_ptr(arg), &frame32, sizeof(frame32))) {
-		hermes_kms_close_frame_fds(&frame);
-		return -EFAULT;
-	}
-	return 0;
+	return copy_to_user(call->arg, &frame32, sizeof(frame32)) ? -EFAULT : 0;
 }
 
 long hermes_kms_compat_ioctl(struct file *filp, unsigned int cmd,
@@ -167,6 +167,9 @@ long hermes_kms_compat_ioctl(struct file *filp, unsigned int cmd,
 		return hermes_kms_compat_get_status(filp, arg);
 	if (cmd == DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME_V10_COMPAT)
 		return hermes_kms_compat_acquire_frame(filp, arg);
+
+	if (DRM_IOCTL_NR(cmd) >= DRM_COMMAND_BASE && DRM_IOCTL_NR(cmd) < DRM_COMMAND_END)
+		return hermes_kms_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
 
 	return drm_compat_ioctl(filp, cmd, arg);
 }

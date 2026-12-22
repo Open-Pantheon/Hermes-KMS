@@ -111,6 +111,7 @@ hermes_kms_release_binding(const struct hermes_kms_binding *binding)
 void
 hermes_kms_reset_acquire_history_locked(struct hermes_kms_file *context)
 {
+	context->acquire_generation++;
 	context->last_acquire_output = NULL;
 	context->last_acquire_session_id = 0;
 	context->last_acquire_sequence = 0;
@@ -158,7 +159,8 @@ void hermes_kms_grant_locked(struct hermes_kms_output *output,
 bool hermes_kms_grant_current(struct hermes_kms_output *output,
 			      const struct hermes_kms_grant *grant)
 {
-	return atomic64_read(&output->authorization_generation) ==
+	return !READ_ONCE(output->hdev->removed) &&
+	       atomic64_read(&output->authorization_generation) ==
 		       grant->authorization_generation &&
 	       (!grant->token_generation ||
 		atomic64_read(grant->token_generation) ==
@@ -166,7 +168,7 @@ bool hermes_kms_grant_current(struct hermes_kms_output *output,
 }
 
 /*
- * Return with both locks held, in context -> output order, or -EACCES.
+ * Return with both locks held, in context -> output order, or an error.
  *
  * Every protected ioctl goes through here, and none of them has a public
  * variant: GET_STATUS is the only call with an unauthenticated path and it
@@ -187,7 +189,9 @@ hermes_kms_lock_scoped_output(struct hermes_kms_device *hdev,
 	mutex_lock(&context->lock);
 	output = hermes_kms_output_for_context(hdev, context);
 	mutex_lock(&output->state_lock);
-	if (!hermes_kms_file_has_access_locked(output, file, context)) {
+	/* Already blocked waits see revocation. New ioctls fail in DRM. */
+	if (READ_ONCE(hdev->removed) ||
+	    !hermes_kms_file_has_access_locked(output, file, context)) {
 		mutex_unlock(&output->state_lock);
 		mutex_unlock(&context->lock);
 		return -EACCES;
@@ -696,7 +700,7 @@ void hermes_kms_postclose(struct drm_device *drm, struct drm_file *file)
 		hermes_kms_track_cursor(output, NULL, false);
 		wake_up_interruptible(&output->frame_wait);
 		wake_up_interruptible(&output->connection_wait);
-		hermes_kms_hotplug_event(output);
+		hermes_kms_hotplug_event(output, false);
 		mutex_lock(&output->state_lock);
 		output->output_transitioning = false;
 		mutex_unlock(&output->state_lock);

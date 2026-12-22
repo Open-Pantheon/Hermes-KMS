@@ -501,6 +501,12 @@ every card had the same output count and existed from the start. Removal uses
 `drm_dev_unplug()` rather than `drm_dev_unregister()`: a compositor can still
 hold a card open when it goes, and unplug is what makes `drm_ioctl()` answer
 `ENODEV` instead of running against a device being torn down.
+The driver marks the card removed before revoking sessions. A control ioctl
+checks this flag under the output lock before changing ownership. Mode
+probes and hotplug notifications from output changes and owner close run
+inside a [DRM device access section](https://docs.kernel.org/gpu/drm-internals.html#c.drm_dev_enter)
+so unplug waits for them. After atomic shutdown the driver blocks timer
+rearming under the timer lock, then drains the callback outside that lock.
 
 The module holds a reference while any configfs group exists, so `rmmod` fails
 until the groups are removed. Statically configured cards and the session pool
@@ -760,6 +766,16 @@ export, latest-frame waits, and status/debug metadata.
 colour snapshot. Require `HERMES_KMS_CAP_FRAME_COLOR` before using the extended
 command; it shares authorization, synchronization, damage and retry semantics.
 See [hdr-capture.md](hdr-capture.md) for the complete colour contract.
+
+Both frame commands and `ACQUIRE_CURSOR` reserve file numbers while preparing
+the result. They use `drm_ioctl_kernel()` for the DRM permission and unplug
+checks so the driver can copy the reply before installing any files. No
+driver lock spans this copy. The driver then takes the file and output
+locks, checks the binding and session generations again and installs the
+files. A failed copy or a revoked grant releases the reservations and any
+hold created by that call. Only a successful delivery can establish a new
+baseline for incremental damage. Concurrent captures on the same DRM file
+can therefore require a full refresh.
 
 Current behavior:
 

@@ -245,14 +245,18 @@ before running a test manually.
   other outputs and cards, the session that replaces it, forged tokens, and
   claims from a uid other than the controller. It also checks what a revoked
   consumer keeps and what it loses, and removes a card while it is being
-  captured. A stress phase runs every session operation from eight threads at
-  once and checks the binding counters and descriptors afterwards;
+  captured. The `holds` phase tests read-only frame and cursor replies, checks
+  descriptor and hold counts after `EFAULT`, then retries the captures. An
+  i386 build of the test also exercises the packed UAPI v10 frame. A stress
+  phase runs every session operation from eight threads at once and checks
+  the binding counters and descriptors afterwards.
 - `scripts/vm-events-test.sh` — runs one epoll loop over two outputs through
   [`EVENTS`](events.md). It checks that each flip readies the right
   descriptor, and covers coalescing, masks, cursor, mode and colour changes.
   It also checks that revocation behind 120 unread frames, disconnection and
   public subscriptions are reported, that closing subscribed descriptors is
-  safe, and that a configfs card removed under a blocked loop wakes it;
+  safe, and that removing a configfs card with VRR active and a pending
+  vblank request wakes the blocked loop.
 - `scripts/vm-damage-test.sh` — commits frames with known damage and checks the
   regions [`GET_DAMAGE`](damage.md) returns, its limits, access and session
   isolation. It then keeps a copy of a randomly drawn screen that is updated

@@ -455,6 +455,7 @@ struct hermes_kms_output {
 	ktime_t last_vblank;
 	u32 vblank_sequence;
 	bool vblank_timer_enabled;
+	bool timer_shutdown;
 	bool vrr_enabled;
 	u64 acquire_count;
 	u64 acquire_no_frame_count;
@@ -565,6 +566,7 @@ struct hermes_kms_file {
 	unsigned int bound_slot;
 	u64 bound_token_generation;
 	atomic64_t binding_generation;
+	u64 acquire_generation;
 	struct hermes_kms_output *last_acquire_output;
 	u64 last_acquire_session_id;
 	u64 last_acquire_sequence;
@@ -673,7 +675,7 @@ void hermes_kms_postclose(struct drm_device *drm, struct drm_file *file);
 /* hermes_kms_connector.c */
 bool hermes_kms_build_output_edid(struct hermes_kms_output *output,
 				  u32 serial);
-bool hermes_kms_hotplug_event(struct hermes_kms_output *output);
+bool hermes_kms_hotplug_event(struct hermes_kms_output *output, bool reprobe);
 void hermes_kms_reprobe_modes(struct hermes_kms_output *output);
 int hermes_kms_prune_modes(struct drm_connector *connector,
 			   const struct hermes_kms_display_config *display);
@@ -696,6 +698,7 @@ void hermes_kms_track_cursor(struct hermes_kms_output *output,
 
 /* hermes_kms_vblank.c */
 void hermes_kms_flip_tick(struct hermes_kms_output *output, bool force);
+void hermes_kms_vblank_shutdown(struct hermes_kms_output *output);
 void hermes_kms_vblank_reset(struct hermes_kms_output *output, bool vrr);
 void hermes_kms_vblank_commit(struct hermes_kms_output *output, bool vrr);
 u32 hermes_kms_vblank_counter(struct drm_crtc *crtc);
@@ -771,17 +774,26 @@ int hermes_kms_ioctl_wait_frame(struct drm_device *drm, void *data,
 				struct drm_file *file);
 int hermes_kms_ioctl_wait_update(struct drm_device *drm, void *data,
 				 struct drm_file *file);
-void hermes_kms_close_frame_fds(struct drm_hermes_kms_acquire_frame *frame);
 int hermes_kms_ioctl_release_frame(struct drm_device *drm, void *data,
 				   struct drm_file *file);
-int hermes_kms_ioctl_acquire_frame(struct drm_device *drm, void *data,
-				   struct drm_file *file);
-int hermes_kms_ioctl_acquire_frame2(struct drm_device *drm, void *data,
-				    struct drm_file *file);
-int hermes_kms_ioctl_acquire_cursor(struct drm_device *drm, void *data,
-				    struct drm_file *file);
 
+/* Only exact native commands and the translated packed frame reach acquire. */
+struct hermes_kms_acquire_call {
+	void __user *arg;
+	unsigned int cmd;
+	union {
+		struct drm_hermes_kms_acquire_frame2 frame2;
+		struct drm_hermes_kms_acquire_cursor cursor;
+	} request;
 #ifdef CONFIG_COMPAT
+	bool compat_v10;
+#endif
+};
+
+long hermes_kms_ioctl(struct file *filp, unsigned int cmd, unsigned long arg);
+int hermes_kms_ioctl_acquire(struct drm_device *drm, void *data, struct drm_file *file);
+#ifdef CONFIG_COMPAT
+int hermes_kms_compat_put_frame(const struct hermes_kms_acquire_call *call);
 long hermes_kms_compat_ioctl(struct file *filp, unsigned int cmd,
 			     unsigned long arg);
 #else

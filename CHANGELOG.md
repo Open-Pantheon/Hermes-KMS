@@ -192,6 +192,13 @@ subject to change between minor releases.
 
 ### Fixed
 
+- A failed copy of a frame or cursor reply leaves no DMA-BUF or sync_file
+  descriptors open. Frame capture also releases any hold created for the
+  failed request. The driver rechecks session access before installing files.
+- Removing a live configfs card drains connector updates and prevents late
+  requests from restarting its vblank timer, including with VRR enabled.
+- Packed 32-bit clients using UAPI v10 or earlier receive the fourth damage
+  coordinate (`damage_y2`) along with the other three.
 - The GPU-pairing preload allocates only on the GPU it reported to the
   compositor. It remembers that GPU's PCI address and checks the render node
   after opening it. Before, a node renumbered in between could lead it to

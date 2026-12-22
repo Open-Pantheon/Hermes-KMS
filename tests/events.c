@@ -770,10 +770,10 @@ static void phase_mode(void)
 	close(fd1);
 }
 
-static uint32_t connector_property(uint32_t connector, const char *name)
+static uint32_t object_property(uint32_t object, uint32_t type, const char *name)
 {
 	drmModeObjectProperties *props =
-		drmModeObjectGetProperties(comp, connector, DRM_MODE_OBJECT_CONNECTOR);
+		drmModeObjectGetProperties(comp, object, type);
 	uint32_t id = 0;
 
 	if (!props)
@@ -789,14 +789,14 @@ static uint32_t connector_property(uint32_t connector, const char *name)
 	return id;
 }
 
-static int set_colorspace(uint32_t connector, uint32_t property, uint64_t value)
+static int set_property(uint32_t object, uint32_t property, uint64_t value)
 {
 	drmModeAtomicReq *req = drmModeAtomicAlloc();
 	int ret;
 
 	if (!req)
 		return -ENOMEM;
-	ret = drmModeAtomicAddProperty(req, connector, property, value) < 0 ? -EINVAL :
+	ret = drmModeAtomicAddProperty(req, object, property, value) < 0 ? -EINVAL :
 	      drmModeAtomicCommit(comp, req, 0, NULL);
 	drmModeAtomicFree(req);
 	return ret;
@@ -812,7 +812,7 @@ static void phase_color(void)
 		CHECK(false, "enable atomic: %s", strerror(errno));
 		return;
 	}
-	colorspace = connector_property(outs[0].connector, "Colorspace");
+	colorspace = object_property(outs[0].connector, DRM_MODE_OBJECT_CONNECTOR, "Colorspace");
 	if (!colorspace) {
 		CHECK(false, "the connector has a Colorspace property (load with hdr_enable=1)");
 		return;
@@ -823,7 +823,7 @@ static void phase_color(void)
 		return;
 	}
 	/* DRM_MODE_COLORIMETRY_BT2020_RGB = 9, a stable property ABI value. */
-	EXPECT(set_colorspace(outs[0].connector, colorspace, 9), 0,
+	EXPECT(set_property(outs[0].connector, colorspace, 9), 0,
 	       "switch the output to BT.2020");
 	CHECK(prio_ready(fd, 1000), "the colour change is ready");
 	got = fetched(fd);
@@ -831,7 +831,7 @@ static void phase_color(void)
 	      "and is COLOR_CHANGED with its frame (%#llx)", got);
 	EXPECT(flip(&outs[0]), 0, "flip");
 	EXPECT(fetched(fd), FRAME, "a frame in the same colour is FRAME_READY alone");
-	EXPECT(set_colorspace(outs[0].connector, colorspace, 0), 0,
+	EXPECT(set_property(outs[0].connector, colorspace, 0), 0,
 	       "switch back to the default colorimetry");
 	CHECK(prio_ready(fd, 1000), "that is ready");
 	got = fetched(fd);
@@ -1050,10 +1050,33 @@ static int write_file(const char *path, const char *value)
 	return ret;
 }
 
+static int start_vrr(struct output *o)
+{
+	struct drm_hermes_kms_identity identity = { 0 };
+	uint64_t target;
+	uint32_t vrr;
+
+	if (ioctl(o->owner, DRM_IOCTL_HERMES_KMS_GET_IDENTITY, &identity))
+		return -1;
+	o->crtc = identity.crtc_id;
+	o->connector = identity.connector_id;
+	if (drmSetMaster(comp) || make_buffers(o) || light(o) || flip(o) ||
+	    drmSetClientCap(comp, DRM_CLIENT_CAP_ATOMIC, 1))
+		return -1;
+	vrr = object_property(o->crtc, DRM_MODE_OBJECT_CRTC, "VRR_ENABLED");
+	if (!vrr || set_property(o->crtc, vrr, 1))
+		return -1;
+	/* Keep the idle timer running well past the scheduled removal. */
+	return drmCrtcQueueSequence(comp, o->crtc, DRM_CRTC_SEQUENCE_RELATIVE,
+				    600, &target, 0);
+}
+
 /* A card removed under a blocked event loop. */
 static void phase_removal(void)
 {
 	struct output card = { .index = 0, .owner = -1 };
+	struct drm_hermes_kms_acquire_frame frame = { 0 };
+	int saved_comp = comp;
 	char saved_path[sizeof(card_path)];
 	char name[32] = "";
 	struct later later;
@@ -1086,8 +1109,10 @@ static void phase_removal(void)
 	snprintf(card_path, sizeof(card_path), "/dev/dri/%s", name);
 	for (int i = 0; i < 50 && access(card_path, F_OK); i++)
 		sleep_ms(20);
+	comp = open(card_path, O_RDWR | O_CLOEXEC);
 	EXPECT(open_owner(&card), 0, "own the configfs card's output");
 	consumer_fd = consumer(&card, NULL);
+	EXPECT(start_vrr(&card), 0, "queue a future vblank on the active VRR output");
 	watcher = open(card_path, O_RDWR | O_CLOEXEC);
 	memcpy(card_path, saved_path, sizeof(card_path));
 	ep = epoll_create1(EPOLL_CLOEXEC);
@@ -1106,6 +1131,9 @@ static void phase_removal(void)
 	EXPECT(ready, 3, "removal wakes both subscriptions in the blocked event loop");
 	EXPECT(fetched(consumer_fd), -ENODEV, "FETCH after the removal fails with ENODEV");
 	EXPECT(fetched(watcher), -ENODEV, "for the public subscription too");
+	EXPECT(set_output(&card, true), -ENODEV, "cannot reconnect the removed output");
+	EXPECT(xioctl(consumer_fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame),
+	       -ENODEV, "cannot capture after unplug");
 	CHECK(prio_ready(consumer_fd, 0) && prio_ready(watcher, 0),
 	      "and the descriptors stay ready until they are closed");
 out:
@@ -1116,6 +1144,10 @@ out:
 		close(watcher);
 	if (card.owner >= 0)
 		close(card.owner);
+	/* Closing the unplugged master releases its remaining FBs and handles. */
+	if (comp >= 0)
+		close(comp);
+	comp = saved_comp;
 	rmdir(REMOVAL_GROUP);
 }
 

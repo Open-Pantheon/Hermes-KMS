@@ -232,12 +232,10 @@ static void hermes_kms_init_plane_modifiers(void)
 	hermes_kms_plane_modifiers[count] = DRM_FORMAT_MOD_INVALID;
 }
 
+/* ACQUIRE_* need to finish copying the reply before installing files. */
 static const struct drm_ioctl_desc hermes_kms_ioctls[] = {
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_RELEASE_FRAME,
 			  hermes_kms_ioctl_release_frame,
-			  DRM_RENDER_ALLOW),
-	DRM_IOCTL_DEF_DRV(HERMES_KMS_ACQUIRE_FRAME2,
-			  hermes_kms_ioctl_acquire_frame2,
 			  DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_GET_VERSION,
 			  hermes_kms_ioctl_get_version,
@@ -250,9 +248,6 @@ static const struct drm_ioctl_desc hermes_kms_ioctls[] = {
 			  DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_SET_OUTPUT,
 			  hermes_kms_ioctl_set_output,
-			  DRM_RENDER_ALLOW),
-	DRM_IOCTL_DEF_DRV(HERMES_KMS_ACQUIRE_FRAME,
-			  hermes_kms_ioctl_acquire_frame,
 			  DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_GET_IDENTITY,
 			  hermes_kms_ioctl_get_identity,
@@ -268,9 +263,6 @@ static const struct drm_ioctl_desc hermes_kms_ioctls[] = {
 			  DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_SESSION_ACCESS,
 			  hermes_kms_ioctl_session_access,
-			  DRM_RENDER_ALLOW),
-	DRM_IOCTL_DEF_DRV(HERMES_KMS_ACQUIRE_CURSOR,
-			  hermes_kms_ioctl_acquire_cursor,
 			  DRM_RENDER_ALLOW),
 	DRM_IOCTL_DEF_DRV(HERMES_KMS_WAIT_UPDATE,
 			  hermes_kms_ioctl_wait_update,
@@ -290,7 +282,7 @@ static const struct file_operations hermes_kms_fops = {
 #endif
 	.open = drm_open,
 	.release = drm_release,
-	.unlocked_ioctl = drm_ioctl,
+	.unlocked_ioctl = hermes_kms_ioctl,
 	.compat_ioctl = hermes_kms_compat_ioctl,
 	.poll = hermes_kms_poll,
 	.read = drm_read,
@@ -814,7 +806,7 @@ static void hermes_kms_remove(struct platform_device *pdev)
 	drm_atomic_helper_shutdown(&hdev->drm);
 	/* Drain a callback that raced the final disable, outside DRM locks. */
 	for (i = 0; i < hdev->output_count; i++)
-		hrtimer_cancel(&hdev->outputs[i].vblank_timer);
+		hermes_kms_vblank_shutdown(&hdev->outputs[i]);
 
 	for (i = 0; i < hdev->output_count; i++) {
 		struct hermes_kms_output *output = &hdev->outputs[i];

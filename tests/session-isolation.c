@@ -1133,6 +1133,89 @@ static int return_frame(int fd, struct drm_hermes_kms_release_frame *receipt)
 	return ioctl(fd, DRM_IOCTL_HERMES_KMS_RELEASE_FRAME, receipt);
 }
 
+/* A readable request with no writable result must leave no resources behind. */
+static void check_copy_failure(int owner, int fd, unsigned long cmd, uint64_t flags)
+{
+	struct drm_hermes_kms_metrics metrics = {0};
+	size_t size = _IOC_SIZE(cmd);
+	int before = count_fds();
+	uint64_t *request;
+
+	request = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (request == MAP_FAILED) {
+		CHECK(false, "map acquire request");
+		return;
+	}
+	/* All three requests start with the flags word. */
+	*request = flags;
+	if (mprotect(request, size, PROT_READ)) {
+		CHECK(false, "make acquire result read-only");
+	} else {
+		EXPECT_ERR(ioctl(fd, cmd, request), EFAULT, "cannot copy acquire result %#lx", cmd);
+		CHECK(before >= 0 && count_fds() == before, "failed copy installed no descriptors");
+		CHECK(!get_metrics(owner, &metrics) && !metrics.active_frame_holds,
+		      "failed copy left no active hold");
+	}
+	munmap(request, size);
+}
+
+static void check_acquire_delivery(struct card *card, int owner, int fd)
+{
+	struct drm_mode_create_dumb create = { .width = 64, .height = 64, .bpp = 32 };
+	struct drm_mode_destroy_dumb destroy = {0};
+	struct drm_hermes_kms_acquire_cursor cursor;
+	struct drm_hermes_kms_acquire_frame frame;
+	uint32_t crtc = card->pipe[0].crtc_id;
+	uint64_t flags = HERMES_KMS_FRAME_REQUEST_DMABUF | HERMES_KMS_FRAME_REQUEST_SYNC_FILE;
+
+#ifdef __i386__
+	/* Pre-v11 packed frames have the same prefix through damage_y2. */
+	unsigned long packed = DRM_IOWR(DRM_COMMAND_BASE + DRM_HERMES_KMS_ACQUIRE_FRAME,
+					unsigned char[172]);
+
+	check_copy_failure(owner, fd, packed, flags);
+	memset(&frame, 0, sizeof(frame));
+	frame.flags = flags;
+	frame.damage_y2 = UINT32_MAX;
+	if (ioctl(fd, packed, &frame)) {
+		CHECK(false, "acquire a packed v10 frame");
+	} else {
+		CHECK(frame.dma_buf_fd[0] >= 0 && frame.sync_file_fd >= 0,
+		      "packed v10 returned both files");
+		CHECK(frame.damage_y2 == 0, "packed v10 overwrote the last damage coordinate");
+		close_frame(&frame);
+	}
+#endif
+	flags |= HERMES_KMS_FRAME_REQUEST_HOLD;
+	check_copy_failure(owner, fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, flags);
+	check_copy_failure(owner, fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2, flags);
+	if (acquire_frame(fd, &frame)) {
+		CHECK(false, "acquire again after a failed copy");
+	} else {
+		CHECK(!(frame.flags & HERMES_KMS_FRAME_DAMAGE_VALID),
+		      "failed delivery does not advance damage history");
+		close_frame(&frame);
+	}
+
+	if (drmIoctl(card->comp, DRM_IOCTL_MODE_CREATE_DUMB, &create)) {
+		CHECK(false, "create cursor buffer");
+		return;
+	}
+	destroy.handle = create.handle;
+	EXPECT_OK(drmModeSetCursor(card->comp, crtc, create.handle, 64, 64), "show cursor");
+	check_copy_failure(owner, fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR,
+			   HERMES_KMS_CURSOR_REQUEST_DMABUF | HERMES_KMS_CURSOR_REQUEST_SYNC_FILE);
+	if (acquire_cursor(fd, &cursor)) {
+		CHECK(false, "capture cursor after a failed copy");
+	} else {
+		CHECK(cursor.dma_buf_fd[0] >= 0 && cursor.sync_file_fd >= 0,
+		      "cursor capture returned both files");
+		close_cursor(&cursor);
+	}
+	EXPECT_OK(drmModeSetCursor(card->comp, crtc, 0, 0, 0), "hide cursor");
+	drmIoctl(card->comp, DRM_IOCTL_MODE_DESTROY_DUMB, &destroy);
+}
+
 static void phase_holds(void)
 {
 	struct card *card = &cards[0];
@@ -1154,6 +1237,7 @@ static void phase_holds(void)
 	      (caps.flags & HERMES_KMS_CAP_RELEASE_FRAME), "bounded retention advertised");
 	EXPECT_ERR(ioctl(c, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &bad), EINVAL,
 		   "metadata alone cannot hold a buffer");
+	check_acquire_delivery(card, owner, c);
 	int readers[HERMES_KMS_MAX_FRAME_HOLDS];
 	unsigned int n = 0;
 

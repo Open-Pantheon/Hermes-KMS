@@ -97,22 +97,34 @@ static void hermes_kms_refresh_connector_status(struct hermes_kms_output *output
  * unless hotplug_events is off. Callers hold neither the output's state_lock
  * nor mode_config.mutex.
  */
-bool hermes_kms_hotplug_event(struct hermes_kms_output *output)
+bool hermes_kms_hotplug_event(struct hermes_kms_output *output, bool reprobe)
 {
 	struct drm_device *drm = &output->hdev->drm;
+	bool sent = false;
+	int idx;
 
+	/* Unplug must drain both the connector probe and the notification. */
+	if (!drm_dev_enter(drm, &idx))
+		return false;
+	if (READ_ONCE(output->hdev->removed))
+		goto out;
+	if (reprobe)
+		hermes_kms_reprobe_modes(output);
 	hermes_kms_refresh_connector_status(output);
 	trace_output_hotplug(output, hermes_kms_hotplug_events);
 
 	if (!hermes_kms_hotplug_events)
-		return false;
+		goto out;
 
 	mutex_lock(&output->state_lock);
 	output->hotplug_event_count++;
 	mutex_unlock(&output->state_lock);
 
 	drm_kms_helper_hotplug_event(drm);
-	return true;
+	sent = true;
+out:
+	drm_dev_exit(idx);
+	return sent;
 }
 
 /*

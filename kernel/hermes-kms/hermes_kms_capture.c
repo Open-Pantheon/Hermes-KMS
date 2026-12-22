@@ -373,6 +373,11 @@ struct hermes_kms_fd_batch {
 	struct file *file[HERMES_KMS_FD_BATCH_MAX];
 	int fd[HERMES_KMS_FD_BATCH_MAX];
 	unsigned int count;
+	struct hermes_kms_output *output;
+	struct hermes_kms_grant grant;
+	u64 binding_generation;
+	u64 acquire_generation;
+	u64 session_id;
 };
 
 /*
@@ -429,23 +434,6 @@ static void hermes_kms_init_invalid_frame_fds(struct drm_hermes_kms_acquire_fram
 		frame->dma_buf_fd[i] = -1;
 
 	frame->sync_file_fd = -1;
-}
-
-void hermes_kms_close_frame_fds(struct drm_hermes_kms_acquire_frame *frame)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(frame->dma_buf_fd); i++) {
-		if (frame->dma_buf_fd[i] >= 0) {
-			close_fd(frame->dma_buf_fd[i]);
-			frame->dma_buf_fd[i] = -1;
-		}
-	}
-
-	if (frame->sync_file_fd >= 0) {
-		close_fd(frame->sync_file_fd);
-		frame->sync_file_fd = -1;
-	}
 }
 
 /*
@@ -911,7 +899,6 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	struct drm_hermes_kms_acquire_frame *frame = data;
 	struct drm_framebuffer *fb;
 	u64 requested_flags = frame->flags;
-	struct hermes_kms_grant grant;
 	u64 framebuffer_generation;
 	u64 sequence;
 	u64 session_id;
@@ -969,7 +956,9 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	fb = output->framebuffer;
 	drm_framebuffer_get(fb);
 	framebuffer_generation = output->framebuffer_generation;
-	hermes_kms_grant_locked(output, file, context, &grant);
+	batch->output = output;
+	batch->binding_generation = atomic64_read(&context->binding_generation);
+	hermes_kms_grant_locked(output, file, context, &batch->grant);
 	sequence = atomic64_read(&output->frame_sequence);
 	session_id = output->session_id;
 	owner_file = output->owner_file;
@@ -1034,7 +1023,7 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	if (requested_flags & HERMES_KMS_FRAME_REQUEST_DMABUF) {
 		ret = hermes_kms_export_frame_dmabufs(output, fb,
 						     framebuffer_generation,
-						     &grant,
+						     &batch->grant,
 						     sequence,
 						     frame, batch);
 		mutex_lock(&output->state_lock);
@@ -1055,7 +1044,7 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	if (requested_flags & HERMES_KMS_FRAME_REQUEST_SYNC_FILE) {
 		ret = hermes_kms_export_sync_file(
 			output, fb, framebuffer_generation,
-			&grant, false, sequence, 0,
+			&batch->grant, false, sequence, 0,
 			frame->timestamp_ns,
 			&frame->sync_file_fd, batch);
 		mutex_lock(&output->state_lock);
@@ -1072,55 +1061,16 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	if (!ret && (requested_flags & HERMES_KMS_FRAME_REQUEST_HOLD))
 		ret = hermes_kms_hold_frame(output, file, context, frame);
 	if (!ret) {
-		context->last_acquire_output = output;
-		context->last_acquire_session_id = session_id;
-		context->last_acquire_sequence = sequence;
+		/* An overlapping acquire cannot rely on an undelivered frame. */
+		hermes_kms_reset_acquire_history_locked(context);
+		batch->acquire_generation = context->acquire_generation;
+		batch->session_id = session_id;
 	}
 
 out_put_fb:
-	trace_frame_acquire(output, sequence, ktime_get_ns() - frame->timestamp_ns,
-			    requested_flags, frame->hold_id, ret);
 	drm_framebuffer_put(fb);
 	mutex_unlock(&context->lock);
 	return ret;
-}
-
-/* Install the frame's descriptors only if the whole acquire succeeded. */
-static int hermes_kms_acquire_frame(struct drm_device *drm, void *data,
-				  struct drm_file *file,
-				  struct drm_hermes_kms_frame_color *color)
-{
-	struct drm_hermes_kms_acquire_frame *frame = data;
-	struct hermes_kms_fd_batch batch = { };
-	int ret;
-
-	ret = hermes_kms_acquire_frame_core(drm, data, file, color, &batch);
-	if (ret) {
-		hermes_kms_fd_batch_abort(&batch);
-		hermes_kms_init_invalid_frame_fds(frame);
-		frame->flags &= ~(HERMES_KMS_FRAME_DMABUF_VALID |
-				  HERMES_KMS_FRAME_SYNC_FILE_VALID);
-	} else {
-		hermes_kms_fd_batch_commit(&batch);
-	}
-	return ret;
-}
-
-int hermes_kms_ioctl_acquire_frame(struct drm_device *drm, void *data,
-				   struct drm_file *file)
-{
-	return hermes_kms_acquire_frame(drm, data, file, NULL);
-}
-
-int hermes_kms_ioctl_acquire_frame2(struct drm_device *drm, void *data,
-				    struct drm_file *file)
-{
-	struct drm_hermes_kms_acquire_frame2 *request = data;
-
-	if (memchr_inv(&request->color, 0, sizeof(request->color)))
-		return -EINVAL;
-	return hermes_kms_acquire_frame(drm, &request->frame, file,
-				      &request->color);
 }
 
 static void hermes_kms_init_invalid_cursor_fds(
@@ -1193,7 +1143,6 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 	struct drm_hermes_kms_acquire_cursor *cursor = data;
 	struct drm_framebuffer *fb = NULL;
 	u64 requested_flags = cursor->flags;
-	struct hermes_kms_grant grant = { 0 };
 	u64 cursor_generation = 0;
 	int ret;
 
@@ -1236,11 +1185,13 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 		cursor->flags |= HERMES_KMS_CURSOR_HOTSPOT_VALID;
 	if (output->cursor_visible)
 		cursor->flags |= HERMES_KMS_CURSOR_VISIBLE;
+	batch->output = output;
+	batch->binding_generation = atomic64_read(&context->binding_generation);
+	hermes_kms_grant_locked(output, file, context, &batch->grant);
 	if (output->cursor_framebuffer) {
 		fb = output->cursor_framebuffer;
 		drm_framebuffer_get(fb);
 		cursor_generation = output->cursor_generation;
-		hermes_kms_grant_locked(output, file, context, &grant);
 		cursor->flags |= HERMES_KMS_CURSOR_BUFFER_VALID;
 		cursor->modifier = output->cursor_modifier;
 		cursor->framebuffer_id = output->cursor_framebuffer_id;
@@ -1260,7 +1211,7 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 
 	if (requested_flags & HERMES_KMS_CURSOR_REQUEST_DMABUF) {
 		ret = hermes_kms_export_cursor_dmabufs(
-			output, fb, cursor_generation, &grant,
+			output, fb, cursor_generation, &batch->grant,
 			cursor->sequence, cursor->image_sequence,
 			cursor, batch);
 		mutex_lock(&output->state_lock);
@@ -1275,7 +1226,7 @@ static int hermes_kms_acquire_cursor_core(struct drm_device *drm, void *data,
 	}
 	if (requested_flags & HERMES_KMS_CURSOR_REQUEST_SYNC_FILE) {
 		ret = hermes_kms_export_sync_file(
-			output, fb, cursor_generation, &grant,
+			output, fb, cursor_generation, &batch->grant,
 			true, cursor->sequence, cursor->image_sequence,
 			cursor->timestamp_ns, &cursor->sync_file_fd, batch);
 		mutex_lock(&output->state_lock);
@@ -1297,22 +1248,121 @@ out_unlock_context:
 	return ret;
 }
 
-/* Install the cursor's descriptors only if the whole acquire succeeded. */
-int hermes_kms_ioctl_acquire_cursor(struct drm_device *drm, void *data,
-				    struct drm_file *file)
+static int hermes_kms_copy_acquire_result(const struct hermes_kms_acquire_call *call)
 {
-	struct drm_hermes_kms_acquire_cursor *cursor = data;
-	struct hermes_kms_fd_batch batch = { };
+#ifdef CONFIG_COMPAT
+	if (call->compat_v10)
+		return hermes_kms_compat_put_frame(call);
+#endif
+	return copy_to_user(call->arg, &call->request, _IOC_SIZE(call->cmd)) ? -EFAULT : 0;
+}
+
+/*
+ * Never hold driver locks across a user fault. Recheck the original grant
+ * under the session locks before publishing files. A failed copy may have
+ * left a partial reply, but no descriptor in it has ever been installed.
+ */
+static int hermes_kms_finish_acquire(struct hermes_kms_file *context,
+				     struct hermes_kms_fd_batch *batch,
+				     const struct hermes_kms_acquire_call *call)
+{
+	const struct drm_hermes_kms_acquire_frame *frame = &call->request.frame2.frame;
+	struct hermes_kms_output *output = batch->output;
+	bool is_frame = call->cmd != DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR;
 	int ret;
 
-	ret = hermes_kms_acquire_cursor_core(drm, data, file, &batch);
+	ret = hermes_kms_copy_acquire_result(call);
+	mutex_lock(&context->lock);
+	mutex_lock(&output->state_lock);
+	if (!ret && (atomic64_read(&context->binding_generation) != batch->binding_generation ||
+		     !hermes_kms_grant_current(output, &batch->grant)))
+		ret = -EACCES;
 	if (ret) {
-		hermes_kms_fd_batch_abort(&batch);
+		if (is_frame && frame->hold_id && frame->hold_id == context->hold.id)
+			hermes_kms_drop_hold(context);
+	} else {
+		if (is_frame && context->acquire_generation == batch->acquire_generation) {
+			context->last_acquire_output = output;
+			context->last_acquire_session_id = batch->session_id;
+			context->last_acquire_sequence = frame->sequence;
+		}
+		hermes_kms_fd_batch_commit(batch);
+	}
+	hermes_kms_unlock_scoped_output(context, output);
+	return ret;
+}
+
+int hermes_kms_ioctl_acquire(struct drm_device *drm, void *data, struct drm_file *file)
+{
+	struct hermes_kms_acquire_call *call = data;
+	struct drm_hermes_kms_acquire_frame2 *req = &call->request.frame2;
+	struct drm_hermes_kms_acquire_cursor *cursor = &call->request.cursor;
+	struct hermes_kms_fd_batch batch = { };
+	struct drm_hermes_kms_frame_color *color = NULL;
+	bool is_cursor = call->cmd == DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR;
+	u64 flags = is_cursor ? cursor->flags : req->frame.flags;
+	int ret;
+
+	if (is_cursor) {
+		ret = hermes_kms_acquire_cursor_core(drm, cursor, file, &batch);
+	} else {
+		if (call->cmd == DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2) {
+			if (memchr_inv(&req->color, 0, sizeof(req->color)))
+				return -EINVAL;
+			color = &req->color;
+		}
+		ret = hermes_kms_acquire_frame_core(drm, &req->frame, file, color, &batch);
+	}
+	if (!ret)
+		ret = hermes_kms_finish_acquire(file->driver_priv, &batch, call);
+	if (!is_cursor && batch.output)
+		trace_frame_acquire(batch.output, req->frame.sequence,
+				    ktime_get_ns() - req->frame.timestamp_ns,
+				    flags, req->frame.hold_id, ret);
+	if (!ret)
+		return 0;
+
+	hermes_kms_fd_batch_abort(&batch);
+	if (ret == -EFAULT)
+		return ret;
+
+	/* Preserve the invalid-fd reply even for revocation during copy. */
+	if (is_cursor) {
 		hermes_kms_init_invalid_cursor_fds(cursor);
 		cursor->flags &= ~(HERMES_KMS_CURSOR_DMABUF_VALID |
 				   HERMES_KMS_CURSOR_SYNC_FILE_VALID);
 	} else {
-		hermes_kms_fd_batch_commit(&batch);
+		hermes_kms_init_invalid_frame_fds(&req->frame);
+		req->frame.hold_id = 0;
+		req->frame.flags &= ~(HERMES_KMS_FRAME_DMABUF_VALID |
+				      HERMES_KMS_FRAME_SYNC_FILE_VALID |
+				      HERMES_KMS_FRAME_HELD);
 	}
-	return ret;
+	return hermes_kms_copy_acquire_result(call) ?: ret;
+}
+
+/*
+ * drm_ioctl() copies results after its handler returns. Only these three
+ * fixed layouts need an earlier copy. Keep DRM permission and unplug checks.
+ */
+long hermes_kms_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct hermes_kms_acquire_call call;
+
+	switch (cmd) {
+	case DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME:
+	case DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2:
+	case DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR:
+		break;
+	default:
+		return drm_ioctl(filp, cmd, arg);
+	}
+
+	call = (struct hermes_kms_acquire_call) {
+		.arg = (void __user *)arg,
+		.cmd = cmd,
+	};
+	if (copy_from_user(&call.request, call.arg, _IOC_SIZE(cmd)))
+		return -EFAULT;
+	return drm_ioctl_kernel(filp, hermes_kms_ioctl_acquire, &call, DRM_RENDER_ALLOW);
 }
