@@ -120,13 +120,13 @@ The driver does not render or convert pixels and reports the fourcc verbatim thr
 `ACQUIRE_FRAME`, so the list only has to cover what a compositor might compose
 into and an encoder might import.
 
-The primary image is opaque even in ARGB formats. On Linux 7.3 and later
-the primary advertises only `None` for `pixel blend mode`. The
-[older DRM helper](https://github.com/torvalds/linux/blob/v7.2/drivers/gpu/drm/drm_blend.c#L583)
-requires a pre-multiplied default, so the primary omits this property on
-older kernels. The cursor advertises only `Pre-multiplied` on all supported
-kernels. These properties describe how to compose the planes. Exported
-DMA-BUF pixels are unchanged.
+The primary image is opaque even in ARGB formats. Its `pixel blend mode`
+offers `None` and `Pre-multiplied`, which give the same picture because only
+black is behind it. Offering `None` alone fails clients that set
+`Pre-multiplied` wherever the property exists, as IGT 2.6 does, and the
+[DRM helper before 7.3](https://github.com/torvalds/linux/blob/v7.2/drivers/gpu/drm/drm_blend.c#L583)
+refuses it. The cursor offers only `Pre-multiplied`. These properties describe
+how to compose the planes. Exported DMA-BUF pixels are unchanged.
 
 The ten-bit entries allow higher-precision wide-gamut and HDR scanout.
 With automatic depth, the synthetic EDID advertises ten bits per primary

@@ -205,16 +205,17 @@ int hermes_kms_planes_init(struct hermes_kms_output *output)
 	drm_plane_helper_add(&output->primary,
 			     &hermes_kms_plane_helper_funcs);
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
 	/*
-	 * The base image is opaque, even in ARGB buffers. Older DRM helpers
-	 * require Pre-multiplied in every mask and force it as the default.
+	 * The base image is opaque, even in ARGB buffers. Nothing but black is
+	 * behind it, so ignoring alpha and pre-multiplied alpha give the same
+	 * picture. Offer both: clients expect Pre-multiplied in this property,
+	 * and DRM helpers before 7.3 require it.
 	 */
 	ret = drm_plane_create_blend_mode_property(&output->primary,
-						   BIT(DRM_MODE_BLEND_PIXEL_NONE));
+						   BIT(DRM_MODE_BLEND_PIXEL_NONE) |
+						   BIT(DRM_MODE_BLEND_PREMULTI));
 	if (ret)
 		return ret;
-#endif
 
 	/*
 	 * Advertise FB_DAMAGE_CLIPS so the compositor can tell us which region

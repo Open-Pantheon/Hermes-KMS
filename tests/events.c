@@ -802,7 +802,8 @@ static int set_property(uint32_t object, uint32_t property, uint64_t value)
 	return ret;
 }
 
-static void check_blend_mode(uint32_t plane, const char *name, bool optional)
+/* Exactly the modes in `names`, a comma after each, in any order. */
+static void check_blend_modes(uint32_t plane, const char *names)
 {
 	drmModeObjectProperties *props = drmModeObjectGetProperties(comp, plane,
 								    DRM_MODE_OBJECT_PLANE);
@@ -816,16 +817,25 @@ static void check_blend_mode(uint32_t plane, const char *name, bool optional)
 		drmModePropertyRes *p = drmModeGetProperty(comp, props->props[i]);
 
 		if (p && !strcmp(p->name, "pixel blend mode")) {
+			size_t length = 0;
+			bool current = false;
+
 			found = true;
-			CHECK(p->count_enums == 1 && !strcmp(p->enums[0].name, name) &&
-			      p->enums[0].value == props->prop_values[i],
-			      "plane %u uses only %s blending", plane, name);
+			for (int j = 0; j < p->count_enums; j++) {
+				char name[DRM_PROP_NAME_LEN + 1];
+
+				snprintf(name, sizeof(name), "%.*s,", DRM_PROP_NAME_LEN - 1,
+					 p->enums[j].name);
+				length += strstr(names, name) ? strlen(name) : 1000;
+				current |= p->enums[j].value == props->prop_values[i];
+			}
+			CHECK(length == strlen(names) && current,
+			      "plane %u offers these blend modes: %s", plane, names);
 		}
 		drmModeFreeProperty(p);
 	}
 	drmModeFreeObjectProperties(props);
-	if (!optional)
-		CHECK(found, "plane %u advertises its blend mode", plane);
+	CHECK(found, "plane %u advertises its blend modes", plane);
 }
 
 /* DPMS retains the KMS configuration while the CRTC stops scanning out. */
@@ -900,9 +910,8 @@ static void phase_color(void)
 		return;
 	}
 	EXPECT(xioctl(comp, DRM_IOCTL_HERMES_KMS_GET_IDENTITY, &id), 0, "read plane ids");
-	/* Older DRM helpers cannot advertise only None on the primary plane. */
-	check_blend_mode(id.plane_id, "None", true);
-	check_blend_mode(id.cursor_plane_id, "Pre-multiplied", false);
+	check_blend_modes(id.plane_id, "None,Pre-multiplied,");
+	check_blend_modes(id.cursor_plane_id, "Pre-multiplied,");
 	colorspace = object_property(outs[0].connector, DRM_MODE_OBJECT_CONNECTOR, "Colorspace");
 	if (!colorspace) {
 		CHECK(false, "the connector has a Colorspace property (load with hdr_enable=1)");
