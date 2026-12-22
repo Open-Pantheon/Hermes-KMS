@@ -51,6 +51,8 @@ static int hermes_kms_stats_show(struct seq_file *m, void *data)
 			   DIV_ROUND_CLOSEST(output->requested_refresh_millihz, 1000));
 		seq_printf(m, "requested_refresh_millihz: %u\n",
 			   output->requested_refresh_millihz);
+		seq_printf(m, "vrr_enabled:           %d\n",
+			   READ_ONCE(output->vrr_enabled));
 		seq_printf(m, "vblank_period_ns:      %d\n",
 			   READ_ONCE(drm->vblank[drm_crtc_index(&output->crtc)].framedur_ns));
 		seq_printf(m, "vblank_count:          %llu\n",

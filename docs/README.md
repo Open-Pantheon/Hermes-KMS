@@ -32,8 +32,8 @@
 ## Features
 
 - out-of-tree kernel module: `hermes_kms.ko`;
-- explicit CRTC/encoder/plane modeset with a software vblank timer, so the
-  compositor composes the virtual output at its full refresh (60/120/144 Hz);
+- independent fixed and [variable refresh](driver-design.md#variable-refresh-rate)
+  on each virtual output, controlled by the compositor through DRM;
 - cursor plane so the compositor offloads pointer motion, plus a separately
   sequenced cursor-capture stream for consumers that composite it themselves;
 - damage tracking (`FB_DAMAGE_CLIPS`) forwarded to the capture consumer via

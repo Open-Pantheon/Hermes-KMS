@@ -480,6 +480,191 @@ static void test_own_events(unsigned int rounds)
 		       rounds * 3);
 }
 
+/* --- Adaptive refresh ----------------------------------------------------- */
+
+static uint64_t prop_value(uint32_t object, uint32_t type, uint32_t id)
+{
+	drmModeObjectProperties *props = drmModeObjectGetProperties(t.fd, object, type);
+	uint64_t value = UINT64_MAX;
+
+	for (uint32_t i = 0; props && i < props->count_props; i++)
+		if (props->props[i] == id)
+			value = props->prop_values[i];
+	drmModeFreeObjectProperties(props);
+	return value;
+}
+
+static bool set_vrr(uint32_t prop, bool enabled)
+{
+	drmModeAtomicReq *req = drmModeAtomicAlloc();
+	struct event event = { 0 };
+	int ret = req ? drmModeAtomicAddProperty(req, t.crtc, prop, enabled) : -1;
+
+	if (ret >= 0)
+		ret = drmModeAtomicCommit(t.fd, req, DRM_MODE_PAGE_FLIP_EVENT |
+					 DRM_MODE_ATOMIC_NONBLOCK, &event);
+	drmModeAtomicFree(req);
+	if (ret || !wait_event(&event, 1000) || event.count != 1 ||
+	    prop_value(t.crtc, DRM_MODE_OBJECT_CRTC, prop) != enabled) {
+		FAIL("setting VRR_ENABLED=%u without a modeset", enabled);
+		return false;
+	}
+	return true;
+}
+
+static void check_idle_heartbeat(bool vrr, uint64_t period)
+{
+	drmVBlank wait = { .request = { .type = DRM_VBLANK_RELATIVE, .sequence = 3 } };
+	uint64_t sequence, start;
+	int64_t elapsed;
+
+	if (drmCrtcGetSequence(t.fd, t.crtc, &sequence, &start) || drmWaitVBlank(t.fd, &wait)) {
+		FAIL("idle vblank wait: %s", strerror(errno));
+		return;
+	}
+	elapsed = wait.reply.tval_sec * 1000000000LL + wait.reply.tval_usec * 1000LL - start;
+	printf("idle VRR=%d: three vblanks in %.3f ms\n", vrr, elapsed / 1e6);
+	if (wait.reply.sequence < sequence + 3 ||
+	    (vrr && elapsed < 99000000) ||
+	    (!vrr && llabs(elapsed - (int64_t)(period * (wait.reply.sequence - sequence))) > 2000))
+		FAIL("unexpected idle pacing, VRR=%d", vrr);
+}
+
+static void test_vrr(void)
+{
+	uint32_t capable = property(t.connector, DRM_MODE_OBJECT_CONNECTOR, "vrr_capable");
+	uint32_t enabled = property(t.crtc, DRM_MODE_OBJECT_CRTC, "VRR_ENABLED");
+	uint64_t period = period_of(&t.slow), target;
+	struct event prev, event, ahead = { 0 };
+	struct drm_hermes_kms_acquire_frame held;
+	unsigned int stretched = 0;
+	uint64_t frame_seq = 0, lead[2] = { 0 }, intervals[2] = { 0 };
+	int before = failures;
+
+	if (!capable || !enabled ||
+	    prop_value(t.connector, DRM_MODE_OBJECT_CONNECTOR, capable) != 1 ||
+	    prop_value(t.crtc, DRM_MODE_OBJECT_CRTC, enabled) != 0) {
+		FAIL("missing VRR support or unexpected initial state");
+		return;
+	}
+	if (set_mode(&t.slow)) {
+		FAIL("VRR initial modeset");
+		return;
+	}
+	if (!set_vrr(enabled, true))
+		return;
+	check_idle_heartbeat(true, period);
+
+	/* Idle delivery also tests a sequence request without a new frame. */
+	if (drmCrtcQueueSequence(t.fd, t.crtc, DRM_CRTC_SEQUENCE_RELATIVE,
+				 3, &target, (uintptr_t)&ahead) || !wait_event(&ahead, 1000)) {
+		FAIL("VRR idle sequence wait timed out");
+		return;
+	}
+	if (ahead.count != 1 || ahead.sequence != target)
+		FAIL("idle VRR skipped a sequence");
+	if (flip(&prev) || !wait_event(&prev, 1000)) {
+		FAIL("VRR first flip");
+		return;
+	}
+	for (unsigned int i = 0; i < 16; i++) {
+		/* Alternate early flips and flips between two fixed slots. */
+		if (i & 1)
+			sleep_us(22000 + random_below(3000));
+		if (flip(&event) || !wait_event(&event, 1000)) {
+			FAIL("VRR flip %u", i);
+			return;
+		}
+		uint64_t delta = event.ns - prev.ns;
+		struct drm_hermes_kms_acquire_frame frame = { 0 };
+
+		if (ioctl(t.fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame) ||
+		    frame.framebuffer_id != t.fb[t.front] ||
+		    (i && frame.sequence != frame_seq + 1) ||
+		    !frame.timestamp_ns || frame.timestamp_ns > event.ns + 1000) {
+			FAIL("VRR capture sequence, framebuffer or timestamp at flip %u", i);
+			return;
+		}
+		frame_seq = frame.sequence;
+		intervals[i & 1] += delta;
+		if (event.ns > frame.timestamp_ns)
+			lead[i & 1] += event.ns - frame.timestamp_ns;
+		if (event.count != 1 || delta + 1000 < period)
+			FAIL("VRR flip %u: count=%u interval=%" PRIu64, i, event.count, delta);
+		if ((i & 1) && delta >= 21000000 && delta < 31000000) {
+			stretched++;
+			if (event.sequence != prev.sequence + 1)
+				FAIL("VRR inserted a phantom refresh during a stretch");
+		}
+		prev = event;
+	}
+	printf("VRR early/late averages: intervals %.3f/%.3f ms, capture lead %.3f/%.3f ms\n",
+	       intervals[0] / 8e6, intervals[1] / 8e6, lead[0] / 8e6, lead[1] / 8e6);
+	if (stretched < 6)
+		FAIL("VRR only presented %u/8 late frames between fixed slots", stretched);
+
+	/* Retention must still expire after one extra mode period. */
+	if (!hold_frame(&held))
+		return;
+	if (flip(&event) || !wait_event(&event, 1000)) {
+		FAIL("VRR retained flip stalled");
+		return;
+	}
+	struct drm_hermes_kms_release_frame release = {
+		.sequence = held.sequence, .hold_id = held.hold_id,
+	};
+	if (ioctl(t.fd, DRM_IOCTL_HERMES_KMS_RELEASE_FRAME, &release) ||
+	    !(release.result_flags & HERMES_KMS_RELEASE_FRAME_EXPIRED) ||
+	    event.count != 1 || event.sequence < prev.sequence + 2 ||
+	    event.ns - prev.ns + 1000 < 2 * period)
+		FAIL("VRR retained flip finished too early or lost its hold");
+
+	/* A modeset must change the minimum period while keeping VRR selected. */
+	if (set_mode(&t.fast)) {
+		FAIL("VRR refresh change");
+		return;
+	}
+	if (!set_vrr(enabled, true))
+		return;
+	unsigned int fast = 0;
+	for (unsigned int i = 0; i < 9; i++) {
+		if (flip(&event) || !wait_event(&event, 1000)) {
+			FAIL("VRR 144 Hz flip stalled");
+			return;
+		}
+		if (i && event.ns - prev.ns + 1000 < period_of(&t.fast))
+			FAIL("VRR exceeded the new mode rate");
+		if (i && event.ns - prev.ns < 10000000)
+			fast++;
+		prev = event;
+	}
+	if (fast < 6)
+		FAIL("VRR did not reach 144 Hz after the mode change");
+	ahead = (struct event){ 0 };
+	if (drmCrtcQueueSequence(t.fd, t.crtc, DRM_CRTC_SEQUENCE_RELATIVE,
+				 FAR_AHEAD, &target, (uintptr_t)&ahead) ||
+	    flip(&event) || set_mode(NULL) || !wait_event(&event, 1000) ||
+	    !wait_event(&ahead, 1000)) {
+		FAIL("VRR disable lost pending events");
+		return;
+	}
+	wait_event(NULL, 50);
+	if (event.count != 1 || ahead.count != 1)
+		FAIL("VRR disable duplicated an event");
+
+	if (set_mode(&t.slow)) {
+		FAIL("VRR re-enable");
+		return;
+	}
+	if (!set_vrr(enabled, true) || !set_vrr(enabled, false))
+		return;
+	check_idle_heartbeat(false, period);
+	check_rate("fixed 60 Hz after VRR", &t.slow);
+	if (failures == before)
+		printf("ok: VRR %u/8 stretched flips, idle sequence, retention, mode, off/on, fixed\n",
+		       stretched);
+}
+
 int main(int argc, char **argv)
 {
 	unsigned int rounds = argc > 1 ? (unsigned int)strtoul(argv[1], NULL, 10) : 24;
@@ -487,6 +672,7 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (!rounds || set_up())
 		return 2;
+	test_vrr();
 	for (int transition = 0; transition < TRANSITIONS; transition++) {
 		test_transition(transition, rounds, false, false);
 		test_transition(transition, rounds, true, false);

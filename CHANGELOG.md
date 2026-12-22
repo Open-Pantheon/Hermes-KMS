@@ -28,6 +28,9 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- [Variable refresh rate](docs/driver-design.md#variable-refresh-rate) on
+  virtual outputs. The compositor can switch each CRTC between fixed and
+  adaptive pacing with `VRR_ENABLED`. Fixed refresh remains the default.
 - [Per-format scanout modifiers](docs/configfs.md#per-format-scanout-modifiers)
   on configfs cards. The paired KWin probe can generate a candidate list
   from verified GBM, EGL, PRIME and pixel results.

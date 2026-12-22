@@ -687,16 +687,15 @@ static int hermes_kms_probe(struct platform_device *pdev)
 		atomic64_set(&output->cursor_sequence, 0);
 		atomic64_set(&output->vblank_count, 0);
 		atomic64_set(&output->vblank_overrun_count, 0);
-#if !HERMES_KMS_HAVE_DRM_VBLANK_TIMER
+		spin_lock_init(&output->timer_lock);
 #if HERMES_KMS_HAVE_HRTIMER_SETUP
 		hrtimer_setup(&output->vblank_timer,
 			      hermes_kms_vblank_timer, CLOCK_MONOTONIC,
-			      HRTIMER_MODE_REL);
+			      HRTIMER_MODE_ABS);
 #else
 		hrtimer_init(&output->vblank_timer, CLOCK_MONOTONIC,
-			     HRTIMER_MODE_REL);
+			     HRTIMER_MODE_ABS);
 		output->vblank_timer.function = hermes_kms_vblank_timer;
-#endif
 #endif
 		ratelimit_state_init(&output->output_change_ratelimit,
 				     HERMES_KMS_OUTPUT_CHANGE_INTERVAL,
@@ -813,13 +812,9 @@ static void hermes_kms_remove(struct platform_device *pdev)
 	atomic_dec(&hermes_kms_live_devices);
 	drm_dev_unplug(&hdev->drm);
 	drm_atomic_helper_shutdown(&hdev->drm);
-#if !HERMES_KMS_HAVE_DRM_VBLANK_TIMER
-	/* Device removal may race the final callback after try_to_cancel(). */
-	for (i = 0; i < hdev->output_count; i++) {
-		WRITE_ONCE(hdev->outputs[i].vblank_timer_enabled, false);
+	/* Drain a callback that raced the final disable, outside DRM locks. */
+	for (i = 0; i < hdev->output_count; i++)
 		hrtimer_cancel(&hdev->outputs[i].vblank_timer);
-	}
-#endif
 
 	for (i = 0; i < hdev->output_count; i++) {
 		struct hermes_kms_output *output = &hdev->outputs[i];

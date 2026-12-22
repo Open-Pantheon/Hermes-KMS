@@ -474,7 +474,7 @@ O [Vibeshine](https://github.com/Nonary/libvirtualdisplay/blob/77d461d2fc842e62b
 
 A 60 Hz, se o último VBlank ocorreu em 0 ms, um flip que chega em 5 ms precisa aguardar até 16,67 ms. Em um cenário separado, um flip que chega em 21 ms pode ser atendido em 21 ms, enquanto a próxima janela periódica seria em 33,33 ms. Esse cálculo indica uma oportunidade de reduzir espera. O teste só cobre o prazo matemático.
 
-Antes de anunciar VRR no Hermes, verificar um evento por flip, timestamps monotônicos, esperas DRM sem novos frames, cancelamento ao desligar a saída e retorno ao timer periódico. Medir também o efeito sobre o instante de captura, pois o Hermes publica o frame em `atomic_flush`, antes da conclusão do flip.
+O Hermes agora oferece [VRR por CRTC](driver-design.md#variable-refresh-rate). O teste em VM verifica um evento por flip, timestamps monotônicos, esperas DRM sem novos frames, desligamento e retorno à frequência fixa. Em Linux 7.3.9, no modo de 60 Hz, os oito flips antecipados tiveram intervalo médio de 16,68 ms. Os oito enviados após uma espera de 22 a 25 ms tiveram média de 23,89 ms. A publicação para captura em `atomic_flush` antecedeu o evento em 16,64 ms e 0,006 ms em média, respectivamente. Essa diferença mede o tempo entre dois pontos do driver e não inclui renderização, codificação ou rede.
 
 ### 4.7. Damage tracking avançado
 
@@ -976,7 +976,7 @@ P0 indica prioridade crítica, P1 alta, P2 média e P3 de longo prazo.
 - [x] **P2** — Expandir damage tracking. O [`GET_DAMAGE`](damage.md) devolve até 16 regiões e cobre frames perdidos.
 - [x] **P2** — Investigar cache de aquisições. O [cache de exportação](#48-buffer-cache-e-reutilização-de-descritores) foi ampliado e medido. Evitar o reenvio de descritores permanece uma proposta.
 - [x] **P2** — Implementar DRM Writeback opcional. O [conector](writeback.md) passa nos seis testes `kms_writeback` do IGT.
-- [x] **P2** — Investigar VRR virtual. A [análise do agendamento](#vrr-virtual) cobre o algoritmo e os critérios de teste. A implementação e a validação no compositor ficam em aberto.
+- [x] **P2** — Investigar VRR virtual. A [análise do agendamento](#vrr-virtual) cobre o algoritmo e os critérios de teste. A implementação passou nos testes em VM. A validação no compositor continua em aberto.
 - [x] **P2** — Criar integração genérica com OBS e outros hosts. A [fonte para OBS](obs.md) foi testada em VM com a libobs e renderização por software. O documento também descreve os passos para outros hosts. Falta testar em uma sessão desktop com GPU real.
 - [x] **P3** — Preparar estratégia de upstream. O [documento](upstreaming.md) define a ordem, os pré-requisitos e os critérios de parada. Nenhum patch foi enviado.
 

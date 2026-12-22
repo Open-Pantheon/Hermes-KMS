@@ -257,7 +257,9 @@ before running a test manually.
   regions [`GET_DAMAGE`](damage.md) returns, its limits, access and session
   isolation. It then keeps a copy of a randomly drawn screen that is updated
   only where the driver says something changed, and compares the two;
-- `scripts/vm-flip-events-test.sh` — submits flips at random points of a frame
+- `scripts/vm-flip-events-test.sh` checks [VRR](driver-design.md#variable-refresh-rate)
+  at 60 and 144 Hz, stretched intervals, idle vblank waits, capture timing,
+  held frames and the return to fixed refresh. It then submits flips at random points of a frame
   just before another refresh rate, another size, or the output going off and
   on. It checks that each flip gets exactly one event, also when a consumer
   holds the frame, and that the new mode's flips come at its rate;

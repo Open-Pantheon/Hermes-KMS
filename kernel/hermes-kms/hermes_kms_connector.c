@@ -402,6 +402,11 @@ int hermes_kms_connector_init(struct hermes_kms_output *output)
 	 */
 	drm_connector_attach_edid_property(&output->connector);
 
+	ret = drm_connector_attach_vrr_capable_property(&output->connector);
+	if (ret)
+		return ret;
+	drm_connector_set_vrr_capable_property(&output->connector, true);
+
 	/*
 	 * HDR advertisement needs the EDID CTA extension (HDR Static Metadata +
 	 * BT2020 Colorimetry blocks, built when hdr_enable is set) together with

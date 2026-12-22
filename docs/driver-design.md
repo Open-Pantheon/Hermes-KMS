@@ -63,13 +63,46 @@ source and keep their user-visible names through `module_param_named()`.
 
 The CRTC, encoder, and primary plane are initialized explicitly (mirroring
 vkms) rather than through `drm_simple_display_pipe`. This is what lets the
-driver run a software vblank timer: an hrtimer fires `drm_crtc_handle_vblank()`
-at the active mode's refresh, so the compositor composes the virtual output at
-its full rate (60/120/144 Hz) and page-flip events are paced to the vblank.
+driver run an independent software vblank timer per CRTC. By default
+`drm_crtc_handle_vblank()` runs at the active mode's refresh rate. Fixed
+refresh uses absolute deadlines to preserve the phase of fractional modes.
 
 A cursor plane lets the compositor offload pointer motion without recompositing
 the whole output, and `FB_DAMAGE_CLIPS` on the primary plane lets the driver
 forward the changed region to the capture consumer.
+
+### Variable refresh rate
+
+The virtual connector reports `vrr_capable=1`. A compositor can toggle
+the [standard DRM property](https://docs.kernel.org/gpu/drm-kms.html#variable-refresh-properties)
+`VRR_ENABLED` on an active CRTC in an atomic commit without a modeset.
+The initial value is zero. This works separately for each virtual output.
+The synthetic EDID continues to describe the supported mode envelope.
+
+With VRR enabled, the earliest next refresh is the last refresh timestamp
+plus the active mode's period. The driver schedules the next presentation
+at that deadline or immediately if it has already passed. A frame submitted
+22 ms after a refresh at 60 Hz can therefore present at about 22 ms. It
+does not have to wait for the 33.3 ms fixed slot.
+
+While DRM requests vblanks, an idle output refreshes at 30 Hz or the mode
+rate if slower. This keeps sequence events and `WAIT_VBLANK` progressing.
+The driver reports an explicit counter so that DRM counts a stretched
+interval once. Only missed fixed-rate periods increment the overrun counter.
+If a frame is [held](buffer-lifetime.md), the driver schedules the extra
+tick one mode period later, even when there are no new submissions.
+
+Each output uses one monotonic hrtimer for both policies. Its spinlock
+protects deadlines, mode period and timestamps. The callback drops that
+lock before entering DRM. Disable requests cancellation without waiting
+under the DRM vblank lock, then CRTC shutdown drains the callback before
+a new mode starts. Switching back to fixed refresh restores periodic ticks.
+
+Capture publication still occurs at `atomic_flush`. The acquired timestamp
+can precede the page-flip event. `active_refresh_millihz` and the debugfs
+`vblank_period_ns` report the mode timing. Check `vrr_enabled` in
+`hermes_kms_stats` and compare consecutive DRM event timestamps to measure
+the actual cadence. The capture ioctl ABI is unchanged.
 
 ### Scanout formats
 
@@ -773,9 +806,9 @@ With retiring readers the driver takes a vblank reference and sends the
 event itself after DRM advances the counter. It waits one extra tick if any
 reader remains at the first tick. The commit tail waits for flip completion
 before cleaning up those planes. Ordinary events still use
-`drm_crtc_arm_vblank_event()` and the default vblank wait. Both timer
-implementations share the deadline logic. CRTC disable drains a private
-event before shutting off vblank.
+`drm_crtc_arm_vblank_event()`. With VRR the commit tail waits for flip
+completion, since the event can arrive before a fresh vblank wait starts.
+CRTC disable drains a private event before shutting off vblank.
 
 ## Low-latency frame wait
 

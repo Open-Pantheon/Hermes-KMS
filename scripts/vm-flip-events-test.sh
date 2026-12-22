@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Flip and vblank events across mode changes, in a disposable virtme-ng guest.
 #
-# Loads the module and runs tests/flip-events: flips submitted at random points
+# First check variable refresh, idle waits, capture timing and fixed restoration.
+# Then run tests/flip-events with flips submitted at random points
 # of a frame just before another refresh rate, another size, or the output going
 # off and on, alone, with an event queued far ahead, and with a consumer holding
 # the frame. Each must get one event, and the new mode must run at its rate.

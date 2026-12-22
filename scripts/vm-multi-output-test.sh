@@ -143,6 +143,7 @@ CRTC_2="$(printf '%s\n' "$IDENTITY_2" | value crtc_id)"
 PLANE_2="$(printf '%s\n' "$IDENTITY_2" | value plane_id)"
 
 timeout -k 1s 20s modetest -M hermes-kms -a \
+	-w "$CRTC_1:VRR_ENABLED:1" \
 	-s "$CONNECTOR_1@$CRTC_1:1920x1080@XR24" \
 	-P "$PLANE_1@$CRTC_1:1920x1080@XR24" \
 	-s "$CONNECTOR_2@$CRTC_2:1280x720@XR24" \
@@ -171,6 +172,20 @@ if ! kill -0 "$MODETEST_PID" 2>/dev/null ||
 	dump_diagnostics
 	exit 1
 fi
+
+# Verify that one atomic transaction can mix adaptive and fixed CRTCs.
+# The driver's active setting is visible when debugfs is available.
+for stats in /sys/kernel/debug/dri/*/hermes_kms_stats; do
+	[ -r "$stats" ] || continue
+	vrr_states=$(awk '$1 == "vrr_enabled:" { printf "%s", $2 }' "$stats")
+	if [ "$vrr_states" != 10 ]; then
+		printf 'FAIL: expected VRR on output 1 only, got %s\n' "$vrr_states" >&2
+		dump_diagnostics
+		exit 1
+	fi
+	printf 'PASS: VRR on output 1, fixed pacing on output 2\n'
+	break
+done
 
 if ! FRAME_1="$("$CTL" --session-file "$SESSION_1" frame --require-dmabuf --sync-file 2>&1)"; then
 	printf 'FAIL: output 1 frame acquisition failed: %s\n' "$FRAME_1" >&2

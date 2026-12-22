@@ -16,12 +16,10 @@ static const struct drm_crtc_funcs hermes_kms_crtc_funcs = {
 #endif
 	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
 	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
-#if HERMES_KMS_HAVE_DRM_VBLANK_TIMER
-	DRM_CRTC_VBLANK_TIMER_FUNCS,
-#else
+	.get_vblank_counter = hermes_kms_vblank_counter,
+	.get_vblank_timestamp = hermes_kms_vblank_timestamp,
 	.enable_vblank = hermes_kms_enable_vblank,
 	.disable_vblank = hermes_kms_disable_vblank,
-#endif
 };
 
 static int hermes_kms_crtc_atomic_check(struct drm_crtc *crtc,
@@ -76,7 +74,6 @@ static void hermes_kms_crtc_atomic_enable(struct drm_crtc *crtc,
 	mutex_lock(&output->state_lock);
 	output->last_enable_ns = ktime_get_ns();
 	output->mode_change_count++;
-	WRITE_ONCE(output->last_vblank_callback_ns, 0);
 	mutex_unlock(&output->state_lock);
 
 	/*
@@ -87,6 +84,7 @@ static void hermes_kms_crtc_atomic_enable(struct drm_crtc *crtc,
 	 */
 	drm_calc_timestamping_constants(crtc, &crtc->state->mode);
 
+	hermes_kms_vblank_reset(output, crtc->state->vrr_enabled);
 	drm_crtc_vblank_on(crtc);
 	/* EVENTS subscribers learn of the new mode (MODE_CHANGED). */
 	wake_up_interruptible(&output->frame_wait);
@@ -107,6 +105,9 @@ static void hermes_kms_crtc_atomic_disable(struct drm_crtc *crtc,
 
 	hermes_kms_flip_tick(output, true);
 	drm_crtc_vblank_off(crtc);
+	/* Do not carry a running callback into a new mode. */
+	hrtimer_cancel(&output->vblank_timer);
+	hermes_kms_vblank_reset(output, false);
 
 	mutex_lock(&output->state_lock);
 	output->last_disable_ns = ktime_get_ns();
@@ -125,6 +126,7 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 {
 	struct hermes_kms_output *output =
 		crtc_to_hermes_kms_output(crtc);
+	struct drm_crtc_state *new_crtc = drm_atomic_get_new_crtc_state(state, crtc);
 	struct drm_plane *plane = &output->primary;
 	struct drm_plane_state *cursor_state;
 	struct drm_plane_state *old_plane_state;
@@ -171,7 +173,7 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 		wake_up_interruptible(&output->frame_wait);
 
 	spin_lock_irq(&crtc->dev->event_lock);
-	if (crtc->state->event) {
+	if (new_crtc->event) {
 		/*
 		 * Atomic helpers serialize flips on a CRTC through flip_done.
 		 * A held event stays private until the timer sends it. Ordinary
@@ -179,18 +181,20 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 		 */
 		if (drm_crtc_vblank_get(crtc) != 0) {
 			hermes_kms_expire_readers(output);
-			drm_crtc_send_vblank_event(crtc, crtc->state->event);
+			drm_crtc_send_vblank_event(crtc, new_crtc->event);
 		} else if (!list_empty(&output->retiring_readers) && !output->held_event) {
-			output->flip_start = drm_crtc_vblank_count(crtc);
-			output->held_event = crtc->state->event;
+			output->flip_start = drm_crtc_accurate_vblank_count(crtc);
+			output->held_event = new_crtc->event;
 		} else {
-			drm_crtc_arm_vblank_event(crtc, crtc->state->event);
+			drm_crtc_arm_vblank_event(crtc, new_crtc->event);
 		}
-		crtc->state->event = NULL;
+		new_crtc->event = NULL;
 	} else if (new_plane_state && !output->held_event) {
 		/* Without a completion event we cannot promise retention. */
 		hermes_kms_expire_readers(output);
 	}
+	if (new_crtc->active && !drm_atomic_crtc_needs_modeset(new_crtc))
+		hermes_kms_vblank_commit(output, new_crtc->vrr_enabled);
 	spin_unlock_irq(&crtc->dev->event_lock);
 }
 
@@ -199,9 +203,6 @@ static const struct drm_crtc_helper_funcs hermes_kms_crtc_helper_funcs = {
 	.atomic_enable = hermes_kms_crtc_atomic_enable,
 	.atomic_disable = hermes_kms_crtc_atomic_disable,
 	.atomic_flush = hermes_kms_crtc_atomic_flush,
-#if HERMES_KMS_HAVE_DRM_VBLANK_TIMER
-	.handle_vblank_timeout = hermes_kms_handle_vblank_timeout,
-#endif
 };
 
 /* Create the output's CRTC over its two planes. */

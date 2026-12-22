@@ -86,9 +86,6 @@
 #include <drm/drm_prime.h>
 #include <drm/drm_vblank.h>
 #include <drm/drm_writeback.h>
-#if HERMES_KMS_HAVE_DRM_VBLANK_TIMER
-#include <drm/drm_vblank_helper.h>
-#endif
 
 /*
  * Linux 7.2 renamed struct drm_atomic_state to struct drm_atomic_commit -- the
@@ -443,7 +440,6 @@ struct hermes_kms_output {
 	u64 frame_update_count;
 	atomic64_t vblank_count;	   /* vblanks the software timer has fired */
 	atomic64_t vblank_overrun_count;  /* timer ticks that fell behind */
-	u64 last_vblank_callback_ns;
 	/* Protected by drm.event_lock, including in the vblank callback. */
 	struct list_head readers;
 	struct list_head retiring_readers;
@@ -452,11 +448,14 @@ struct hermes_kms_output {
 	u64 active_frame_holds;
 	u64 expired_hold_count;
 	u64 deferred_flip_count;
-#if !HERMES_KMS_HAVE_DRM_VBLANK_TIMER
+	/* Nested inside DRM locks. Never call DRM while holding this lock. */
+	spinlock_t timer_lock;
 	struct hrtimer vblank_timer;
 	ktime_t vblank_period;
+	ktime_t last_vblank;
+	u32 vblank_sequence;
 	bool vblank_timer_enabled;
-#endif
+	bool vrr_enabled;
 	u64 acquire_count;
 	u64 acquire_no_frame_count;
 	u64 dmabuf_export_count;
@@ -697,13 +696,14 @@ void hermes_kms_track_cursor(struct hermes_kms_output *output,
 
 /* hermes_kms_vblank.c */
 void hermes_kms_flip_tick(struct hermes_kms_output *output, bool force);
-#if HERMES_KMS_HAVE_DRM_VBLANK_TIMER
-bool hermes_kms_handle_vblank_timeout(struct drm_crtc *crtc);
-#else
+void hermes_kms_vblank_reset(struct hermes_kms_output *output, bool vrr);
+void hermes_kms_vblank_commit(struct hermes_kms_output *output, bool vrr);
+u32 hermes_kms_vblank_counter(struct drm_crtc *crtc);
+bool hermes_kms_vblank_timestamp(struct drm_crtc *crtc, int *max_error,
+				 ktime_t *time, bool in_vblank_irq);
 enum hrtimer_restart hermes_kms_vblank_timer(struct hrtimer *timer);
 int hermes_kms_enable_vblank(struct drm_crtc *crtc);
 void hermes_kms_disable_vblank(struct drm_crtc *crtc);
-#endif
 
 /* hermes_kms_crtc.c */
 int hermes_kms_crtc_init(struct hermes_kms_output *output);

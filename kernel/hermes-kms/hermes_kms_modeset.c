@@ -79,7 +79,7 @@ static void hermes_kms_commit_tail(struct drm_atomic_commit *state)
 	struct drm_device *drm = state->dev;
 	struct drm_crtc_state *crtc_state;
 	struct drm_crtc *crtc;
-	bool held = false;
+	bool wait_flip = false;
 	int i;
 
 	drm_atomic_helper_commit_modeset_disables(drm, state);
@@ -89,12 +89,16 @@ static void hermes_kms_commit_tail(struct drm_atomic_commit *state)
 
 	spin_lock_irq(&drm->event_lock);
 	for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
-		if (crtc_to_hermes_kms_output(crtc)->held_event)
-			held = true;
+		/* A VRR flip can complete before the helper starts waiting.
+		 * Waiting for another vblank would stall until the idle tick.
+		 */
+		if (crtc_to_hermes_kms_output(crtc)->held_event ||
+		    (crtc_state->active && crtc_state->vrr_enabled))
+			wait_flip = true;
 	}
 	spin_unlock_irq(&drm->event_lock);
 	drm_atomic_helper_commit_hw_done(state);
-	if (held)
+	if (wait_flip)
 		drm_atomic_helper_wait_for_flip_done(drm, state);
 	else
 		drm_atomic_helper_wait_for_vblanks(drm, state);
@@ -178,7 +182,8 @@ int hermes_kms_modeset_init(struct hermes_kms_device *hdev)
 			return ret;
 	}
 
-	/* One independently paced software-vblank CRTC per virtual output. */
+	/* A long VRR interval represents one refresh, not N fixed frames. */
+	drm->max_vblank_count = U32_MAX;
 	ret = drm_vblank_init(drm, hdev->output_count);
 	if (ret)
 		return ret;

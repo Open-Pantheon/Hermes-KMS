@@ -62,9 +62,6 @@ hermes-kms-plane-create-state := $(shell grep -qFs '(*atomic_create_state)' \
 ccflags-y += -DHERMES_KMS_HAVE_DRM_PLANE_ATOMIC_CREATE_STATE=$(hermes-kms-plane-create-state)
 endif
 
-# The DRM-owned vblank timer helpers are absent from older LTS kernels (such
-# as Ubuntu 24.04's 6.8). Select the implementation from the target headers,
-# since distribution kernels can backport the helpers independently of version.
 # .fb_create takes the drm_format_info on newer kernels.
 hermes-kms-mode-config-h := $(srctree)/include/drm/drm_mode_config.h
 ifneq ($(wildcard $(hermes-kms-mode-config-h)),)
@@ -72,14 +69,7 @@ hermes-kms-fb-create-info := $(shell sed -n '/(\*fb_create)/,/;/p' \
 	$(hermes-kms-mode-config-h) | grep -q 'drm_format_info' && echo 1 || echo 0)
 ccflags-y += -DHERMES_KMS_HAVE_FB_CREATE_FORMAT_INFO=$(hermes-kms-fb-create-info)
 endif
-hermes-kms-vblank-helper-h := $(srctree)/include/drm/drm_vblank_helper.h
-ccflags-y += -DHERMES_KMS_HAVE_DRM_VBLANK_TIMER=$(if $(wildcard $(hermes-kms-vblank-helper-h)),1,0)
-
-# hrtimer_init() was folded into hrtimer_setup(), which takes the callback too.
-# A kernel can drop the old name before it gains the DRM-owned vblank timer:
-# upstream 6.17 and 6.18 have hrtimer_setup() but no drm_vblank_helper.h, so
-# the driver-owned timer needs the new call there. Ask the target header which
-# name it provides.
+# Use one reprogrammable timer on all kernels, including before hrtimer_setup().
 hermes-kms-hrtimer-h := $(srctree)/include/linux/hrtimer.h
 hermes-kms-hrtimer-setup := $(shell grep -qs 'hrtimer_setup' \
 	$(hermes-kms-hrtimer-h) && echo 1 || echo 0)

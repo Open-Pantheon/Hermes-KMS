@@ -9,8 +9,8 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 
 - Out-of-tree DRM/KMS module with a virtual `HERMES-1` connector and synthetic
   EDID.
-- Explicit CRTC/encoder/plane modeset with a software vblank timer
-  (60/120/144 Hz, lockdep-clean, deterministic pacing).
+- Explicit CRTC/encoder/plane modeset with fixed and
+  [variable refresh](driver-design.md#variable-refresh-rate) per CRTC.
 - Cursor plane, separate `WAIT_UPDATE` / `ACQUIRE_CURSOR` capture stream, and
   sequence-safe `FB_DAMAGE_CLIPS` damage tracking. Cursor-only commits do not
   wake primary-frame consumers; cursor acquisitions carry position, hotspot,
