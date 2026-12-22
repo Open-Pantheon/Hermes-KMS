@@ -129,8 +129,16 @@ static bool parse_u32(const char *text, uint32_t minimum, uint32_t maximum,
 	return true;
 }
 
+static bool format_is_ten_bit(uint32_t format)
+{
+	return format == DRM_FORMAT_XRGB2101010 || format == DRM_FORMAT_ARGB2101010 ||
+	       format == DRM_FORMAT_XBGR2101010 || format == DRM_FORMAT_ABGR2101010;
+}
+
 static bool format_is_32bpp(uint32_t format)
 {
+	if (format_is_ten_bit(format))
+		return true;
 	switch (format) {
 	case DRM_FORMAT_XRGB8888:
 	case DRM_FORMAT_ARGB8888:
@@ -177,6 +185,7 @@ static void usage(const char *argv0)
 	fprintf(stderr,
 		"Usage: %s [--device /dev/dri/renderDN] [--output N] [--session-file PATH] [--gpu /dev/dri/renderDN] [--wait-ms MS]\n"
 		"       [--no-cuda] [--no-cpu-ref] [--expect-gpu-pattern] [--full-teardown]\n"
+		"       [--save PATH.ppm]     (a local frame is saved even if the GPU can't import it)\n"
 		"Exit codes: 0 = full-frame import checks and cleanup passed, 1 = a stage failed,\n"
 		"            2 = no failures but the chain is incomplete/inconclusive\n",
 		argv0);
@@ -626,11 +635,70 @@ static bool cpu_crc_rows(const struct drm_hermes_kms_acquire_frame *frame,
 	return true;
 }
 
+// Write canonical BGRA pixels, top row first, as a binary PPM.
+static bool save_ppm(const char *path, const uint8_t *pixels, uint32_t width, uint32_t height)
+{
+	FILE *file = fopen(path, "wb");
+	bool ok;
+
+	if (!file)
+		return false;
+	fprintf(file, "P6\n%u %u\n255\n", width, height);
+	for (size_t i = 0; i < (size_t)width * height; i++) {
+		const uint8_t *bgra = pixels + i * 4;
+
+		fputc(bgra[2], file);
+		fputc(bgra[1], file);
+		fputc(bgra[0], file);
+	}
+	ok = !ferror(file);
+	return !fclose(file) && ok;
+}
+
+// The card's own buffers are linear system memory that some GPUs, VirGL's
+// among them, can't import. Take the picture through a CPU mapping instead.
+static bool save_local_frame(const char *path, const struct drm_hermes_kms_acquire_frame *frame)
+{
+	const bool ten_bit = format_is_ten_bit(frame->format);
+	const size_t size = (size_t)frame->offset[0] + (size_t)frame->pitch[0] * frame->height;
+	uint8_t *bgra = malloc((size_t)frame->width * frame->height * 4);
+	const uint8_t *map = mmap(NULL, size, PROT_READ, MAP_SHARED, frame->dma_buf_fd[0], 0);
+	bool ok = bgra && map != MAP_FAILED;
+
+	for (uint32_t y = 0; ok && y < frame->height; y++) {
+		const uint8_t *row = map + frame->offset[0] + (size_t)y * frame->pitch[0];
+
+		for (uint32_t x = 0; x < frame->width; x++) {
+			uint8_t *out = bgra + ((size_t)y * frame->width + x) * 4;
+			uint32_t pixel;
+
+			if (!ten_bit) {
+				pixel_to_bgra(frame->format, row + x * 4, out);
+				continue;
+			}
+			memcpy(&pixel, row + x * 4, sizeof(pixel));
+			for (int c = 0; c < 3; c++) {
+				bool bgr = frame->format == DRM_FORMAT_XBGR2101010 ||
+					   frame->format == DRM_FORMAT_ABGR2101010;
+
+				out[bgr ? 2 - c : c] = (uint8_t)(pixel >> (10 * c + 2));
+			}
+			out[3] = 0xff;
+		}
+	}
+	ok = ok && save_ppm(path, bgra, frame->width, frame->height);
+	if (map != MAP_FAILED)
+		munmap((void *)map, size);
+	free(bgra);
+	return ok;
+}
+
 int main(int argc, char **argv)
 {
 	const char *hermes_path = NULL;
 	const char *gpu_path = NULL;
 	const char *session_file = NULL;
+	const char *save_path = NULL;
 	uint32_t output_number = 1;
 	bool output_selected = false;
 	uint32_t wait_ms = 2000;
@@ -692,6 +760,8 @@ int main(int argc, char **argv)
 			do_cpu_ref = false;
 		} else if (strcmp(argv[i], "--no-cuda") == 0) {
 			do_cuda = false;
+		} else if (strcmp(argv[i], "--save") == 0 && i + 1 < argc) {
+			save_path = argv[++i];
 		} else if (strcmp(argv[i], "--full-teardown") == 0) {
 			full_teardown = true;
 		} else {
@@ -753,6 +823,13 @@ int main(int argc, char **argv)
 		st.acquire = ST_FAIL;
 		goto out;
 	}
+	// The GPU rounds ten bits to the eight of its readback, and the CPU
+	// reference is only written for eight.
+	if (format_is_ten_bit(frame.format) && do_cpu_ref) {
+		printf("NOTE: no CPU reference for a ten-bit frame\n");
+		do_cpu_ref = false;
+	}
+
 	GLsizei gl_width = (GLsizei)frame.width;
 	GLsizei gl_height = (GLsizei)frame.height;
 	if (!hermes_frame_bytes(frame.width, frame.height, &image_bytes)) {
@@ -810,6 +887,13 @@ int main(int argc, char **argv)
 	st.fence = wait_frame_fence(&frame, (int) wait_ms);
 	if (st.fence != ST_PASS)
 		goto out;
+	if (save_path && !(frame.flags & HERMES_KMS_FRAME_IMPORTED)) {
+		if (!save_local_frame(save_path, &frame)) {
+			fprintf(stderr, "FAIL: cannot save the local frame to %s\n", save_path);
+			goto out;
+		}
+		save_path = NULL;
+	}
 
 	uint32_t cpu_crc = 0;
 	int cpu_fault = 0;
@@ -1098,6 +1182,11 @@ int main(int argc, char **argv)
 
 	printf("PASS: GPU readback of imported frame (crc32 of all %u rows: 0x%08x)\n",
 	       rows, gpu_crc);
+	if (save_path && !save_ppm(save_path, gpu_pixels, frame.width, rows)) {
+		fprintf(stderr, "FAIL: cannot write %s: %s\n", save_path, strerror(errno));
+		st.gl_validate = ST_FAIL;
+		goto out;
+	}
 	if (have_cpu_crc) {
 		if (gpu_crc == cpu_crc)
 			printf("PASS: GPU readback matches CPU ground truth\n");

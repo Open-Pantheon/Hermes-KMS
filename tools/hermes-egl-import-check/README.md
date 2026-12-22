@@ -123,6 +123,10 @@ that producer's fixed shader pattern, then still requires the complete CUDA
 comparison and requested teardown for success. Ordinary desktops must not use
 this option. `--no-cpu-ref` by itself still leaves validation incomplete.
 
+`--save PATH.ppm` writes the frame as the GPU read it, with ten bits rounded to
+eight. A frame in the card's own memory is written from a CPU mapping, before the
+import, because some GPUs can't import it.
+
 The GPU-free `make check-frame-verify` regression deliberately corrupts bytes
 around the 2 MiB boundary and at the image end, including cases that the old
 eight-row/one-row checks would miss. `make check` includes that regression.
