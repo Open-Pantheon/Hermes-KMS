@@ -187,6 +187,8 @@ subject to change between minor releases.
   while the configured user lost access. `hermes-kms-setup` then failed with
   "missing read-only ACL". The udev rules no longer depend on how systemd treats
   a tag that was taken back.
+- The seat broker's service starts on Debian and Ubuntu, which install `seatd`
+  in `/usr/sbin`. It was skipped there without an error.
 - A sleeping virtual display keeps its session while dropping the last
   frame and cursor from capture. Wake restores both and requests a full
   refresh. The OBS source stops retrying the same missing frame while idle.
