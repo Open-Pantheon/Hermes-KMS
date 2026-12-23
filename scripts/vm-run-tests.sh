@@ -174,7 +174,8 @@ mkdir -p "$log_dir"
 # boot: the blacklist keeps it out. The guest's /lib/modules is a throwaway
 # overlay, where vm-guest-run.sh puts the module built here in its place.
 run+=(--disable-microvm --memory 2G --cpus 4 --rwdir "$log_dir"
-	--overlay-rwdir /lib/modules --append modprobe.blacklist=hermes_kms)
+	--overlay-rwdir /lib/modules --append modprobe.blacklist=hermes_kms
+	--append log_buf_len=16M)
 
 # The guest does not inherit this environment; pass on what tests read.
 guest_env=

@@ -74,13 +74,17 @@ status=$?
 [ -z "$kmemleak" ] || kmemleak_scan
 
 dmesg > "$log_dir/$name.dmesg"
-report=$(sed -n "/hermes-vm-test: start $name\$/,\$p" "$log_dir/$name.dmesg" | grep -E \
+report=$(grep -E \
 	-e 'WARNING:|BUG:|Oops|general protection fault|Kernel panic' \
 	-e 'KASAN:|UBSAN:|KFENCE:|KCSAN:' \
 	-e 'possible circular locking|possible recursive locking|inconsistent lock state' \
 	-e 'suspicious RCU usage|lock held when returning|bad unlock balance' \
 	-e 'refcount_t:|list_(add|del) corruption|use-after-free' \
-	-e 'INFO: task .* blocked for more than|soft lockup|hard LOCKUP' || true)
+	-e 'INFO: task .* blocked for more than|soft lockup|hard LOCKUP' "$log_dir/$name.dmesg" || true)
+# What the log has dropped may have been a report too.
+if ! grep -q "hermes-vm-test: start $name\$" "$log_dir/$name.dmesg"; then
+	report+=$'\n'"the kernel log overflowed: boot with a larger log_buf_len"
+fi
 
 if [ -n "$kmemleak" ]; then
 	# The module is unloaded by now, so a backtrace through it shows bare
