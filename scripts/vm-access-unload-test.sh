@@ -31,6 +31,19 @@ make -C "$REPO" install-runtime-udev >"$TMP/install.log" 2>&1 || {
 	cat "$TMP/install.log" >&2
 	exit 1
 }
+# Some distributions, such as Ubuntu, give every render node to the seat's user.
+# The packaged rules have to take that back.
+mkdir -p /run/udev/rules.d
+echo 'SUBSYSTEM=="drm", KERNEL=="renderD*", TAG+="uaccess"' \
+	>/run/udev/rules.d/70-test-render-uaccess.rules
+udevadm control --reload
+
+# logind goes by the current tags. TAGS also has those that were taken back.
+has_uaccess()
+{
+	udevadm info --query=property --name="$1" | grep -Eq '^CURRENT_TAGS=.*:uaccess:'
+}
+
 insmod "$KO" initial_enabled=0 outputs=1 session_devices=0
 udevadm settle
 
@@ -49,8 +62,7 @@ card="/dev/dri/${card_sysnode[0]##*/}"
 	printf 'host render node is not read-only outside root\n' >&2
 	exit 1
 }
-udevadm info --query=property --name="$render" |
-	grep -Eq '^(TAGS|CURRENT_TAGS)=.*uaccess' || {
+has_uaccess "$render" || {
 	printf 'host render node has no uaccess tag\n' >&2
 	exit 1
 }
@@ -121,13 +133,11 @@ insmod "$KO" initial_enabled=0 outputs=1 session_devices=2
 udevadm settle
 pool_host=(/sys/devices/platform/hermes-kms.0/drm/renderD*)
 pool_private=(/sys/devices/platform/hermes-kms.1/drm/renderD*)
-udevadm info --query=property --name="/dev/dri/${pool_host[0]##*/}" |
-	grep -Eq '^(TAGS|CURRENT_TAGS)=.*uaccess' || {
+has_uaccess "/dev/dri/${pool_host[0]##*/}" || {
 	printf 'pool host render node has no uaccess tag\n' >&2
 	exit 1
 }
-if udevadm info --query=property --name="/dev/dri/${pool_private[0]##*/}" |
-	grep -Eq '^(TAGS|CURRENT_TAGS)=.*uaccess'; then
+if has_uaccess "/dev/dri/${pool_private[0]##*/}"; then
 	printf 'private pool render node gained uaccess\n' >&2
 	exit 1
 fi

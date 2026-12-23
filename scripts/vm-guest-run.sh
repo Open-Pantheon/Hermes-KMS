@@ -61,6 +61,10 @@ if [ -n "$kmemleak" ]; then
 	kmemleak_scan
 	echo clear > "$kmemleak"
 fi
+# Tests search the kernel log themselves too. Some machines warn while booting,
+# about a CPU vulnerability for one, so start each test with an empty log.
+dmesg > "$log_dir/$name.boot"
+dmesg -C
 printf 'hermes-vm-test: start %s\n' "$name" > /dev/kmsg
 taint_before=$(cat /proc/sys/kernel/tainted)
 

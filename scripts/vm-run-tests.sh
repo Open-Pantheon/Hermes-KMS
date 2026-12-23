@@ -9,6 +9,7 @@
 #   scripts/vm-run-tests.sh                    # the running kernel, every test it can run
 #   scripts/vm-run-tests.sh --kernel DIR       # a kernel tree built with vng --build
 #   scripts/vm-run-tests.sh configfs hdr       # only these tests
+#   scripts/vm-run-tests.sh --jobs 3           # three guests at a time, 2 GiB each
 #   scripts/vm-run-tests.sh --list
 #
 # The module and the test tools are built here, against the kernel the
@@ -65,10 +66,18 @@ usage()
 kernel=
 log_dir="$REPO/build/vm-tests"
 selected=()
+jobs=1
+# These measure time, so nothing else may run beside them.
+alone=' pacing capture-bench '
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--kernel) kernel=$(cd "$2" && pwd); shift ;;
 	--logs) log_dir=$2; shift ;;
+	--jobs)
+		jobs=${2:-}
+		[[ $jobs =~ ^[1-9][0-9]*$ ]] || usage 2 >&2
+		shift
+		;;
 	--list)
 		for entry in "${TESTS[@]}"; do printf '%s\n' "${entry%%|*}"; done
 		exit 0
@@ -167,41 +176,61 @@ run+=(--disable-microvm --memory 2G --cpus 4 --rwdir "$log_dir"
 guest_env=
 [ -z "${IGT_TESTS_DIR:-}" ] || guest_env="IGT_TESTS_DIR='$IGT_TESTS_DIR'"
 
-passed=() failed=() skipped=()
-for entry in "${TESTS[@]}"; do
-	IFS='|' read -r name needs options <<<"$entry"
-	will_run "$name" || continue
-	missing=()
-	for cmd in $needs; do
-		command -v "$cmd" >/dev/null || missing+=("$cmd")
-	done
-	if [ "${#missing[@]}" -gt 0 ]; then
-		printf -- '--- %s: skipped, needs %s\n' "$name" "${missing[*]}"
-		skipped+=("$name")
-		continue
-	fi
-
-	printf -- '--- %s\n' "$name"
-	script="scripts/vm-$name-test.sh"
+# Run one test and print its result in one piece. The status goes to a file,
+# because with --jobs this runs in a subshell.
+run_test()
+{
+	local name=$1 options=$2 script="scripts/vm-$1-test.sh" status=0 result
 	[ -f "$script" ] || script="scripts/vm-$name.sh"
-	status=0
 	# shellcheck disable=SC2086
 	"${run[@]}" $options --exec "$guest_env bash scripts/vm-guest-run.sh '$log_dir' '$script'" \
 		>"$log_dir/$name.log" 2>&1 || status=$?
 	case "$status" in
-	0)
-		passed+=("$name")
-		printf '    pass\n'
-		;;
-	77)
-		skipped+=("$name")
-		printf '    skipped: %s\n' "$(tail -n 1 "$log_dir/$name.log")"
-		;;
-	*)
-		failed+=("$name")
-		printf '    FAIL (%s)\n' "$log_dir/$name.log"
-		tail -n 25 "$log_dir/$name.log" | sed 's/^/    | /'
-		;;
+	0) result='    pass' ;;
+	77) result="    skipped: $(tail -n 1 "$log_dir/$name.log")" ;;
+	*) result=$(printf '    FAIL (%s)\n' "$log_dir/$name.log"
+		tail -n 25 "$log_dir/$name.log" | sed 's/^/    | /') ;;
+	esac
+	printf -- '--- %s\n%s\n' "$name" "$result"
+	printf '%s\n' "$status" >"$log_dir/$name.status"
+}
+
+skipped=() started=()
+for turn in together alone; do
+	for entry in "${TESTS[@]}"; do
+		IFS='|' read -r name needs options <<<"$entry"
+		will_run "$name" || continue
+		if [[ $alone == *" $name "* ]]; then
+			[ "$turn" = alone ] || continue
+		else
+			[ "$turn" = together ] || continue
+		fi
+		missing=()
+		for cmd in $needs; do
+			command -v "$cmd" >/dev/null || missing+=("$cmd")
+		done
+		if [ "${#missing[@]}" -gt 0 ]; then
+			printf -- '--- %s: skipped, needs %s\n' "$name" "${missing[*]}"
+			skipped+=("$name")
+			continue
+		fi
+		started+=("$name")
+		if [ "$jobs" -eq 1 ] || [ "$turn" = alone ]; then
+			run_test "$name" "$options"
+			continue
+		fi
+		while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n || true; done
+		run_test "$name" "$options" &
+	done
+	wait
+done
+
+passed=() failed=()
+for name in "${started[@]}"; do
+	case "$(cat "$log_dir/$name.status" 2>/dev/null)" in
+	0) passed+=("$name") ;;
+	77) skipped+=("$name") ;;
+	*) failed+=("$name") ;;
 	esac
 done
 

@@ -140,7 +140,7 @@ for index in 0 1; do
 	HERMES_SEATD_RUNTIME_ROOT="$TEST_ROOT/seatd-runtime" \
 	HERMES_SESSION_USER_FILE="$TEST_ROOT/session-user" \
 		"$REPO/scripts/hermes-kms-seatd-instance" \
-		"$((index + 1))" auto seat >"$runtime/seatd.log" 2>&1 &
+		"$((index + 1))" auto >"$runtime/seatd.log" 2>&1 &
 	SEATD_PIDS+=("$!")
 	for attempt in $(seq 1 100); do
 		[ -S "$seatd_runtime/seatd.sock" ] && break

@@ -393,9 +393,11 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Restored and saved apart: a job that fails or runs out of time later
+      # still leaves the kernel, which takes a quarter of an hour, for the next.
       - name: Restore the debug kernel
         id: kernel-cache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ env.KERNEL_TREE }}
           key: vm-kernel-${{ matrix.kernel }}-${{ hashFiles('scripts/vm-debug.config') }}-vng-1.42
@@ -403,6 +405,13 @@ jobs:
       - name: Build the debug kernel
         if: steps.kernel-cache.outputs.cache-hit != 'true'
         run: bash scripts/vm-build-kernel.sh "$KERNEL" "$KERNEL_TREE"
+
+      - name: Save the debug kernel
+        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.KERNEL_TREE }}
+          key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
 
       - name: Restore IGT
         id: igt-cache
@@ -418,7 +427,8 @@ jobs:
       - name: Run the guest tests
         env:
           IGT_TESTS_DIR: ${{ env.IGT_DIR }}/tests
-        run: scripts/vm-run-tests.sh --kernel "$KERNEL_TREE"
+        # A guest waits for most of its two-minute boot here, so several fit.
+        run: scripts/vm-run-tests.sh --kernel "$KERNEL_TREE" --jobs 3
 
       - name: Keep the guest logs
         if: always()
