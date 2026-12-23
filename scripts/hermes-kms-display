@@ -91,6 +91,8 @@ set_attribute() {
 		return 1
 	}
 	if ! error=$( { printf '%s\n' "$3" > "$1/$2"; } 2>&1 ); then
+		# dash calls every failure an I/O error. The program knows better.
+		reason=$( { env printf '%s\n' "$3" > "$1/$2"; } 2>&1 ) || error=$reason
 		complain "${1##*/}: $2=$3 was refused${error:+ (${error##*: })}"
 		return 1
 	fi
