@@ -82,6 +82,9 @@ if [ -d "$events" ]; then
 else
 	printf 'no event tracing in this kernel; not measured\n'
 fi
+
+printf '== the output goes off right after a job\n'
+"$TEST" off "${cards[0]}"
 rmmod hermes_kms
 
 printf '== the module goes right after a job\n'

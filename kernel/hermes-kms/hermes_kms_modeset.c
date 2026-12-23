@@ -101,39 +101,25 @@ hermes_kms_fb_create(struct drm_device *drm, struct drm_file *file,
 #endif
 
 /*
- * The default commit tail cleans up after one vblank. For a retained
- * buffer that could let a blocking modeset return and recycle the old
- * buffer before its event. Wait for flip_done on those commits instead.
+ * The default commit tail cleans up after any next vblank. For a retained
+ * buffer that could let a blocking modeset return and recycle the old buffer
+ * before its event. And the vblank a commit asked for can pass before the
+ * helper starts to wait: a writeback job takes longer than a frame, and a VRR
+ * flip can complete at once. The next one then comes a frame late, or at the
+ * idle tick, or never when the output goes off meanwhile. Wait for this
+ * commit's own flip_done instead; turning the CRTC off completes it as well.
  * Nonblocking callers still leave this work to the atomic helper worker.
  */
 static void hermes_kms_commit_tail(struct drm_atomic_commit *state)
 {
 	struct drm_device *drm = state->dev;
-	struct drm_crtc_state *crtc_state;
-	struct drm_crtc *crtc;
-	bool wait_flip = false;
-	int i;
 
 	drm_atomic_helper_commit_modeset_disables(drm, state);
 	drm_atomic_helper_commit_planes(drm, state, 0);
 	drm_atomic_helper_commit_modeset_enables(drm, state);
 	drm_atomic_helper_fake_vblank(state);
-
-	spin_lock_irq(&drm->event_lock);
-	for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
-		/* A VRR flip can complete before the helper starts waiting.
-		 * Waiting for another vblank would stall until the idle tick.
-		 */
-		if (crtc_to_hermes_kms_output(crtc)->held_event ||
-		    (crtc_state->active && crtc_state->vrr_enabled))
-			wait_flip = true;
-	}
-	spin_unlock_irq(&drm->event_lock);
 	drm_atomic_helper_commit_hw_done(state);
-	if (wait_flip)
-		drm_atomic_helper_wait_for_flip_done(drm, state);
-	else
-		drm_atomic_helper_wait_for_vblanks(drm, state);
+	drm_atomic_helper_wait_for_flip_done(drm, state);
 	drm_atomic_helper_cleanup_planes(drm, state);
 }
 

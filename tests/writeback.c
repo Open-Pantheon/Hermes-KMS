@@ -9,6 +9,7 @@
  *   writeback refuse CARD OTHER    commits that must fail, and what may not change
  *   writeback jobs CARD W H FORMAT N
  *                                  N jobs at W x H into FORMAT (a fourcc)
+ *   writeback off CARD             turn the output off right after jobs
  *   writeback leave CARD           start a job and exit without waiting for it
  *   writeback loop CARD            jobs until the card goes away
  *
@@ -609,6 +610,43 @@ static int jobs(const char *path, uint32_t width, uint32_t height, const char *f
 	return 0;
 }
 
+static void set_active(const struct card *card, bool active)
+{
+	drmModeAtomicReq *req = drmModeAtomicAlloc();
+
+	CHECK(req);
+	SET_CRTC("ACTIVE", active);
+	CHECK(drmModeAtomicCommit(card->fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL) == 0);
+	drmModeAtomicFree(req);
+}
+
+/*
+ * A 4K job can take longer than a frame, so that its commit is still at work
+ * when the vblank after it has passed. With the output off, no other one comes.
+ * A commit that waits for it regardless gives up after a second, with a warning
+ * in the kernel log, where scripts/vm-guest-run.sh finds it.
+ */
+static int off_after_jobs(const char *path)
+{
+	struct card card = card_open(path, 3840, 2160);
+	struct buffer primary = create(card.fd, DRM_FORMAT_XRGB8888, 4000, 2300);
+	struct buffer target = create(card.fd, DRM_FORMAT_XRGB2101010, 3840, 2160);
+
+	CHECK(card.writeback);
+	light(&card, &primary);
+	for (int i = 0; i < 3; i++) {
+		drmModeAtomicReq *req = drmModeAtomicAlloc();
+
+		CHECK(req);
+		CHECK(run_job(&card, req, &target, DRM_MODE_ATOMIC_NONBLOCK) == 0);
+		set_active(&card, false);
+		/* Turning it on again would bring vblanks back. */
+		CHECK(usleep(1300 * 1000) == 0);
+		set_active(&card, true);
+	}
+	return 0;
+}
+
 /* Nonblocking jobs whose fences nobody waits for. */
 static int unattended(const char *path, bool forever)
 {
@@ -662,10 +700,13 @@ int main(int argc, char **argv)
 	if (argc == 7 && !strcmp(argv[1], "jobs"))
 		return jobs(argv[2], (uint32_t)atoi(argv[3]), (uint32_t)atoi(argv[4]), argv[5],
 			    atoi(argv[6]));
+	if (argc == 3 && !strcmp(argv[1], "off"))
+		return off_after_jobs(argv[2]);
 	if (argc == 3 && (!strcmp(argv[1], "leave") || !strcmp(argv[1], "loop")))
 		return unattended(argv[2], !strcmp(argv[1], "loop"));
 	fprintf(stderr, "usage: %s absent CARD | compose CARD OTHER | refuse CARD OTHER |\n"
-			"       jobs CARD WIDTH HEIGHT FORMAT COUNT | leave CARD | loop CARD\n",
+			"       jobs CARD WIDTH HEIGHT FORMAT COUNT | off CARD |\n"
+			"       leave CARD | loop CARD\n",
 		argv[0]);
 	return 2;
 }
