@@ -187,6 +187,8 @@ subject to change between minor releases.
   commit that carried the old HDR state along, so the compositor could neither
   flip nor turn the output off, and unloading the module ended in kernel
   warnings. Only commits that ask for HDR are refused now.
+- Removing a card while its compositor closes it no longer prints a kernel
+  warning about a framebuffer that could not be removed.
 - A DRM master could set modes whose timings overflow the kernel's 32-bit
   arithmetic, and the vblank timer then took up to half a CPU. Modes are checked
   in 64 bits against `max_refresh_hz`, and interlaced and double-scanned modes and

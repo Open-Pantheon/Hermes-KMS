@@ -121,6 +121,27 @@ static void hermes_kms_crtc_atomic_disable(struct drm_crtc *crtc,
 		 output->output_name);
 }
 
+/* The colour that a commit gives its frame. hermes_kms_atomic_check() added it. */
+static void hermes_kms_frame_color_of(const struct drm_connector_state *conn_state,
+				      struct drm_hermes_kms_frame_color *color)
+{
+	const struct hdr_output_metadata *hdr;
+
+	/* All of it, padding too, is compared and goes to userspace. */
+	memset(color, 0, sizeof(*color));
+	color->flags = HERMES_KMS_COLOR_VALID | HERMES_KMS_COLOR_RGB_FULL_RANGE;
+	if (WARN_ON(!conn_state))
+		return;
+	color->colorspace = conn_state->colorspace;
+	if (!conn_state->hdr_output_metadata)
+		return;
+	hdr = conn_state->hdr_output_metadata->data;
+	color->flags |= HERMES_KMS_COLOR_HDR_VALID;
+	/* Copy fields, not the blob's untrusted trailing padding. */
+	color->hdr.metadata_type = hdr->metadata_type;
+	color->hdr.hdmi_metadata_type1 = hdr->hdmi_metadata_type1;
+}
+
 static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 					 struct drm_atomic_commit *state)
 {
@@ -132,24 +153,7 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct drm_plane_state *old_plane_state;
 	struct drm_plane_state *new_plane_state;
 	struct hermes_kms_damage damage = { 0 };
-	struct drm_connector_state *conn_state =
-		drm_atomic_get_new_connector_state(state, &output->connector);
-	struct drm_hermes_kms_frame_color color = {
-		.flags = HERMES_KMS_COLOR_VALID | HERMES_KMS_COLOR_RGB_FULL_RANGE,
-	};
-
-	if (WARN_ON(!conn_state))
-		return;
-	color.colorspace = conn_state->colorspace;
-	if (conn_state->hdr_output_metadata) {
-		const struct hdr_output_metadata *hdr =
-			conn_state->hdr_output_metadata->data;
-
-		color.flags |= HERMES_KMS_COLOR_HDR_VALID;
-		/* Copy fields, not the blob's untrusted trailing padding. */
-		color.hdr.metadata_type = hdr->metadata_type;
-		color.hdr.hdmi_metadata_type1 = hdr->hdmi_metadata_type1;
-	}
+	struct drm_hermes_kms_frame_color color;
 
 	/*
 	 * DPMS off keeps the planes attached for the next wake. Do not
@@ -160,6 +164,9 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 	new_plane_state = new_crtc->active ?
 		drm_atomic_get_new_plane_state(state, plane) : NULL;
 	if (new_plane_state) {
+		hermes_kms_frame_color_of(drm_atomic_get_new_connector_state(state,
+									     &output->connector),
+					  &color);
 		old_plane_state = drm_atomic_get_old_plane_state(state, plane);
 		if (new_plane_state->fb && new_plane_state->crtc)
 			hermes_kms_collect_damage(old_plane_state,

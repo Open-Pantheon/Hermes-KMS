@@ -17,20 +17,31 @@ static int hermes_kms_atomic_check(struct drm_device *drm,
 	struct drm_crtc *crtc;
 	struct drm_crtc_state *crtc_state;
 	struct drm_connector_state *conn_state;
-	int i;
+	int i, ret;
+
+	ret = drm_atomic_helper_check(drm, state);
+	if (ret)
+		return ret;
 
 	/*
-	 * Keep connector colour state owned by this transaction. Reading the
-	 * live connector during flush can observe a later nonblocking swap.
+	 * A frame is published with its connector's colour state, which has to
+	 * belong to this transaction: the live one can be that of a later
+	 * nonblocking commit by then. Add it after the check above, which takes
+	 * what it finds for userspace's and refuses a connector that has been
+	 * unregistered. While a card goes away, that would keep the kernel from
+	 * taking down the framebuffers of a compositor that closes it.
 	 */
 	for_each_new_crtc_in_state(state, crtc, crtc_state, i) {
 		struct hermes_kms_output *output = crtc_to_hermes_kms_output(crtc);
 
+		if (!crtc_state->active ||
+		    !drm_atomic_get_new_plane_state(state, &output->primary))
+			continue;
 		conn_state = drm_atomic_get_connector_state(state, &output->connector);
 		if (IS_ERR(conn_state))
 			return PTR_ERR(conn_state);
 	}
-	return drm_atomic_helper_check(drm, state);
+	return 0;
 }
 
 /* Enforce per-card restrictions even on kernels whose GEM helper does
