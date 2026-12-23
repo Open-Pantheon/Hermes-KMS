@@ -330,6 +330,26 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 	return count - hermes_kms_prune_modes(connector, &output->hdev->display);
 }
 
+/* Whether the monitor that the EDID describes can show this HDR metadata. */
+static bool hermes_kms_hdr_metadata_valid(const struct drm_property_blob *blob)
+{
+	const struct hdr_output_metadata *hdr = blob->data;
+
+	/* The EDID advertises traditional SDR and PQ, static type 1 only. */
+	return blob->length == sizeof(*hdr) && !hdr->metadata_type &&
+	       !hdr->hdmi_metadata_type1.metadata_type &&
+	       (hdr->hdmi_metadata_type1.eotf == 0 ||
+		hdr->hdmi_metadata_type1.eotf == 2);
+}
+
+/*
+ * Judge what a commit asks for, not what it finds. SET_OUTPUT can turn an output
+ * that shows HDR into an SDR monitor, and a commit that turns the output off
+ * brings the connector's state along as it is. Refusing HDR that an earlier
+ * commit left on would refuse that too, and removing a framebuffer and unloading
+ * the driver rely on it. For the same reason each property may go back to SDR by
+ * itself.
+ */
 static int hermes_kms_connector_atomic_check(struct drm_connector *connector,
 					   struct drm_atomic_commit *state)
 {
@@ -339,32 +359,29 @@ static int hermes_kms_connector_atomic_check(struct drm_connector *connector,
 		drm_atomic_get_old_connector_state(state, connector);
 	struct hermes_kms_output *output =
 		container_of(connector, struct hermes_kms_output, connector);
-	struct drm_plane_state *plane_state;
-	const struct hdr_output_metadata *hdr;
-
 	const bool hdr_allowed = output->hdev->display.hdr_enable &&
 				 !READ_ONCE(output->sdr_only);
+	const bool new_colorspace = old->colorspace != new->colorspace;
+	const bool new_metadata = !drm_connector_atomic_hdr_metadata_equal(old, new);
+	const struct drm_property_blob *metadata = new->hdr_output_metadata;
+	const struct hdr_output_metadata *hdr = metadata ? metadata->data : NULL;
+	struct drm_plane_state *plane_state;
 
-	if (new->hdr_output_metadata) {
-		if (!hdr_allowed || new->hdr_output_metadata->length != sizeof(*hdr))
-			return -EINVAL;
-		hdr = new->hdr_output_metadata->data;
-		/* The EDID advertises traditional SDR and PQ, static type 1 only. */
-		if (hdr->metadata_type || hdr->hdmi_metadata_type1.metadata_type ||
-		    (hdr->hdmi_metadata_type1.eotf != 0 &&
-		     hdr->hdmi_metadata_type1.eotf != 2))
-			return -EINVAL;
-		if (hdr->hdmi_metadata_type1.eotf == 2 &&
-		    new->colorspace != DRM_MODE_COLORIMETRY_BT2020_RGB)
-			return -EINVAL;
-	}
-	if (new->colorspace != DRM_MODE_COLORIMETRY_DEFAULT &&
+	if (!new_colorspace && !new_metadata)
+		return 0;
+
+	if (new_metadata && metadata &&
+	    (!hdr_allowed || !hermes_kms_hdr_metadata_valid(metadata)))
+		return -EINVAL;
+	if (new_colorspace && new->colorspace != DRM_MODE_COLORIMETRY_DEFAULT &&
 	    (!hdr_allowed || new->colorspace != DRM_MODE_COLORIMETRY_BT2020_RGB))
 		return -EINVAL;
+	/* PQ is only ever BT.2020, but for an SDR monitor both have to go. */
+	if (hdr_allowed && hdr && hdr->hdmi_metadata_type1.eotf == 2 &&
+	    new->colorspace != DRM_MODE_COLORIMETRY_BT2020_RGB)
+		return -EINVAL;
 
-	if (new->crtc &&
-	    (old->colorspace != new->colorspace ||
-	     !drm_connector_atomic_hdr_metadata_equal(old, new))) {
+	if (new->crtc) {
 		/* Serialize colour-only commits with primary flips and run flush. */
 		plane_state = drm_atomic_get_plane_state(state, &output->primary);
 		if (IS_ERR(plane_state))

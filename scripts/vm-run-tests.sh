@@ -31,6 +31,7 @@ TESTS=(
 	"imported-scanout||"
 	"hdr|modetest edid-decode|"
 	"hdr-capture||"
+	"hdr-leftover||"
 	"color-pipeline|ffmpeg ffprobe|"
 	"writeback|udevadm|"
 	"multi-device|modetest|"

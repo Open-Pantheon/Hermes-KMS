@@ -345,6 +345,9 @@ before running a test manually.
   an output connected with `SET_OUTPUT_SDR_ONLY` (`hermes-kmsctl --sdr-only`)
   publishes the 128-byte base EDID, and the same output without the flag the
   256-byte one with the CTA extension. Needs no GPU or compositor;
+- `scripts/vm-hdr-leftover-test.sh` turns HDR on, reconnects the output as SDR-only
+  and checks that the compositor can still flip and turn it off, and that asking
+  for HDR is refused;
 - `scripts/vm-hdr-capture-test.sh` exercises ten-bit SDR/HDR capture,
   metadata-only and nonblocking commits, invalid state, old ABI access,
   producer fences, session revocation and read-only frame and cursor exports.

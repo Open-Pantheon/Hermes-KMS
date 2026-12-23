@@ -27,6 +27,7 @@ modules.builtin
 /tests/events
 /tests/flip-events
 /tests/hdr-capture
+/tests/hdr-leftover
 /tests/libhermeskms
 /tests/mode-limits
 /tests/obs-source

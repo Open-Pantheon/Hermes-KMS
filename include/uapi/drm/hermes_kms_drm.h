@@ -151,11 +151,13 @@ extern "C" {
  * -EINVAL).
  *
  * SDR_ONLY: on a card loaded with hdr_enable, connect this output as an SDR
- * monitor: its EDID drops the HDR extension block and commits carrying HDR
+ * monitor: its EDID drops the HDR extension block and commits that set HDR
  * metadata or a BT2020 colorspace are refused. It lets a client that asked
  * for SDR get SDR from a compositor that turns HDR on whenever the monitor
  * offers it. The flag is applied on every enabling SET_OUTPUT; changing it
- * on a connected output re-probes the connector and sends a hotplug.
+ * on a connected output re-probes the connector and sends a hotplug. HDR that
+ * is on by then stays on until the compositor has turned it off, and the color
+ * of each frame says so.
  *
  * REFRESH_MILLIHZ (uapi >= 17): on enable, refresh_hz is in millihertz
  * on both input and return, from 1000 through max_refresh_hz * 1000.

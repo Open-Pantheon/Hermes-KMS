@@ -182,6 +182,11 @@ subject to change between minor releases.
 
 ### Fixed
 
+- An output stays usable when a client reconnects it as SDR-only
+  (`SET_OUTPUT_SDR_ONLY`) while it shows HDR. The driver refused every later
+  commit that carried the old HDR state along, so the compositor could neither
+  flip nor turn the output off, and unloading the module ended in kernel
+  warnings. Only commits that ask for HDR are refused now.
 - A DRM master could set modes whose timings overflow the kernel's 32-bit
   arithmetic, and the vblank timer then took up to half a CPU. Modes are checked
   in 64 bits against `max_refresh_hz`, and interlaced and double-scanned modes and
