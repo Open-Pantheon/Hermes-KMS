@@ -42,6 +42,7 @@ TESTS=(
 	"events||"
 	"damage||"
 	"flip-events||"
+	"mode-limits||"
 	"kunit||"
 	"tracepoints||"
 	"session-pool|seatd udevadm|"

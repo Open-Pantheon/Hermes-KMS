@@ -281,6 +281,9 @@ before running a test manually.
   just before another refresh rate, another size, or the output going off and
   on. It checks that each flip gets exactly one event, also when a consumer
   holds the frame, and that the new mode's flips come at its rate;
+- `scripts/vm-mode-limits-test.sh` offers modes that a compositor could make up,
+  such as timings that overflow, and checks that only those within the card's
+  limits are accepted;
 - `scripts/vm-libhermeskms-test.sh` — runs the capture cycle through
   [libhermeskms](libhermeskms.md) on the driver under test and on the last
   driver without `RELEASE_FRAME` (built by `vm-run-tests.sh` from git history),

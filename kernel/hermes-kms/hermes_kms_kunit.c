@@ -149,6 +149,52 @@ static void hermes_kms_test_mode_millihz(struct kunit *test)
 	mode.clock = 148500;
 	mode.vtotal = 0;
 	KUNIT_EXPECT_EQ(test, hermes_kms_mode_millihz(&mode), 0);
+	/* The highest clock over the fewest pixels is more than 32 bits hold. */
+	mode.clock = INT_MAX;
+	mode.htotal = mode.vtotal = 1;
+	KUNIT_EXPECT_EQ(test, hermes_kms_mode_millihz(&mode), U32_MAX);
+}
+
+/* Timings that DRM's own arithmetic overflows on, or that nothing asks for. */
+static void hermes_kms_test_mode_overflow(struct kunit *test)
+{
+	static const struct {
+		const char *name;
+		int clock;
+		u16 htotal, vtotal, vscan;
+		u32 flags;
+		enum drm_mode_status status;
+	} modes[] = {
+		{ "60 Hz", 148500, 2200, 1125, 0, 0, MODE_OK },
+		{ "one scan", 148500, 2200, 1125, 1, 0, MODE_OK },
+		{ "0.5 Hz", 1238, 2200, 1125, 0, 0, MODE_OK },
+		{ "0.4 Hz", 990, 2200, 1125, 0, 0, MODE_CLOCK_LOW },
+		{ "highest clock", INT_MAX, 2200, 1125, 0, 0, MODE_CLOCK_HIGH },
+		/* drm_mode_vrefresh() says 0, and the 16-bit line count is 1. */
+		{ "line count", INT_MAX, 2200, 1125, 3437, 0, MODE_NO_VSCAN },
+		{ "pixel count", 257000000, 65535, 65535, 0, 0, MODE_BAD },
+		{ "interlaced", 74250, 2200, 1125, 0, DRM_MODE_FLAG_INTERLACE,
+		  MODE_NO_INTERLACE },
+		{ "double-scanned", 297000, 2200, 1125, 0, DRM_MODE_FLAG_DBLSCAN,
+		  MODE_NO_DBLESCAN },
+	};
+	const struct hermes_kms_display_config display = {
+		.min_width = 640, .min_height = 480,
+		.max_width = 2560, .max_height = 1440, .max_refresh_hz = 144,
+	};
+	unsigned int i;
+
+	KUNIT_EXPECT_EQ(test, (u16)(1125 * 3437), 1);
+	for (i = 0; i < ARRAY_SIZE(modes); i++) {
+		struct drm_display_mode mode = {
+			.hdisplay = 1920, .vdisplay = 1080, .clock = modes[i].clock,
+			.htotal = modes[i].htotal, .vtotal = modes[i].vtotal,
+			.vscan = modes[i].vscan, .flags = modes[i].flags,
+		};
+
+		KUNIT_EXPECT_EQ_MSG(test, hermes_kms_plane_mode_valid(&display, &mode),
+				    modes[i].status, "%s", modes[i].name);
+	}
 }
 
 /* SET_OUTPUT and the atomic check agree on every edge of the range. */
@@ -344,6 +390,7 @@ static void hermes_kms_test_serial(struct kunit *test)
 static struct kunit_case hermes_kms_mode_cases[] = {
 	KUNIT_CASE_PARAM(hermes_kms_test_exact_mode, hermes_kms_test_mode_gen_params),
 	KUNIT_CASE(hermes_kms_test_mode_millihz),
+	KUNIT_CASE(hermes_kms_test_mode_overflow),
 	KUNIT_CASE(hermes_kms_test_mode_range),
 	KUNIT_CASE_PARAM(hermes_kms_test_monitor, hermes_kms_test_display_gen_params),
 	KUNIT_CASE(hermes_kms_test_requested_mode),

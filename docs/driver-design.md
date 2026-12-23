@@ -257,6 +257,13 @@ its original whole-Hz units and zero selects the default. The module and
 configfs defaults stay in whole Hz. The driver compares requests in millihertz
 so changing 60 Hz to 59.940 Hz triggers a reprobe without replacing the session.
 
+`SET_OUTPUT` is not the only way to a mode: a DRM master can set one it made up.
+The software timer fires at that mode's rate, so the check that every modeset goes
+through bounds the rate at both ends. It computes in 64 bits, because
+`drm_mode_vrefresh()` and the timestamping constants overflow for some timings and
+then give a harmless-looking rate. Interlaced, double-scanned and multi-scan modes
+are refused.
+
 CVT uses the nearest whole Hz for blanking. After correcting the visible
 width, the driver computes the preferred mode's pixel clock in kHz as
 `round(htotal * vtotal * requested_millihz / 1000000)`. For progressive

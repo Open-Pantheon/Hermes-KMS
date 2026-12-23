@@ -182,6 +182,10 @@ subject to change between minor releases.
 
 ### Fixed
 
+- A DRM master could set modes whose timings overflow the kernel's 32-bit
+  arithmetic, and the vblank timer then took up to half a CPU. Modes are checked
+  in 64 bits against `max_refresh_hz`, and interlaced and double-scanned modes and
+  those below 0.5 Hz are refused.
 - On Ubuntu 24.04 (systemd 255), the user at the desktop could open the private
   render nodes of session cards and of cards with an `access_uid`, read-write,
   while the configured user lost access. `hermes-kms-setup` then failed with

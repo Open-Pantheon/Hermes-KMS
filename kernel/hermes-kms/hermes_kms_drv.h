@@ -740,6 +740,7 @@ int hermes_kms_ioctl_get_metrics(struct drm_device *drm, void *data,
 				 struct drm_file *file);
 int hermes_kms_ioctl_get_identity(struct drm_device *drm, void *data,
 				  struct drm_file *file);
+u32 hermes_kms_mode_millihz(const struct drm_display_mode *mode);
 bool hermes_kms_valid_requested_mode(
 	const struct hermes_kms_display_config *display,
 	u32 width, u32 height, u64 refresh_millihz);
@@ -825,7 +826,6 @@ static inline bool hermes_kms_dynamic_devices_available(void) { return false; }
 struct drm_display_mode *
 hermes_kms_exact_cvt_mode(struct drm_device *drm, u32 width, u32 height,
 			  u32 refresh_millihz);
-u32 hermes_kms_mode_millihz(const struct drm_display_mode *mode);
 u32 hermes_kms_serial_from_name(const char *name);
 void hermes_kms_new_token_value(u64 value[2]);
 int hermes_kms_match_token_locked(struct hermes_kms_output *output,

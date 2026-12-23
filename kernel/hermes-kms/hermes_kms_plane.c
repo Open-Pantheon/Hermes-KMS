@@ -14,10 +14,21 @@ static const u32 hermes_kms_cursor_formats[] = {
 	DRM_FORMAT_ARGB8888,
 };
 
+/*
+ * Whether the card can run @mode, which any DRM master may make up. The vblank
+ * timer fires at the mode's own rate, and drm_calc_timestamping_constants()
+ * works that out in 32 bits. Timings that overflow it, or drm_mode_vrefresh(),
+ * which answers 0 then, would interrupt the CPU as fast as it can go. So bound
+ * the rate at both ends, computed in 64 bits, and the size of a frame. There is
+ * no use for a picture scanned in fields or several times over either, and their
+ * line counts can overflow as well.
+ */
 enum drm_mode_status
 hermes_kms_plane_mode_valid(const struct hermes_kms_display_config *display,
 			    const struct drm_display_mode *mode)
 {
+	u32 refresh_hz;
+
 	if (mode->hdisplay < display->min_width ||
 	    mode->vdisplay < display->min_height)
 		return MODE_BAD;
@@ -26,8 +37,21 @@ hermes_kms_plane_mode_valid(const struct hermes_kms_display_config *display,
 	    mode->vdisplay > display->max_height)
 		return MODE_VIRTUAL_X;
 
-	if (drm_mode_vrefresh(mode) > display->max_refresh_hz)
+	if (mode->flags & DRM_MODE_FLAG_INTERLACE)
+		return MODE_NO_INTERLACE;
+	if (mode->flags & DRM_MODE_FLAG_DBLSCAN)
+		return MODE_NO_DBLESCAN;
+	if (mode->vscan > 1)
+		return MODE_NO_VSCAN;
+	if ((u64)mode->htotal * mode->vtotal > INT_MAX)
+		return MODE_BAD;
+
+	/* To the nearest Hz, as the limit is. At 0.5 Hz a frame still fits. */
+	refresh_hz = DIV_ROUND_CLOSEST_ULL(hermes_kms_mode_millihz(mode), 1000);
+	if (refresh_hz > display->max_refresh_hz)
 		return MODE_CLOCK_HIGH;
+	if (!refresh_hz)
+		return MODE_CLOCK_LOW;
 
 	return MODE_OK;
 }

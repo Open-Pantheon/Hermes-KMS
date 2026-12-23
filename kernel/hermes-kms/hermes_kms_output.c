@@ -154,9 +154,11 @@ unlock_context:
 	return ret;
 }
 
-/* Mirror drm_mode_vrefresh() scan factors, rounding only at millihertz. */
-VISIBLE_IF_TESTED u32
-hermes_kms_mode_millihz(const struct drm_display_mode *mode)
+/*
+ * Mirror drm_mode_vrefresh() scan factors, rounding only at millihertz. A rate
+ * too high for the result saturates it.
+ */
+u32 hermes_kms_mode_millihz(const struct drm_display_mode *mode)
 {
 	u64 pixels = (u64)mode->htotal * mode->vtotal;
 	u64 clock = (u64)mode->clock * 1000000;
@@ -170,7 +172,7 @@ hermes_kms_mode_millihz(const struct drm_display_mode *mode)
 	if (mode->vscan > 1)
 		pixels *= mode->vscan;
 
-	return DIV64_U64_ROUND_CLOSEST(clock, pixels);
+	return min_t(u64, DIV64_U64_ROUND_CLOSEST(clock, pixels), U32_MAX);
 }
 
 int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
