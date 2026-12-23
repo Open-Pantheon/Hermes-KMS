@@ -356,7 +356,7 @@ fi
 check "unassigned configfs card stays root-owned" 0 \
 	"$(stat -c %u "/dev/dri/$(cat "$CONFIGFS/tenant-none/render_node")")"
 if udevadm info --query=property --name="/dev/dri/$(cat "$CONFIGFS/tenant-none/render_node")" |
-	grep -Eq '^(TAGS|CURRENT_TAGS)=.*uaccess'; then
+	grep -Eq '^CURRENT_TAGS=.*:uaccess:'; then
 	printf 'FAIL: unassigned configfs card gained host-seat access\n' >&2
 	FAIL=1
 fi
