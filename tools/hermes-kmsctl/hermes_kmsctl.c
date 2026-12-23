@@ -533,16 +533,24 @@ static int print_frame(int fd, int argc, char **argv)
 		}
 	}
 
+	const struct drm_hermes_kms_acquire_frame request = frame;
+
 	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) < 0) {
 		perror("GET_CAPS");
 		return 1;
 	}
-	if (caps.flags & HERMES_KMS_CAP_FRAME_COLOR) {
-		frame2.frame = frame;
-		ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2, &frame2);
-		frame = frame2.frame;
-	} else {
-		ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame);
+	/* ESTALE means that a flip came in between: ask for the new frame. */
+	for (int attempt = 0; attempt < 100; attempt++) {
+		if (caps.flags & HERMES_KMS_CAP_FRAME_COLOR) {
+			frame2.frame = request;
+			ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2, &frame2);
+			frame = frame2.frame;
+		} else {
+			frame = request;
+			ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame);
+		}
+		if (ret == 0 || errno != ESTALE)
+			break;
 	}
 	if (ret < 0) {
 		perror("ACQUIRE_FRAME");
