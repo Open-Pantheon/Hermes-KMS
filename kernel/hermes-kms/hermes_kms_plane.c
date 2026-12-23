@@ -4,6 +4,8 @@
  * composes into, and the cursor plane.
  */
 
+#include <linux/dma-fence.h>
+
 #include <drm/drm_blend.h>
 
 #include "hermes_kms_drv.h"
@@ -56,6 +58,20 @@ hermes_kms_plane_mode_valid(const struct hermes_kms_display_config *display,
 	return MODE_OK;
 }
 
+/*
+ * A fence says when the framebuffer is drawn. DRM takes one for a plane that is
+ * being hidden too, but its commit helper then warns, and waits although nothing
+ * will be read. A compositor may well do it, so drop the fence instead of failing
+ * the commit.
+ */
+static void hermes_kms_plane_drop_stray_fence(struct drm_plane_state *new_state)
+{
+	if (new_state->fb)
+		return;
+	dma_fence_put(new_state->fence);
+	new_state->fence = NULL;
+}
+
 static int hermes_kms_plane_atomic_check(struct drm_plane *plane,
 					 struct drm_atomic_commit *state)
 {
@@ -64,6 +80,7 @@ static int hermes_kms_plane_atomic_check(struct drm_plane *plane,
 	struct drm_crtc_state *crtc_state;
 	int ret;
 
+	hermes_kms_plane_drop_stray_fence(new_state);
 	if (!new_state->crtc)
 		return 0;
 
@@ -172,6 +189,7 @@ static int hermes_kms_cursor_atomic_check(struct drm_plane *plane,
 		drm_atomic_get_new_plane_state(state, plane);
 	struct drm_crtc_state *crtc_state;
 
+	hermes_kms_plane_drop_stray_fence(new_state);
 	if (!new_state->crtc)
 		return 0;
 	if (new_state->fb &&
