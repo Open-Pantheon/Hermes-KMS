@@ -586,7 +586,7 @@ and a three-card pool created and removed in one run.
 Hermes-KMS is controlled through explicit DRM ioctls, not by scraping logs or
 guessing connector names. The UAPI is public and consumer-neutral.
 
-The current UAPI is version 18 and lives in
+The current UAPI is version 20 and lives in
 `include/uapi/drm/hermes_kms_drm.h`. It provides:
 
 - version discovery;
