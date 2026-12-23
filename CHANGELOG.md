@@ -202,6 +202,8 @@ subject to change between minor releases.
   arithmetic, and the vblank timer then took up to half a CPU. Modes are checked
   in 64 bits against `max_refresh_hz`, and interlaced and double-scanned modes and
   those below 0.5 Hz are refused.
+- `non_desktop=1` still marks the connector after a probe, which used to set the
+  property back to 0.
 - Hiding a plane with an `IN_FENCE_FD` no longer waits for that fence, or makes
   the kernel print a warning.
 - On Ubuntu 24.04 (systemd 255), the user at the desktop could open the private

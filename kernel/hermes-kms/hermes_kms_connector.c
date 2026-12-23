@@ -229,6 +229,14 @@ int hermes_kms_prune_modes(struct drm_connector *connector,
 	return pruned;
 }
 
+/* Ask compositors to leave the output alone (non_desktop=1). */
+static void hermes_kms_mark_non_desktop(struct drm_connector *connector)
+{
+	connector->display_info.non_desktop = true;
+	drm_object_property_set_value(&connector->base,
+				      connector->dev->mode_config.non_desktop_property, 1);
+}
+
 static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 {
 	int count = 0;
@@ -271,6 +279,9 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 		count += drm_edid_connector_add_modes(connector);
 		drm_edid_free(drm_edid);
 	}
+	/* Reading an EDID that doesn't say so takes the mark off again. */
+	if (output->hdev->display.non_desktop)
+		hermes_kms_mark_non_desktop(connector);
 
 	/*
 	 * Synthesize the exact mode the userspace owner asked for. A remote
@@ -487,12 +498,8 @@ int hermes_kms_connector_init(struct hermes_kms_output *output)
 	 * separately via DRM_IOCTL_HERMES_KMS_GET_IDENTITY (output_name).
 	 */
 
-	output->connector.display_info.non_desktop =
-		output->hdev->display.non_desktop;
-	if (drm->mode_config.non_desktop_property)
-		drm_object_attach_property(&output->connector.base,
-					   drm->mode_config.non_desktop_property,
-					   output->hdev->display.non_desktop ? 1 : 0);
+	if (output->hdev->display.non_desktop)
+		hermes_kms_mark_non_desktop(&output->connector);
 	output->connector.polled = DRM_CONNECTOR_POLL_CONNECT |
 				   DRM_CONNECTOR_POLL_DISCONNECT;
 

@@ -468,6 +468,23 @@ if [ -n "$runtime_connector" ]; then
 	fi
 fi
 rmdir "$CONFIGFS/runtime-only"
+
+# The property has to survive a probe, where DRM takes what it says from the EDID.
+non_desktop()
+{
+	modetest -M hermes-kms -c >/dev/null
+	modetest -M hermes-kms -c | awk '
+		/^\t[0-9]+ / { property = $2 }
+		property == "non-desktop:" && $1 == "value:" { printf "%s%s", sep, $2; sep = " " }'
+}
+for non_desktop in 1 0; do
+	mkdir "$CONFIGFS/headset"
+	printf 1 > "$CONFIGFS/headset/initial_enabled"
+	printf '%s' "$non_desktop" > "$CONFIGFS/headset/non_desktop"
+	printf 1 > "$CONFIGFS/headset/enabled"
+	check "non-desktop property with non_desktop=$non_desktop" "$non_desktop" "$(non_desktop)"
+	rmdir "$CONFIGFS/headset"
+done
 rmmod hermes_kms
 LOADED_BY_TEST=0
 
