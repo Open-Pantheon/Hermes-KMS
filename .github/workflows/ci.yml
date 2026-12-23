@@ -559,25 +559,31 @@ jobs:
           test "${#core[@]}" -eq 1
           test "${#broker[@]}" -eq 1
           test "${#compositor[@]}" -eq 1
-          rpm -qpl "${core[0]}" | grep -Fqx \
-            "/usr/src/hermes-kms-$(bash scripts/check-release-version.sh)/dkms.conf"
-          rpm -qpl "${core[0]}" | grep -Fqx \
-            '/usr/lib/udev/rules.d/72-hermes-kms-render-access.rules'
-          rpm -qpl "${broker[0]}" | grep -Fqx \
-            '/usr/lib/systemd/system/hermes-kms-seatd@.service'
-          if rpm -qpl "${broker[0]}" | grep -q '/usr/src/'; then
+          # Search files, not pipes: `grep -q` stops at the first match, and with
+          # pipefail the command that is still writing then fails the step.
+          lists=$(mktemp -d)
+          for package in core broker compositor; do
+            declare -n rpm_file=$package
+            rpm -qpl "${rpm_file[0]}" >"$lists/$package.files"
+            rpm -qp --requires "${rpm_file[0]}" >"$lists/$package.requires"
+            rpm -qp --scripts "${rpm_file[0]}" >"$lists/$package.scripts"
+          done
+          grep -Fqx "/usr/src/hermes-kms-$(bash scripts/check-release-version.sh)/dkms.conf" "$lists/core.files"
+          grep -Fqx '/usr/lib/udev/rules.d/72-hermes-kms-render-access.rules' "$lists/core.files"
+          grep -Fqx '/usr/lib/systemd/system/hermes-kms-seatd@.service' "$lists/broker.files"
+          if grep -q '/usr/src/' "$lists/broker.files"; then
             echo 'broker RPM unexpectedly contains DKMS sources' >&2
             exit 1
           fi
-          rpm -qp --requires "${core[0]}" | grep -q '^dkms'
-          rpm -qp --requires "${broker[0]}" | grep -q '^hermes-kms-dkms'
-          rpm -qp --scripts "${core[0]}" | grep -q 'dkms add'
-          rpm -qpl "${compositor[0]}" | grep -Fqx '/usr/lib/hermes-kms/libhermes-kms-gpu-pair.so'
-          rpm -qpl "${compositor[0]}" | grep -Fqx '/usr/lib/hermes-kms/hermes-kms-kwin'
-          rpm -qpl "${compositor[0]}" | grep -Fqx '/usr/lib/hermes-kms/libhermes-kms-aquamarine.so'
-          rpm -qpl "${compositor[0]}" | grep -Fqx '/usr/lib/hermes-kms/hermes-kms-hyprland'
-          rpm -qp --requires "${compositor[0]}" | grep -q '^hermes-kms-dkms'
-          rpm -qp --requires "${compositor[0]}" | grep -q '^libdrm.so.2'
+          grep -q '^dkms' "$lists/core.requires"
+          grep -q '^hermes-kms-dkms' "$lists/broker.requires"
+          grep -q 'dkms add' "$lists/core.scripts"
+          grep -Fqx '/usr/lib/hermes-kms/libhermes-kms-gpu-pair.so' "$lists/compositor.files"
+          grep -Fqx '/usr/lib/hermes-kms/hermes-kms-kwin' "$lists/compositor.files"
+          grep -Fqx '/usr/lib/hermes-kms/libhermes-kms-aquamarine.so' "$lists/compositor.files"
+          grep -Fqx '/usr/lib/hermes-kms/hermes-kms-hyprland' "$lists/compositor.files"
+          grep -q '^hermes-kms-dkms' "$lists/compositor.requires"
+          grep -q '^libdrm.so.2' "$lists/compositor.requires"
           cd native-assets
           sha256sum -- *.rpm > RPM_SHA256SUMS
           sha256sum --check RPM_SHA256SUMS
