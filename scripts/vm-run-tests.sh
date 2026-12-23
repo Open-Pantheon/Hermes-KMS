@@ -46,6 +46,7 @@ TESTS=(
 	"flip-events||"
 	"explicit-sync||"
 	"mode-limits||"
+	"fuzz||"
 	"kunit||"
 	"tracepoints||"
 	"session-pool|seatd udevadm|"
@@ -179,7 +180,9 @@ run+=(--disable-microvm --memory 2G --cpus 4 --rwdir "$log_dir"
 
 # The guest does not inherit this environment; pass on what tests read.
 guest_env=
-[ -z "${IGT_TESTS_DIR:-}" ] || guest_env="IGT_TESTS_DIR='$IGT_TESTS_DIR'"
+for variable in IGT_TESTS_DIR HERMES_FUZZ_SECONDS HERMES_FUZZ_SEED; do
+	[ -z "${!variable:-}" ] || guest_env+="$variable='${!variable}' "
+done
 
 # Run one test and print its result in one piece. The status goes to a file,
 # because with --jobs this runs in a subshell.

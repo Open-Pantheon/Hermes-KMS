@@ -290,6 +290,12 @@ before running a test manually.
 - `scripts/vm-hotplug-races-test.sh` commits a frame as soon as the connector reads
   connected and checks that none is lost, and removes cards while their
   compositor closes them;
+- `scripts/vm-fuzz-test.sh` uses the whole driver at random: compositors commit,
+  clients capture, cards come and go and signals arrive, with some requests wrong.
+  It passes when no thread hangs, the module unloads and the kernel has nothing
+  to report, so it means most on the debug kernel. `HERMES_FUZZ_SECONDS` and
+  `HERMES_FUZZ_SEED` set its length and its seed. A seed doesn't repeat a run
+  exactly, because the threads race;
 - `scripts/vm-libhermeskms-test.sh` — runs the capture cycle through
   [libhermeskms](libhermeskms.md) on the driver under test and on the last
   driver without `RELEASE_FRAME` (built by `vm-run-tests.sh` from git history),

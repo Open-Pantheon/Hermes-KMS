@@ -27,6 +27,7 @@ modules.builtin
 /tests/events
 /tests/explicit-sync
 /tests/flip-events
+/tests/fuzz
 /tests/hdr-capture
 /tests/hdr-leftover
 /tests/hotplug-races
