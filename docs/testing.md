@@ -201,6 +201,18 @@ scripts/vm-run-tests.sh --kernel ~/linux-debug configfs session-lifecycle
 
 Logs, and each guest's kernel log, go to `build/vm-tests/`.
 
+CI does not build that kernel each time. It downloads it from the releases of
+[vm-kernels](https://github.com/Open-Pantheon/vm-kernels), which are named
+after the kernel version and a digest of `scripts/vm-debug.config` and
+`scripts/vm-build-kernel.sh`. After a change to either, or to the version, CI
+builds the kernel itself until one is published for it: run the workflow of
+that repository with the branch that has the change. On Ubuntu 24.04, which
+the published kernels are built on, this downloads the same one:
+
+```bash
+scripts/vm-prebuilt-kernel.sh fetch 7.3.9 ~/linux-debug
+```
+
 Its `igt` test runs the DRM core and generic KMS tests of
 [IGT](https://gitlab.freedesktop.org/drm/igt-gpu-tools), the DRM subsystem's
 conformance suite, and compares each subtest's result with

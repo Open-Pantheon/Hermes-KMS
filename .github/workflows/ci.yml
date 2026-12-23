@@ -395,21 +395,35 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
+      # Published by Open-Pantheon/vm-kernels. There is none yet for a kernel
+      # whose configuration this change edits, so that one is built here.
+      - name: Download the debug kernel
+        id: prebuilt
+        run: |
+          status=0
+          scripts/vm-prebuilt-kernel.sh fetch "$KERNEL" "$KERNEL_TREE" || status=$?
+          case $status in
+            0) echo "found=true" >> "$GITHUB_OUTPUT" ;;
+            3) echo "::notice::No kernel is published for this configuration; building it." ;;
+            *) exit "$status" ;;
+          esac
+
       # Restored and saved apart: a job that fails or runs out of time later
       # still leaves the kernel, which takes a quarter of an hour, for the next.
       - name: Restore the debug kernel
         id: kernel-cache
+        if: steps.prebuilt.outputs.found != 'true'
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.KERNEL_TREE }}
           key: vm-kernel-${{ matrix.kernel }}-${{ hashFiles('scripts/vm-debug.config') }}-vng-1.42
 
       - name: Build the debug kernel
-        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        if: steps.prebuilt.outputs.found != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
         run: bash scripts/vm-build-kernel.sh "$KERNEL" "$KERNEL_TREE"
 
       - name: Save the debug kernel
-        if: steps.kernel-cache.outputs.cache-hit != 'true'
+        if: steps.prebuilt.outputs.found != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ${{ env.KERNEL_TREE }}
