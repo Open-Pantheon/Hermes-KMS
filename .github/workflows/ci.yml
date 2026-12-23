@@ -363,10 +363,12 @@ jobs:
         kernel: ['7.3.9']
     env:
       KERNEL: ${{ matrix.kernel }}
-      KERNEL_TREE: ${{ github.workspace }}/../linux
+      # Outside the checkout, and without a "..": actions/cache saves nothing
+      # for a path that has one, and only warns.
+      KERNEL_TREE: /home/runner/linux
       # tests/igt-expected.txt was recorded with this release.
       IGT_VERSION: v2.6
-      IGT_DIR: ${{ github.workspace }}/../igt
+      IGT_DIR: /home/runner/igt
     steps:
       - uses: actions/checkout@v4
         with:
