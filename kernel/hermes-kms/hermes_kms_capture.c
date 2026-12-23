@@ -939,25 +939,15 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	output->last_acquire_ns = ktime_get_ns();
 	if (!output->framebuffer) {
 		output->acquire_no_frame_count++;
-		if (output->acquire_no_frame_log_count < 5) {
-			output->acquire_no_frame_log_count++;
-			drm_info(drm,
-				 "%s ACQUIRE_FRAME has no framebuffer yet: output_enabled=%d owner_pid=%d session=%llu sequence=%llu\n",
-				 output->output_name, output->output_enabled,
-					 output->owner_pid ? output->owner_pid : -1,
-					 (unsigned long long)output->session_id,
-					 (unsigned long long)atomic64_read(
-						 &output->frame_sequence));
-		} else {
-			drm_dbg_kms_ratelimited(drm,
-						"%s ACQUIRE_FRAME has no framebuffer yet: output_enabled=%d owner_pid=%d session=%llu sequence=%llu\n",
-						output->output_name,
-						output->output_enabled,
-						output->owner_pid ? output->owner_pid : -1,
-						(unsigned long long)output->session_id,
-						(unsigned long long)atomic64_read(
-							&output->frame_sequence));
-		}
+		/* A client that polls gets here all the time before the first frame. */
+		drm_dbg_kms_ratelimited(drm,
+					"%s ACQUIRE_FRAME has no framebuffer yet: output_enabled=%d owner_pid=%d session=%llu sequence=%llu\n",
+					output->output_name,
+					output->output_enabled,
+					output->owner_pid ? output->owner_pid : -1,
+					(unsigned long long)output->session_id,
+					(unsigned long long)atomic64_read(
+						&output->frame_sequence));
 		hermes_kms_unlock_scoped_output(context, output);
 		return -ENODATA;
 	}

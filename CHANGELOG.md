@@ -180,6 +180,8 @@ subject to change between minor releases.
   device. The KWin preload stays the supported path for 10-bit output.
 
 ### Changed
+- Mode probes and polling for a first frame no longer write to the kernel log
+  each time. Turn on DRM's debug messages to see them.
 - The kernel module is built from one source file per subsystem, sharing
   `hermes_kms_drv.h`, instead of one 6,900-line `hermes_kms.c`; the
   [driver design](docs/driver-design.md#source-layout) lists what each holds.

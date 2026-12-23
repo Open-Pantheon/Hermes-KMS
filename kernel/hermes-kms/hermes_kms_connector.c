@@ -316,11 +316,11 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 			mode->type |= DRM_MODE_TYPE_PREFERRED | DRM_MODE_TYPE_DRIVER;
 			drm_mode_probed_add(connector, mode);
 			count++;
-			drm_info(connector->dev,
-				 "get_modes added preferred exact mode requested=%ux%u active=%dx%d clock=%d vrefresh=%d name=%s\n",
-				 width, height, mode->hdisplay, mode->vdisplay,
-				 mode->clock,
-				 drm_mode_vrefresh(mode), mode->name);
+			drm_dbg_kms(connector->dev,
+				    "get_modes added preferred exact mode requested=%ux%u active=%dx%d clock=%d vrefresh=%d name=%s\n",
+				    width, height, mode->hdisplay, mode->vdisplay,
+				    mode->clock,
+				    drm_mode_vrefresh(mode), mode->name);
 		} else {
 			drm_warn(connector->dev,
 				 "get_modes: exact CVT mode %ux%u@%u mHz returned NULL\n",

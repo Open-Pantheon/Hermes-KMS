@@ -488,7 +488,6 @@ struct hermes_kms_output {
 	u64 last_dmabuf_export_ns;
 	u64 last_sync_file_export_ns;
 	u64 last_logged_framebuffer_id;
-	u64 acquire_no_frame_log_count;
 };
 
 struct hermes_kms_device {
