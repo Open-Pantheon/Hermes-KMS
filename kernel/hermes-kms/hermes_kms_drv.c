@@ -832,10 +832,7 @@ static void hermes_kms_remove(struct platform_device *pdev)
 		hermes_kms_clear_cursor_metadata_locked(output);
 		mutex_unlock(&output->state_lock);
 
-		mutex_lock(&output->export_lock);
-		hermes_kms_drop_export_cache_locked(&output->frame_export_cache);
-		hermes_kms_drop_export_cache_locked(&output->cursor_export_cache);
-		mutex_unlock(&output->export_lock);
+		hermes_kms_drop_export_caches(output);
 
 		if (fb)
 			drm_framebuffer_put(fb);

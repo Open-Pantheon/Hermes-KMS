@@ -574,7 +574,15 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		mutex_unlock(&context->lock);
 		return -EAGAIN;
 	}
-	if (owner_assigned) {
+	/*
+	 * What an output shows when it changes hands is not for the new session,
+	 * and frames are ignored until it is gone. An output that was off shows
+	 * nothing, and must not miss a frame: a compositor may commit as soon as
+	 * the connector reads connected, and then have nothing more to draw.
+	 */
+	if (owner_assigned &&
+	    (output->framebuffer || output->cursor_framebuffer ||
+	     output->cursor_position_valid)) {
 		output->output_transitioning = true;
 		session_transition = true;
 	}
@@ -602,28 +610,25 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	if (session_transition) {
 		hermes_kms_track_frame(output, NULL, NULL, NULL, false);
 		hermes_kms_track_cursor(output, NULL, false);
-		wake_up_interruptible(&output->frame_wait);
+		mutex_lock(&output->state_lock);
+		output->output_transitioning = false;
+		mutex_unlock(&output->state_lock);
+	} else if (owner_assigned) {
+		/* An export that raced with the last session's end may be back. */
+		hermes_kms_drop_export_caches(output);
 	}
+	if (owner_assigned)
+		wake_up_interruptible(&output->frame_wait);
 	if (!was_enabled)
 		wake_up_interruptible(&output->connection_wait);
 
 	/* Exact repeats are successful without reprobe, hotplug, counters or logs. */
 	if (!state_changed) {
-		if (session_transition) {
-			mutex_lock(&output->state_lock);
-			output->output_transitioning = false;
-			mutex_unlock(&output->state_lock);
-		}
 		mutex_unlock(&context->lock);
 		return 0;
 	}
 
 	hotplug_sent = hermes_kms_hotplug_event(output, mode_changed || sdr_changed);
-	if (session_transition) {
-		mutex_lock(&output->state_lock);
-		output->output_transitioning = false;
-		mutex_unlock(&output->state_lock);
-	}
 	if (hotplug_sent)
 		request->result_flags |= HERMES_KMS_SET_OUTPUT_RESULT_HOTPLUG_SENT;
 	drm_dbg_kms(drm,

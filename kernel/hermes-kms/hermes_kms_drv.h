@@ -773,6 +773,7 @@ void hermes_kms_retire_readers(struct hermes_kms_output *output,
 			       struct drm_framebuffer *old_fb,
 			       struct drm_framebuffer *fb);
 void hermes_kms_drop_export_cache_locked(struct hermes_kms_export_cache *cache);
+void hermes_kms_drop_export_caches(struct hermes_kms_output *output);
 int hermes_kms_ioctl_wait_frame(struct drm_device *drm, void *data,
 				struct drm_file *file);
 int hermes_kms_ioctl_wait_update(struct drm_device *drm, void *data,

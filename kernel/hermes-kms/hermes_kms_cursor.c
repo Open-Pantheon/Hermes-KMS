@@ -68,9 +68,11 @@ void hermes_kms_track_cursor(struct hermes_kms_output *output,
 		drm_framebuffer_get(fb);
 
 	mutex_lock(&output->state_lock);
-	if (fb && (!output->output_enabled || output->output_transitioning)) {
+	/* A commit on an output that is off leaves nothing for the next session. */
+	if (state && (!output->output_enabled || output->output_transitioning)) {
 		mutex_unlock(&output->state_lock);
-		drm_framebuffer_put(fb);
+		if (fb)
+			drm_framebuffer_put(fb);
 		return;
 	}
 

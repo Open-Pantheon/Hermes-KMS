@@ -639,7 +639,7 @@ uninstall-dev-udev:
 # Keep the guest runner and cleanup in sync with the integration build.
 TEST_BINARIES := tests/capture-bench tests/color-pipeline tests/damage tests/events \
 	tests/flip-events tests/hdr-capture tests/hdr-leftover \
-	tests/libhermeskms tests/mode-limits \
+	tests/hotplug-races tests/libhermeskms tests/mode-limits \
 	tests/scanout-modifiers tests/session-isolation tests/writeback
 OPTIONAL_BINARIES := $(OBS_PLUGIN) tests/obs-source $(KWIN_PROBE) \
 	tools/hermes-kms-gpu-pair/libhermes-kms-gpu-pair.so tools/hermes-kms-gpu-pair/test_gpu_pair \
@@ -686,6 +686,9 @@ tests/damage: tests/damage.c include/uapi/drm/hermes_kms_drm.h
 
 tests/flip-events tests/hdr-leftover tests/mode-limits: %: %.c include/uapi/drm/hermes_kms_drm.h
 	$(CC) $(CFLAGS) -std=c11 -Werror $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
+
+tests/hotplug-races: %: %.c include/uapi/drm/hermes_kms_drm.h
+	$(CC) $(CFLAGS) -std=gnu11 -Werror -pthread $(UAPI_CFLAGS) $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)
 
 tests/scanout-modifiers: tests/scanout-modifiers.c
 	$(CC) $(CFLAGS) -std=c11 -Werror $(CURSOR_PROBE_CFLAGS) -o $@ $< $(CURSOR_PROBE_LIBS)

@@ -284,6 +284,9 @@ before running a test manually.
 - `scripts/vm-mode-limits-test.sh` offers modes that a compositor could make up,
   such as timings that overflow, and checks that only those within the card's
   limits are accepted;
+- `scripts/vm-hotplug-races-test.sh` commits a frame as soon as the connector reads
+  connected and checks that none is lost, and removes cards while their
+  compositor closes them;
 - `scripts/vm-libhermeskms-test.sh` — runs the capture cycle through
   [libhermeskms](libhermeskms.md) on the driver under test and on the last
   driver without `RELEASE_FRAME` (built by `vm-run-tests.sh` from git history),

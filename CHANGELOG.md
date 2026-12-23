@@ -187,6 +187,9 @@ subject to change between minor releases.
   commit that carried the old HDR state along, so the compositor could neither
   flip nor turn the output off, and unloading the module ended in kernel
   warnings. Only commits that ask for HDR are refused now.
+- The first frame of a session is no longer lost when the compositor commits it
+  as soon as the connector reads connected. On a desktop where nothing moved, the
+  client then waited for a picture that never came.
 - Removing a card while its compositor closes it no longer prints a kernel
   warning about a framebuffer that could not be removed.
 - A DRM master could set modes whose timings overflow the kernel's 32-bit

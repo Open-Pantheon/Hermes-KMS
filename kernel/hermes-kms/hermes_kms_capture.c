@@ -115,6 +115,15 @@ hermes_kms_drop_export_cache_locked(struct hermes_kms_export_cache *cache)
 		hermes_kms_export_entry_drop(&cache->entry[i]);
 }
 
+/* Drop every export of the output's frames and cursor. */
+void hermes_kms_drop_export_caches(struct hermes_kms_output *output)
+{
+	mutex_lock(&output->export_lock);
+	hermes_kms_drop_export_cache_locked(&output->frame_export_cache);
+	hermes_kms_drop_export_cache_locked(&output->cursor_export_cache);
+	mutex_unlock(&output->export_lock);
+}
+
 u64 hermes_kms_status_flags_locked(struct hermes_kms_output *output)
 {
 	u64 flags = 0;

@@ -26,6 +26,7 @@ cd "$REPO"
 TESTS=(
 	"access-unload|python3 udevadm|"
 	"configfs|modetest edid-decode udevadm|"
+	"hotplug-races||"
 	"connector-status||"
 	"export-stress|cc|"
 	"imported-scanout||"
