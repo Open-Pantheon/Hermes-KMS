@@ -384,9 +384,15 @@ static const struct drm_driver hermes_kms_driver = {
 	 * (card*) and drive the modeset without an EBUSY conflict. This mirrors
 	 * the EVDI model where the compositor owns the card and the consumer
 	 * pulls frames through a side channel.
+	 *
+	 * DRIVER_SYNCOBJ*: nothing here is submitted to a GPU, but compositors
+	 * ask the card they display on for timelines, not only the GPU they draw
+	 * with. Without them wlroots offers its clients no explicit sync, and
+	 * Aquamarine doesn't use it for its commits. DRM implements them alone.
 	 */
 	.driver_features = DRIVER_MODESET | DRIVER_GEM | DRIVER_ATOMIC |
-				   DRIVER_RENDER,
+				   DRIVER_RENDER | DRIVER_SYNCOBJ |
+				   DRIVER_SYNCOBJ_TIMELINE,
 	.name = HERMES_KMS_DRIVER_NAME,
 	.desc = HERMES_KMS_DRIVER_DESC,
 	.major = HERMES_KMS_DRIVER_MAJOR,

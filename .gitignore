@@ -25,6 +25,7 @@ modules.builtin
 /tests/color-pipeline
 /tests/damage
 /tests/events
+/tests/explicit-sync
 /tests/flip-events
 /tests/hdr-capture
 /tests/hdr-leftover

@@ -28,6 +28,12 @@ subject to change between minor releases.
 ## [Unreleased]
 
 ### Added
+- Cards and their render nodes offer DRM timeline syncobjs, for
+  [explicit sync](docs/driver-design.md#explicit-sync). wlroots compositors offer
+  it to clients only if every card they drive has them, so one Hermes-KMS card
+  took it from the whole session, other monitors included. Seen with labwc
+  0.20.3 in a VM. Hyprland's Aquamarine asks for them before it uses fences for
+  its own commits.
 - Stock Hyprland shows its desktop on Hermes-KMS displays without a CPU copy. The
   compositor package adds a "Hyprland (Hermes-KMS)" login session, which starts
   it through [`hermes-kms-hyprland`](docs/compositors.md#hermes-kms-hyprland)

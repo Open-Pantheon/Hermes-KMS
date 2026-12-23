@@ -281,6 +281,9 @@ before running a test manually.
   just before another refresh rate, another size, or the output going off and
   on. It checks that each flip gets exactly one event, also when a consumer
   holds the frame, and that the new mode's flips come at its rate;
+- `scripts/vm-explicit-sync-test.sh` checks that the card and its render node offer
+  timeline syncobjs, and that a frame committed with the fence of a timeline point
+  reaches the consumer only after that point signals;
 - `scripts/vm-mode-limits-test.sh` offers modes that a compositor could make up,
   such as timings that overflow, and checks that only those within the card's
   limits are accepted;

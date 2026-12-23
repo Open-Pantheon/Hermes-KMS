@@ -104,6 +104,22 @@ can precede the page-flip event. `active_refresh_millihz` and the debugfs
 `hermes_kms_stats` and compare consecutive DRM event timestamps to measure
 the actual cadence. The capture ioctl ABI is unchanged.
 
+### Explicit sync
+
+The driver never reads pixels to show a frame, so a frame is ready when its
+producer's fence signals. The atomic helpers wait for that fence before
+`atomic_flush` publishes the frame. It comes from the buffer's reservation object,
+or from `IN_FENCE_FD` when the compositor names one.
+
+Compositors that use timelines ask the KMS device itself for
+`DRM_CAP_SYNCOBJ_TIMELINE`. wlroots offers clients `linux-drm-syncobj` only if all
+the cards it drives have it, and Aquamarine needs it to use fences for its own
+commits. DRM implements syncobjs without the driver's help, so the driver only has to set
+`DRIVER_SYNCOBJ` and `DRIVER_SYNCOBJ_TIMELINE`. They work on the render node too.
+
+An `IN_FENCE_FD` on a plane that is being hidden guards nothing. The driver drops
+it, because the helpers would warn and wait.
+
 ### Display power management
 
 With [DPMS off](https://docs.kernel.org/gpu/drm-kms.html#c.drm_crtc_state)

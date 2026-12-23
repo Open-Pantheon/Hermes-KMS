@@ -273,6 +273,10 @@ done
 	grep -A12 'wl_output' "$work/outputs" >&2
 	exit 1
 }
+# wlroots offers its clients explicit sync only if every card it drives has
+# timelines, so a driver without them would take it from the other monitors too.
+grep -q wp_linux_drm_syncobj_manager_v1 "$work/outputs" && sync=yes || sync=no
+echo "$comp offers clients explicit sync: $sync"
 if [[ $comp != cage ]]; then
 	start_user env "${gtk[@]}" "$pattern" "$output"
 fi

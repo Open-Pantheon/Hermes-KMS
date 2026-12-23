@@ -44,6 +44,7 @@ TESTS=(
 	"events||"
 	"damage||"
 	"flip-events||"
+	"explicit-sync||"
 	"mode-limits||"
 	"kunit||"
 	"tracepoints||"
