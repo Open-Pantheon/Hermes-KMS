@@ -182,6 +182,11 @@ subject to change between minor releases.
 
 ### Fixed
 
+- On Ubuntu 24.04 (systemd 255), the user at the desktop could open the private
+  render nodes of session cards and of cards with an `access_uid`, read-write,
+  while the configured user lost access. `hermes-kms-setup` then failed with
+  "missing read-only ACL". The udev rules no longer depend on how systemd treats
+  a tag that was taken back.
 - A sleeping virtual display keeps its session while dropping the last
   frame and cursor from capture. Wake restores both and requests a full
   refresh. The OBS source stops retrying the same missing frame while idle.
