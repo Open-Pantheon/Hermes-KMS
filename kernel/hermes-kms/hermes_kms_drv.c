@@ -862,6 +862,11 @@ static struct platform_driver hermes_kms_platform_driver = {
 #endif
 	.driver = {
 		.name = HERMES_KMS_DRIVER_NAME,
+		/*
+		 * There is no hardware to wait for, and both module load and
+		 * configfs look at the card as soon as they have added it.
+		 */
+		.probe_type = PROBE_FORCE_SYNCHRONOUS,
 	},
 };
 

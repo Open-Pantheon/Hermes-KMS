@@ -379,8 +379,10 @@ LOADED_BY_TEST=0
 	FAIL=1
 }
 
-# Projects using only runtime cards need not expose an unused static card.
-insmod "$KO" devices=0 initial_enabled=0
+# Projects using only runtime cards need not expose an unused static card. Some
+# systems probe every driver asynchronously to boot faster (module.async_probe);
+# "enabled" must still only return once the card is there.
+insmod "$KO" devices=0 initial_enabled=0 async_probe=1
 LOADED_BY_TEST=1
 check "configfs-only initial card count" 0 "$(hermes_cards)"
 mkdir "$CONFIGFS/invalid-edid"

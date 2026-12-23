@@ -204,6 +204,8 @@ subject to change between minor releases.
   those below 0.5 Hz are refused.
 - `non_desktop=1` still marks the connector after a probe, which used to set the
   property back to 0.
+- Creating a configfs card works when the module is loaded with `async_probe=1`.
+  It failed with `ENODEV`.
 - Hiding a plane with an `IN_FENCE_FD` no longer waits for that fence, or makes
   the kernel print a warning.
 - On Ubuntu 24.04 (systemd 255), the user at the desktop could open the private
