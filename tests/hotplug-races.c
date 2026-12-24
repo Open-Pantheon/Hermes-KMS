@@ -4,7 +4,8 @@
  *
  * A session starts while a compositor waits for the connector, and commits the
  * moment it reads connected. That frame must reach the client: on a desktop
- * where nothing moves there is no second one.
+ * where nothing moves there is no second one. Whoever waited for it must also
+ * read that the output is active.
  *
  * A card is removed while its compositor closes it. The kernel then takes the
  * compositor's framebuffers off the screen by itself, with the connector gone
@@ -163,14 +164,22 @@ static int first_frames(int rounds)
 {
 	struct card card = add_card();
 	pthread_t compositor;
-	int lost = 0;
+	int lost = 0, inactive = 0;
 
 	pthread_create(&compositor, NULL, eager_compositor, &card);
 	for (int i = 0; i < rounds; i++) {
+		struct drm_hermes_kms_wait_frame wait = { .timeout_ms = 1000 };
 		struct drm_hermes_kms_status status;
 
+		if (ioctl(card.owner, DRM_IOCTL_HERMES_KMS_GET_STATUS, &status))
+			DIE("GET_STATUS");
+		wait.after_sequence = status.frame_sequence;
 		atomic_store(&waiting, true);
 		set_output(&card, 1);
+		if (!ioctl(card.owner, DRM_IOCTL_HERMES_KMS_WAIT_FRAME, &wait))
+			inactive += !(wait.status_flags & HERMES_KMS_STATUS_SCANOUT_ACTIVE);
+		else if (errno != ETIMEDOUT)
+			DIE("WAIT_FRAME");
 		while (atomic_load(&waiting))
 			usleep(100);
 		if (ioctl(card.owner, DRM_IOCTL_HERMES_KMS_GET_STATUS, &status))
@@ -186,7 +195,9 @@ static int first_frames(int rounds)
 	put("enabled", "0");
 	rmdir(CARD_DIR);
 	printf("%s: %d of %d first frames were lost\n", lost ? "FAIL" : "ok", lost, rounds);
-	return lost;
+	printf("%s: %d of %d came from an output that read inactive\n", inactive ? "FAIL" : "ok",
+	       inactive, rounds);
+	return lost + inactive;
 }
 
 struct closer {

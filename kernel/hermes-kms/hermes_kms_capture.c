@@ -131,6 +131,8 @@ u64 hermes_kms_status_flags_locked(struct hermes_kms_output *output)
 	if (output->output_enabled)
 		flags |= HERMES_KMS_STATUS_OUTPUT_ENABLED |
 			 HERMES_KMS_STATUS_CONNECTED;
+	if (output->active_width)
+		flags |= HERMES_KMS_STATUS_SCANOUT_ACTIVE;
 	if (hermes_kms_hotplug_events)
 		flags |= HERMES_KMS_STATUS_HOTPLUG_EVENTS_ENABLED;
 	if (output->owner_file)

@@ -70,7 +70,8 @@ be passed to `poll()` with `POLLPRI` instead.
 | `DEVICE_REMOVED` | the card is being removed |
 
 When a compositor puts a display to sleep with DPMS, the connector stays
-connected. `GET_STATUS` clears `SCANOUT_ACTIVE` and `FRAME_VALID`.
+connected. `SCANOUT_ACTIVE` and `FRAME_VALID` are cleared in the status flags that
+`EVENTS`, `WAIT_FRAME`, `WAIT_UPDATE` and `GET_STATUS` return.
 `ACQUIRE_FRAME` and `ACQUIRE_FRAME2` return `ENODATA` and the cursor has no
 visible image. Save the sequence from the notification and wait for the
 next update on the same binding. On wake refresh the entire frame and cursor.

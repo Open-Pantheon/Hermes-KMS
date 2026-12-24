@@ -377,6 +377,11 @@ struct hermes_kms_output {
 	u32 requested_width;
 	u32 requested_height;
 	u32 requested_refresh_millihz;
+	/* The mode on screen, all zero while the CRTC is off. */
+	u32 active_width;
+	u32 active_height;
+	u32 active_refresh_hz;
+	u32 active_refresh_millihz;
 	atomic64_t frame_sequence;
 	struct drm_hermes_kms_frame_color frame_color;
 	u64 framebuffer_generation;

@@ -200,6 +200,8 @@ subject to change between minor releases.
   flip nor turn the output off, and unloading the module ended in kernel
   warnings. Only commits that ask for HDR are refused now. A commit that turns an
   output off also works when it leaves PQ metadata without the BT.2020 colorspace.
+- `EVENTS`, `WAIT_FRAME` and `WAIT_UPDATE` report `SCANOUT_ACTIVE` like
+  `GET_STATUS`, which no longer waits for a commit in progress.
 - The first frame of a session is no longer lost when the compositor commits it
   as soon as the connector reads connected. On a desktop where nothing moved, the
   client then waited for a picture that never came.

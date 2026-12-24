@@ -838,6 +838,26 @@ static void check_blend_modes(uint32_t plane, const char *names)
 	CHECK(found, "plane %u advertises its blend modes", plane);
 }
 
+/* Every call that returns status flags returns the ones GET_STATUS does. */
+static void check_status_flags(int fd, bool active, const char *when)
+{
+	struct drm_hermes_kms_status status = { 0 };
+	struct drm_hermes_kms_wait_frame frame = { .timeout_ms = 1000 };
+	struct drm_hermes_kms_wait_update update = { .timeout_ms = 1000 };
+	struct drm_hermes_kms_events events;
+
+	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_GET_STATUS, &status), 0, "GET_STATUS for its flags");
+	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_WAIT_FRAME, &frame), 0, "WAIT_FRAME for its flags");
+	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_WAIT_UPDATE, &update), 0, "WAIT_UPDATE for its flags");
+	EXPECT(fetch(fd, &events), 0, "FETCH for its flags");
+	CHECK(!(status.flags & HERMES_KMS_STATUS_SCANOUT_ACTIVE) == !active &&
+	      frame.status_flags == status.flags && update.status_flags == status.flags &&
+	      events.status_flags == status.flags,
+	      "all report the same status %s: %llx %llx %llx %llx", when,
+	      (unsigned long long)status.flags, (unsigned long long)frame.status_flags,
+	      (unsigned long long)update.status_flags, (unsigned long long)events.status_flags);
+}
+
 /* DPMS retains the KMS configuration while the CRTC stops scanning out. */
 static void phase_dpms(void)
 {
@@ -865,6 +885,7 @@ static void phase_dpms(void)
 	CHECK((status.flags & HERMES_KMS_STATUS_CONNECTED) && status.session_id == o->session_id &&
 	      !(status.flags & capture) && !status.active_width && !status.framebuffer_id,
 	      "the sleeping output keeps its session without active scanout");
+	check_status_flags(fd, false, "while asleep");
 	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame), -ENODATA,
 	       "no stale frame while asleep");
 	EXPECT(xioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR, &cursor), 0, "query sleeping cursor");
@@ -884,6 +905,7 @@ static void phase_dpms(void)
 	got = fetched(fd);
 	CHECK(got >= 0 && (got & (MODE | FRAME | CURSOR)) == (MODE | FRAME | CURSOR) &&
 	      !(got & (CONNECTED | REVOKED)), "wake republishes both snapshots");
+	check_status_flags(fd, true, "after waking");
 	memset(&frame, 0, sizeof(frame));
 	memset(&cursor, 0, sizeof(cursor));
 	CHECK(!xioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame) &&

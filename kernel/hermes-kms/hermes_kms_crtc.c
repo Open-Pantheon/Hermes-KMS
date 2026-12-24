@@ -112,6 +112,10 @@ static void hermes_kms_crtc_atomic_disable(struct drm_crtc *crtc,
 	mutex_lock(&output->state_lock);
 	output->last_disable_ns = ktime_get_ns();
 	output->mode_change_count++;
+	output->active_width = 0;
+	output->active_height = 0;
+	output->active_refresh_hz = 0;
+	output->active_refresh_millihz = 0;
 	mutex_unlock(&output->state_lock);
 	hermes_kms_track_frame(output, NULL, NULL, NULL, false);
 	hermes_kms_track_cursor(output, NULL, false);
@@ -119,6 +123,22 @@ static void hermes_kms_crtc_atomic_disable(struct drm_crtc *crtc,
 
 	drm_info(&output->hdev->drm, "%s disabled virtual display\n",
 		 output->output_name);
+}
+
+/*
+ * Say which mode is on screen from now on. The first frame is published before
+ * atomic_enable runs, and whoever waits for that frame should find its output
+ * active. So atomic_flush does this, right before the frame.
+ */
+static void hermes_kms_set_active_mode(struct hermes_kms_output *output,
+				       const struct drm_display_mode *mode)
+{
+	mutex_lock(&output->state_lock);
+	output->active_width = mode->hdisplay;
+	output->active_height = mode->vdisplay;
+	output->active_refresh_hz = drm_mode_vrefresh(mode);
+	output->active_refresh_millihz = hermes_kms_mode_millihz(mode);
+	mutex_unlock(&output->state_lock);
 }
 
 /* The colour that a commit gives its frame. hermes_kms_atomic_check() added it. */
@@ -154,6 +174,9 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 	struct drm_plane_state *new_plane_state;
 	struct hermes_kms_damage damage = { 0 };
 	struct drm_hermes_kms_frame_color color;
+
+	if (new_crtc->active && drm_atomic_crtc_needs_modeset(new_crtc))
+		hermes_kms_set_active_mode(output, &new_crtc->mode);
 
 	/*
 	 * DPMS off keeps the planes attached for the next wake. Do not

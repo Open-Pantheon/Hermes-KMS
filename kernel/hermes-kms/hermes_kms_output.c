@@ -182,9 +182,8 @@ int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 	struct hermes_kms_file *context = file->driver_priv;
 	struct hermes_kms_output *output;
 	struct drm_hermes_kms_status *status = data;
-	struct drm_crtc_state *crtc_state;
 	bool public_idle;
-	int ret;
+	int ret = 0;
 
 	memset(status, 0, sizeof(*status));
 
@@ -192,18 +191,12 @@ int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 		return -EINVAL;
 
 	/*
-	 * Keep selection, authorization and CRTC state in one linearizable
+	 * Keep selection, authorization and the active mode in one linearizable
 	 * snapshot. In particular, an idle/public status call must not pass its
 	 * access check and then observe a replacement session's active mode.
-	 * The CRTC -> state_lock order matches the atomic modeset callbacks.
 	 */
 	mutex_lock(&context->lock);
 	output = hermes_kms_output_for_context(hdev, context);
-	ret = drm_modeset_lock(&output->crtc.mutex, NULL);
-	if (ret) {
-		mutex_unlock(&context->lock);
-		return ret;
-	}
 	mutex_lock(&output->state_lock);
 	public_idle = !output->owner_file && !output->output_enabled &&
 		      !output->framebuffer;
@@ -245,19 +238,13 @@ int hermes_kms_ioctl_get_status(struct drm_device *drm, void *data,
 	status->plane_id = output->primary.base.id;
 	status->encoder_id = output->encoder.base.id;
 
-	crtc_state = output->crtc.state;
-	if (crtc_state && crtc_state->active) {
-		status->flags |= HERMES_KMS_STATUS_SCANOUT_ACTIVE;
-		status->active_width = crtc_state->mode.hdisplay;
-		status->active_height = crtc_state->mode.vdisplay;
-		status->active_refresh_hz = drm_mode_vrefresh(&crtc_state->mode);
-		status->active_refresh_millihz =
-			hermes_kms_mode_millihz(&crtc_state->mode);
-	}
+	status->active_width = output->active_width;
+	status->active_height = output->active_height;
+	status->active_refresh_hz = output->active_refresh_hz;
+	status->active_refresh_millihz = output->active_refresh_millihz;
 
 unlock_status:
 	mutex_unlock(&output->state_lock);
-	drm_modeset_unlock(&output->crtc.mutex);
 	mutex_unlock(&context->lock);
 
 	return ret;
