@@ -179,6 +179,11 @@ the framebuffer and its committed colour state in the same snapshot, gated by
 CTA type-1 metadata. A colour-only change advances `frame_sequence`, wakes
 waiters and invalidates damage; cursor-only updates with unchanged colour do not.
 
+A commit that puts PQ on screen without BT.2020 is refused. One that leaves the
+output off is not, whatever it leaves behind: turning a display off must not
+depend on tidying up first. If the next commit turns the output on again and says
+nothing about colour, frames carry that state as it is.
+
 The legacy `ACQUIRE_FRAME` cannot identify HDR encoding and remains unchanged.
 Reading connector properties separately would race the frame and is not a
 substitute. `color_depth=10` selects advertised storage precision, not a transfer

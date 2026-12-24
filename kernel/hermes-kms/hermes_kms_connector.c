@@ -376,6 +376,7 @@ static int hermes_kms_connector_atomic_check(struct drm_connector *connector,
 	const bool new_metadata = !drm_connector_atomic_hdr_metadata_equal(old, new);
 	const struct drm_property_blob *metadata = new->hdr_output_metadata;
 	const struct hdr_output_metadata *hdr = metadata ? metadata->data : NULL;
+	struct drm_crtc_state *crtc_state;
 	struct drm_plane_state *plane_state;
 
 	if (!new_colorspace && !new_metadata)
@@ -387,8 +388,14 @@ static int hermes_kms_connector_atomic_check(struct drm_connector *connector,
 	if (new_colorspace && new->colorspace != DRM_MODE_COLORIMETRY_DEFAULT &&
 	    (!hdr_allowed || new->colorspace != DRM_MODE_COLORIMETRY_BT2020_RGB))
 		return -EINVAL;
-	/* PQ is only ever BT.2020, but for an SDR monitor both have to go. */
-	if (hdr_allowed && hdr && hdr->hdmi_metadata_type1.eotf == 2 &&
+	/*
+	 * PQ is only ever BT.2020. That is not for an SDR monitor, where both have
+	 * to go, nor for an output that the commit leaves off: it shows neither,
+	 * and turning it off must not depend on tidying up first.
+	 */
+	crtc_state = new->crtc ? drm_atomic_get_new_crtc_state(state, new->crtc) : NULL;
+	if (hdr_allowed && crtc_state && crtc_state->active &&
+	    hdr && hdr->hdmi_metadata_type1.eotf == 2 &&
 	    new->colorspace != DRM_MODE_COLORIMETRY_BT2020_RGB)
 		return -EINVAL;
 

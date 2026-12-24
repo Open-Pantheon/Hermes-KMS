@@ -198,7 +198,8 @@ subject to change between minor releases.
   (`SET_OUTPUT_SDR_ONLY`) while it shows HDR. The driver refused every later
   commit that carried the old HDR state along, so the compositor could neither
   flip nor turn the output off, and unloading the module ended in kernel
-  warnings. Only commits that ask for HDR are refused now.
+  warnings. Only commits that ask for HDR are refused now. A commit that turns an
+  output off also works when it leaves PQ metadata without the BT.2020 colorspace.
 - The first frame of a session is no longer lost when the compositor commits it
   as soon as the connector reads connected. On a desktop where nothing moved, the
   client then waited for a picture that never came.

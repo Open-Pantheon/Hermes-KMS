@@ -162,8 +162,8 @@ static int commit(uint32_t flags, const struct change *changes)
 #define PLANE(name, value) { id.plane_id, DRM_MODE_OBJECT_PLANE, name, value }
 #define COMMIT(flags, ...) commit(flags, (struct change[]){ __VA_ARGS__, { 0 } })
 
-/* An HDR monitor, showing fb in HDR10; then the same output is an SDR one. */
-static void leave_hdr_on(uint32_t fb)
+/* An HDR monitor, showing fb in HDR10. */
+static void show_hdr(uint32_t fb)
 {
 	struct hdr_output_metadata hdr = { .hdmi_metadata_type1 = { .eotf = 2, .max_cll = 1000 } };
 	uint32_t mode_blob = 0, hdr_blob = 0;
@@ -191,7 +191,12 @@ static void leave_hdr_on(uint32_t fb)
 		DIE("turning HDR on");
 	drmModeDestroyPropertyBlob(card, mode_blob);
 	drmModeDestroyPropertyBlob(card, hdr_blob);
+}
 
+/* The same, and then the output is an SDR monitor. */
+static void leave_hdr_on(uint32_t fb)
+{
+	show_hdr(fb);
 	connect_output(HERMES_KMS_SET_OUTPUT_SDR_ONLY);
 	drmModeFreeConnector(drmModeGetConnector(card, id.connector_id));
 	if (connector_value("Colorspace") != HERMES_KMS_COLORSPACE_BT2020_RGB)
@@ -239,6 +244,25 @@ int main(void)
 	CHECK(!ret, "removing the framebuffer on screen (%s)", strerror(ret));
 	CHECK(!connector_value("CRTC_ID"), "which turns the output off");
 
+	/*
+	 * On an HDR monitor, PQ without BT.2020 is refused. A compositor on its way
+	 * out may leave just that, and must still get the output off.
+	 */
+	fb[0] = make_fb();
+	show_hdr(fb[0]);
+	ret = COMMIT(0, CONNECTOR("Colorspace", 0));
+	CHECK(ret == EINVAL, "PQ without BT2020 is refused on screen (%s)", strerror(ret));
+	ret = COMMIT(DRM_MODE_ATOMIC_ALLOW_MODESET, CONNECTOR("Colorspace", 0), CRTC("ACTIVE", 0));
+	CHECK(!ret, "power off that takes only the colorspace away (%s)", strerror(ret));
+	ret = COMMIT(DRM_MODE_ATOMIC_ALLOW_MODESET, CRTC("ACTIVE", 1));
+	CHECK(!ret, "power on by one that knows nothing about HDR (%s)", strerror(ret));
+	show_hdr(fb[0]);
+	ret = COMMIT(DRM_MODE_ATOMIC_ALLOW_MODESET, CONNECTOR("Colorspace", 0),
+		     CONNECTOR("CRTC_ID", 0), CRTC("ACTIVE", 0), CRTC("MODE_ID", 0),
+		     PLANE("CRTC_ID", 0), PLANE("FB_ID", 0));
+	CHECK(!ret, "output off that takes only the colorspace away (%s)", strerror(ret));
+
+	drmModeRmFB(card, fb[0]);
 	drmModeRmFB(card, fb[1]);
 	close(owner);
 	close(card);
