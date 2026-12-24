@@ -396,6 +396,16 @@ import from a local allocation. An imported framebuffer without an explicit
 layout reports `DRM_FORMAT_MOD_INVALID`. Never assume it is linear. See the
 [reader contract](nvidia.md#reader-contract).
 
+With `HERMES_KMS_CAP_FRAME_CROP`, `crop_x`, `crop_y`, `crop_width` and
+`crop_height` say which part of the framebuffer is on screen, in whole pixels.
+Usually that is all of it. A compositor may also draw several outputs into one
+framebuffer, as X servers do. Then `width` and `height` are larger than the
+display, and a consumer that reads the whole buffer gets the other outputs'
+pictures too. Damage is in framebuffer coordinates. Cursor positions count from
+the corner of this part. The part moves with a new `frame_sequence`, also when
+the buffer stays the same. Without the capability the fields are zero, and
+`GET_STATUS` only has the size of the active mode.
+
 This hands userspace a shared buffer with no driver-side CPU readback. The
 reference consumer validates end-to-end zero-copy on VAAPI (XRGB8888, linear).
 NVIDIA currently uses a CPU-copy fallback; direct NVENC/AMF import needs its

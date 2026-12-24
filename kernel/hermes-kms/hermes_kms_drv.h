@@ -391,6 +391,8 @@ struct hermes_kms_output {
 	u32 framebuffer_id;
 	u32 framebuffer_width;
 	u32 framebuffer_height;
+	/* The part of it on screen, in whole pixels. */
+	struct drm_rect framebuffer_crop;
 	u32 framebuffer_format;
 	u32 framebuffer_plane_count;
 	u32 framebuffer_pitch[4];
@@ -690,7 +692,7 @@ int hermes_kms_connector_init(struct hermes_kms_output *output);
 /* hermes_kms_frame.c */
 void hermes_kms_clear_frame_locked(struct hermes_kms_output *output);
 void hermes_kms_track_frame(struct hermes_kms_output *output,
-			    struct drm_framebuffer *fb,
+			    const struct drm_plane_state *state,
 			    const struct drm_hermes_kms_frame_color *color,
 			    const struct hermes_kms_damage *damage,
 			    bool notify);

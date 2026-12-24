@@ -276,6 +276,8 @@ static int print_caps(int fd)
 	       (caps.flags & HERMES_KMS_CAP_EVENTS) ? "true" : "false");
 	printf("frame_origin=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN) ? "true" : "false");
+	printf("frame_crop=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_FRAME_CROP) ? "true" : "false");
 	printf("damage_regions=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_DAMAGE_REGIONS) ? "true" : "false");
 	printf("refresh_millihz=%s\n",
@@ -587,6 +589,9 @@ static int print_frame(int fd, int argc, char **argv)
 	printf("timestamp_ns=%llu\n", (unsigned long long)frame.timestamp_ns);
 	printf("framebuffer_id=%u\n", frame.framebuffer_id);
 	printf("size=%ux%u\n", frame.width, frame.height);
+	if (caps.flags & HERMES_KMS_CAP_FRAME_CROP)
+		printf("crop=%ux%u+%u+%u\n", frame.crop_width, frame.crop_height,
+		       frame.crop_x, frame.crop_y);
 	printf("format=0x%08x\n", frame.format);
 	printf("modifier=0x%016llx\n", (unsigned long long)frame.modifier);
 	if (caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN) {

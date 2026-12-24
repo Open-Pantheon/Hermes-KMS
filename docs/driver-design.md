@@ -852,6 +852,10 @@ Current behavior:
   share its DMA-BUF. A buffer the compositor has freed, or that falls out of
   the eight most recent, is exported anew if it returns, and turning the
   output off or handing the session over drops them all;
+- reports the part of the framebuffer that is on screen in `crop_x/y/width/height`
+  (`HERMES_KMS_CAP_FRAME_CROP`), latched from the primary plane's source rectangle
+  in the commit that published the frame. The plane is never scaled and covers the
+  whole CRTC, so its size is always that of the active mode;
 - returns the compositor's merged, half-open damage rectangle
   (`damage_x1..y2`, flagged by `HERMES_KMS_FRAME_DAMAGE_VALID`) for a consecutive
   new sequence. Re-acquiring the same sequence returns a valid empty rectangle,

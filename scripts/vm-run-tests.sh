@@ -36,6 +36,7 @@ TESTS=(
 	"color-pipeline|ffmpeg ffprobe|"
 	"writeback|udevadm|"
 	"multi-device|modetest|"
+	"frame-crop||"
 	"multi-output|modetest|"
 	"sdr-only||"
 	"session-lifecycle|cc pkg-config|"

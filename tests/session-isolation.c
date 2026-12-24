@@ -1038,9 +1038,18 @@ static void phase_reserved(void)
 		"ACQUIRE_FRAME with a nonzero output exporter");
 	memset(&frame, 0, sizeof(frame));
 	frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF;
-	frame.reserved[2] = 1;
+	frame.reserved[0] = 1;
 	REFUSED(c, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame,
-		"ACQUIRE_FRAME with its last reserved word");
+		"ACQUIRE_FRAME with its reserved word");
+	/* Reserved words before CAP_FRAME_CROP, and output only since. */
+	for (int i = 0; i < 4; i++) {
+		memset(&frame, 0, sizeof(frame));
+		frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF;
+		*(__u32 *[]){ &frame.crop_x, &frame.crop_y, &frame.crop_width,
+			      &frame.crop_height }[i] = 1;
+		REFUSED(c, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame,
+			"ACQUIRE_FRAME with a crop on input");
+	}
 	memset(&frame2, 0, sizeof(frame2));
 	frame2.frame.flags = HERMES_KMS_FRAME_REQUEST_DMABUF;
 	frame2.color.reserved[1] = 1;

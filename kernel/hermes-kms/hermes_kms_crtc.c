@@ -200,7 +200,7 @@ static void hermes_kms_crtc_atomic_flush(struct drm_crtc *crtc,
 		 * commit has no new primary state and deliberately does not advance
 		 * the capture sequence.
 		 */
-		hermes_kms_track_frame(output, new_plane_state->fb, &color,
+		hermes_kms_track_frame(output, new_plane_state, &color,
 				       damage.valid ? &damage : NULL, false);
 	}
 	cursor_state = new_crtc->active ?

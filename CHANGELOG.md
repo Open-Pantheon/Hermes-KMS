@@ -34,6 +34,11 @@ subject to change between minor releases.
   took it from the whole session, other monitors included. Seen with labwc
   0.20.3 in a VM. Hyprland's Aquamarine asks for them before it uses fences for
   its own commits.
+- `ACQUIRE_FRAME` and `ACQUIRE_FRAME2` say which part of the framebuffer is on
+  screen (`HERMES_KMS_CAP_FRAME_CROP`). A compositor may draw several outputs into
+  one framebuffer, and a client could not tell which part was its own. The OBS
+  source and `hermes-kmsctl` use it. The fields were reserved before, so the ABI
+  and the UAPI version stay the same.
 - `scripts/vm-fuzz-test.sh` uses the whole driver at random for a minute:
   compositors commit, clients capture and cards come and go, some of it wrong on
   purpose, on a kernel that checks memory, locking and leaks. It found three of

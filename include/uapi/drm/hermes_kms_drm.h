@@ -76,6 +76,8 @@ extern "C" {
  * as DRM_FORMAT_MOD_INVALID. Never assume it is CPU-readable linear data.
  */
 #define HERMES_KMS_CAP_FRAME_ORIGIN		(1ULL << 25)
+/* Both ACQUIRE_FRAME ioctls say which part of the framebuffer is on screen. */
+#define HERMES_KMS_CAP_FRAME_CROP		(1ULL << 26)
 #define HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED	(1ULL << 32)
 #define HERMES_KMS_CAP_ZERO_COPY_TARGET		(1ULL << 33)
 /* The card has DRM writeback connectors (writeback=1); plain KMS from there. */
@@ -331,7 +333,19 @@ struct drm_hermes_kms_acquire_frame {
 	__aligned_u64 hold_id; /* zero on input and unless FRAME_HELD */
 	/* Same as framebuffer_exporter for this snapshot. Must be zero on input. */
 	char exporter[HERMES_KMS_EXPORTER_NAME_LEN];
-	__aligned_u64 reserved[3];
+	/*
+	 * CAP_FRAME_CROP: the part of the framebuffer that is on screen, in whole
+	 * pixels. A compositor may draw several outputs into one framebuffer,
+	 * which then is larger than any of them. width, height and the damage
+	 * describe the framebuffer; cursor positions are relative to this
+	 * rectangle, whose size is that of the active mode. Must be zero on
+	 * input, and is zero on drivers without the capability.
+	 */
+	__u32 crop_x;
+	__u32 crop_y;
+	__u32 crop_width;
+	__u32 crop_height;
+	__aligned_u64 reserved[1];
 };
 
 /*

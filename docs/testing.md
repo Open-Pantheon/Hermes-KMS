@@ -284,6 +284,8 @@ before running a test manually.
 - `scripts/vm-explicit-sync-test.sh` checks that the card and its render node offer
   timeline syncobjs, and that a frame committed with the fence of a timeline point
   reaches the consumer only after that point signals;
+- `scripts/vm-frame-crop-test.sh` shows two parts of one framebuffer on two outputs
+  and checks that each client learns which part is its own, also after panning;
 - `scripts/vm-mode-limits-test.sh` offers modes that a compositor could make up,
   such as timings that overflow, and checks that only those within the card's
   limits are accepted;

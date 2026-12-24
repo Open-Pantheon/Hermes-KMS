@@ -12,6 +12,7 @@ void hermes_kms_clear_frame_locked(struct hermes_kms_output *output)
 	output->framebuffer_id = 0;
 	output->framebuffer_width = 0;
 	output->framebuffer_height = 0;
+	memset(&output->framebuffer_crop, 0, sizeof(output->framebuffer_crop));
 	output->framebuffer_format = 0;
 	output->framebuffer_plane_count = 0;
 	memset(output->framebuffer_pitch, 0, sizeof(output->framebuffer_pitch));
@@ -47,8 +48,9 @@ static void hermes_kms_set_frame_origin_locked(struct hermes_kms_output *output,
 }
 
 static void hermes_kms_set_frame_metadata_locked(struct hermes_kms_output *output,
-						 struct drm_framebuffer *fb)
+						 const struct drm_plane_state *state)
 {
+	const struct drm_framebuffer *fb = state ? state->fb : NULL;
 	unsigned int i;
 	unsigned int plane_count = 0;
 
@@ -60,8 +62,10 @@ static void hermes_kms_set_frame_metadata_locked(struct hermes_kms_output *outpu
 	output->framebuffer_id = fb->base.id;
 	output->framebuffer_width = fb->width;
 	output->framebuffer_height = fb->height;
+	/* The atomic check has made this the size of the mode. */
+	drm_rect_fp_to_int(&output->framebuffer_crop, &state->src);
 	output->framebuffer_format = fb->format->format;
-	hermes_kms_set_frame_origin_locked(output, fb);
+	hermes_kms_set_frame_origin_locked(output, state->fb);
 
 	if (fb->format->num_planes > ARRAY_SIZE(output->framebuffer_pitch))
 		plane_count = ARRAY_SIZE(output->framebuffer_pitch);
@@ -78,13 +82,15 @@ static void hermes_kms_set_frame_metadata_locked(struct hermes_kms_output *outpu
 	}
 }
 
+/* Publish what the primary plane shows, or with a NULL @state, that it is off. */
 void hermes_kms_track_frame(struct hermes_kms_output *output,
-			    struct drm_framebuffer *fb,
+			    const struct drm_plane_state *state,
 			    const struct drm_hermes_kms_frame_color *color,
 			    const struct hermes_kms_damage *damage,
 			    bool notify)
 {
 	struct drm_device *drm = &output->hdev->drm;
+	struct drm_framebuffer *fb = state ? state->fb : NULL;
 	struct drm_framebuffer *old_fb;
 	u32 old_fb_id;
 	u64 sequence, logged_modifier = 0;
@@ -123,7 +129,7 @@ void hermes_kms_track_frame(struct hermes_kms_output *output,
 	sequence = atomic64_inc_return(&output->frame_sequence);
 	output->frame_update_count++;
 	output->last_update_ns = ktime_get_ns();
-	hermes_kms_set_frame_metadata_locked(output, fb);
+	hermes_kms_set_frame_metadata_locked(output, state);
 	if (!color || memcmp(&output->frame_color, color, sizeof(*color)))
 		damage = NULL;
 	if (fb && color) {

@@ -237,13 +237,14 @@ static bool begin_picture(gs_texrender_t **target, bool ten_bit, uint32_t width,
 	return true;
 }
 
-static void draw_opaque(gs_texture_t *texture, uint32_t width, uint32_t height)
+static void draw_opaque(gs_texture_t *texture, uint32_t x, uint32_t y, uint32_t width,
+			uint32_t height)
 {
 	gs_effect_t *effect = obs_get_base_effect(OBS_EFFECT_OPAQUE);
 
 	gs_effect_set_texture(gs_effect_get_param_by_name(effect, "image"), texture);
 	while (gs_effect_loop(effect, "Draw"))
-		gs_draw_sprite(texture, 0, width, height);
+		gs_draw_sprite_subregion(texture, 0, x, y, width, height);
 }
 
 /* Copy the frame that is waiting, and give it back. */
@@ -256,6 +257,9 @@ static void take_frame(struct hermes_source *s)
 		      color->hdr.hdmi_metadata_type1.eotf == HERMES_KMS_EOTF_PQ,
 		.ten_bit = is_ten_bit(info->format),
 	};
+	/* The display's part of the framebuffer; older drivers don't say. */
+	const uint32_t width = info->crop_width ? info->crop_width : info->width;
+	const uint32_t height = info->crop_height ? info->crop_height : info->height;
 	uint64_t modifiers[4];
 	gs_texture_t *imported;
 
@@ -280,12 +284,12 @@ static void take_frame(struct hermes_source *s)
 		    info->width, info->height, (const char *)&info->format,
 		    (uint64_t)info->modifier);
 	s->import_failed = !imported;
-	if (imported && begin_picture(&s->screen, picture.ten_bit, info->width, info->height)) {
-		draw_opaque(imported, info->width, info->height);
+	if (imported && begin_picture(&s->screen, picture.ten_bit, width, height)) {
+		draw_opaque(imported, info->crop_x, info->crop_y, width, height);
 		gs_texrender_end(s->screen);
 		s->picture = picture;
-		s->width = info->width;
-		s->height = info->height;
+		s->width = width;
+		s->height = height;
 		s->screen_valid = true;
 		s->composed_valid = false;
 	}
@@ -313,7 +317,7 @@ static void compose(struct hermes_source *s)
 
 	if (!begin_picture(&s->composed, s->picture.ten_bit, s->width, s->height))
 		return;
-	draw_opaque(gs_texrender_get_texture(s->screen), s->width, s->height);
+	draw_opaque(gs_texrender_get_texture(s->screen), 0, 0, s->width, s->height);
 	gs_enable_blending(true);
 	gs_blend_function(GS_BLEND_ONE, GS_BLEND_INVSRCALPHA);
 	gs_matrix_push();

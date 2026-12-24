@@ -926,6 +926,7 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	    !(requested_flags & HERMES_KMS_FRAME_REQUEST_DMABUF))
 		return -EINVAL;
 	if (frame->hold_id || frame->reserved0 ||
+	    frame->crop_x || frame->crop_y || frame->crop_width || frame->crop_height ||
 	    memchr_inv(frame->exporter, 0, sizeof(frame->exporter)) ||
 	    memchr_inv(frame->reserved, 0, sizeof(frame->reserved)))
 		return -EINVAL;
@@ -975,6 +976,10 @@ static int hermes_kms_acquire_frame_core(struct drm_device *drm, void *data,
 	frame->framebuffer_id = output->framebuffer_id;
 	frame->width = output->framebuffer_width;
 	frame->height = output->framebuffer_height;
+	frame->crop_x = output->framebuffer_crop.x1;
+	frame->crop_y = output->framebuffer_crop.y1;
+	frame->crop_width = drm_rect_width(&output->framebuffer_crop);
+	frame->crop_height = drm_rect_height(&output->framebuffer_crop);
 	frame->format = output->framebuffer_format;
 	frame->plane_count = output->framebuffer_plane_count;
 	memcpy(frame->pitch, output->framebuffer_pitch, sizeof(frame->pitch));

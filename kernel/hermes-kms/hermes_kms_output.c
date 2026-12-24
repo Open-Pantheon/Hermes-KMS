@@ -49,6 +49,7 @@ int hermes_kms_ioctl_get_caps(struct drm_device *drm, void *data,
 			      HERMES_KMS_CAP_EVENTS |
 			      HERMES_KMS_CAP_DAMAGE_REGIONS |
 			      HERMES_KMS_CAP_FRAME_ORIGIN |
+			      HERMES_KMS_CAP_FRAME_CROP |
 			      HERMES_KMS_CAP_FRAME_COLOR |
 			      HERMES_KMS_CAP_SDR_ONLY_OUTPUT |
 			      HERMES_KMS_CAP_CURSOR_CAPTURE |
