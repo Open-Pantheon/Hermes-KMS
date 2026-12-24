@@ -27,6 +27,21 @@ subject to change between minor releases.
 
 ## [Unreleased]
 
+### Fixed
+
+- Fedora: upgrading the RPM left the previous module installed (#44). DKMS
+  refuses to touch a version whose source is gone, so the old one could not be
+  removed and the new one was built but never installed, while `dnf` reported
+  success. Anyone who upgraded from 0.4.1 to 0.5.0 this way still runs 0.4.1,
+  without the fix for GHSA-x7w7-h6g7-44p6. Installing this package also
+  repairs those systems.
+- Fedora: replacing the package with one of the same version, as the Hermes
+  installer does for a newer commit, installed the new sources but kept the
+  module built from the old ones.
+- Fedora: the package builds the module for every installed kernel that has
+  its headers, not only for the running one, and ends with an error that names
+  the kernels left without it.
+
 ## [0.5.0] - 2026-12-16
 
 UAPI is **15**. Hermes needs no change to keep working with it: version 15
