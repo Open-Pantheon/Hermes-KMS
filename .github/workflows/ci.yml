@@ -453,3 +453,32 @@ jobs:
           name: hermes-kms-rpm-assets
           path: native-assets/*
           if-no-files-found: error
+
+  # Install the packages over the released ones and look at what DKMS leaves
+  # on disk: a package transaction succeeds even when the module is not built.
+  rpm-upgrade:
+    needs: native-rpm-packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: ['44', '45']
+    container: fedora:${{ matrix.fedora }}
+    steps:
+      - name: Install DKMS and kernel headers
+        run: >-
+          dnf install -y --setopt=install_weak_deps=False
+          dkms kernel-devel gcc make kmod acl curl diffutils findutils
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: hermes-kms-rpm-assets
+          path: native-assets
+
+      - name: Upgrade, reinstall, downgrade and erase
+        run: bash tests/rpm-upgrade.sh native-assets/hermes-kms-dkms-*.noarch.rpm
