@@ -593,7 +593,8 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		return 0;
 	}
 
-	hotplug_sent = hermes_kms_hotplug_event(output, mode_changed || sdr_changed);
+	hotplug_sent = hermes_kms_hotplug_event(output, !was_enabled || mode_changed ||
+							sdr_changed);
 	if (hotplug_sent)
 		request->result_flags |= HERMES_KMS_SET_OUTPUT_RESULT_HOTPLUG_SENT;
 	drm_dbg_kms(drm,

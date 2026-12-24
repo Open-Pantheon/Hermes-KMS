@@ -131,11 +131,14 @@ out:
  * Re-probe the connector so get_modes() runs again with the current
  * requested geometry. A client that requests an arbitrary mode via
  * SET_OUTPUT (e.g. 1280x720@30) needs the connector to actually advertise
- * that mode before a modeset can succeed. The userspace GETCONNECTOR path
- * re-probes on its own, but a consumer that already cached the mode list -
- * or a setup running with hotplug_events disabled - would otherwise never
- * see the new mode. Force the probe directly; it is independent of the
- * hotplug_events module parameter, which only gates connection-state events.
+ * that mode before a modeset can succeed. An output that comes back in the
+ * mode it had needs it too: a probe while it was disconnected emptied the
+ * list, and it would read connected without a single mode. The userspace
+ * GETCONNECTOR path re-probes on its own, but a consumer that already cached
+ * the mode list - or a setup running with hotplug_events disabled - would
+ * otherwise never see the new mode. Force the probe directly; it is independent
+ * of the hotplug_events module parameter, which only gates connection-state
+ * events.
  */
 void hermes_kms_reprobe_modes(struct hermes_kms_output *output)
 {

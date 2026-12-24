@@ -205,6 +205,9 @@ subject to change between minor releases.
 - `GET_CAPS` and the EDID of a static card no longer recommend a mode that the card
   refuses, such as the default 1920x1080 with `max_width=1280`. The initial mode
   is brought into range when the module is loaded.
+- An output that comes back in the mode it had offers its modes again. If anything
+  had probed the connector while it was disconnected, it read connected without a
+  single mode until the next probe.
 - The first frame of a session is no longer lost when the compositor commits it
   as soon as the connector reads connected. On a desktop where nothing moved, the
   client then waited for a picture that never came.
