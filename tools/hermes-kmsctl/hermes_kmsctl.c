@@ -541,10 +541,12 @@ static int print_frame(int fd, int argc, char **argv)
 		perror("GET_CAPS");
 		return 1;
 	}
-	/* ESTALE means that a flip came in between: ask for the new frame. */
+	/* A flip can return ESTALE after filling in the colour metadata.
+	 * ACQUIRE_FRAME2 requires that field to be zero on every attempt.
+	 */
 	for (int attempt = 0; attempt < 100; attempt++) {
 		if (caps.flags & HERMES_KMS_CAP_FRAME_COLOR) {
-			frame2.frame = request;
+			frame2 = (struct drm_hermes_kms_acquire_frame2){ .frame = request };
 			ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2, &frame2);
 			frame = frame2.frame;
 		} else {
