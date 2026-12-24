@@ -709,7 +709,7 @@ static int hermes_kms_probe(struct platform_device *pdev)
 				     HERMES_KMS_OUTPUT_CHANGE_INTERVAL,
 				     HERMES_KMS_OUTPUT_CHANGE_BURST);
 		output->next_session_id = 1;
-		hermes_kms_init_output_state(drm, output);
+		hermes_kms_init_output_state(output);
 	}
 
 	/*
@@ -882,6 +882,10 @@ hermes_kms_platform_devices[HERMES_KMS_MAX_REGISTERED_DEVICES];
  */
 static void __init hermes_kms_sanitize_mode_range(void)
 {
+	unsigned int requested_initial_width = initial_width;
+	unsigned int requested_initial_height = initial_height;
+	unsigned int requested_initial_refresh_hz = initial_refresh_hz;
+	struct hermes_kms_display_config range;
 	unsigned int requested_min_width = min_width;
 	unsigned int requested_min_height = min_height;
 	unsigned int requested_max_width = max_width;
@@ -905,6 +909,28 @@ static void __init hermes_kms_sanitize_mode_range(void)
 			HERMES_KMS_DRIVER_NAME);
 		min_width = min(min_width, 4095u);
 		min_height = min(min_height, 4095u);
+	}
+
+	/* Static cards start in this mode, and GET_CAPS and the EDID recommend it. */
+	range = (struct hermes_kms_display_config) {
+		.min_width = min_width,
+		.min_height = min_height,
+		.max_width = max_width,
+		.max_height = max_height,
+		.max_refresh_hz = max_refresh_hz,
+	};
+	if (!hermes_kms_valid_requested_mode(&range, initial_width, initial_height,
+					     (u64)initial_refresh_hz * 1000)) {
+		initial_width = clamp_t(unsigned int, HERMES_KMS_DEFAULT_WIDTH,
+					min_width, max_width);
+		initial_height = clamp_t(unsigned int, HERMES_KMS_DEFAULT_HEIGHT,
+					 min_height, max_height);
+		initial_refresh_hz = min_t(unsigned int, HERMES_KMS_DEFAULT_REFRESH_HZ,
+					   max_refresh_hz);
+		pr_warn("%s: initial mode %ux%u@%u is out of range, using %ux%u@%u\n",
+			HERMES_KMS_DRIVER_NAME, requested_initial_width,
+			requested_initial_height, requested_initial_refresh_hz,
+			initial_width, initial_height, initial_refresh_hz);
 	}
 
 	if (!hermes_kms_color_depth_supported(color_depth)) {

@@ -748,8 +748,7 @@ u32 hermes_kms_mode_millihz(const struct drm_display_mode *mode);
 bool hermes_kms_valid_requested_mode(
 	const struct hermes_kms_display_config *display,
 	u32 width, u32 height, u64 refresh_millihz);
-void hermes_kms_init_output_state(struct drm_device *drm,
-				  struct hermes_kms_output *output);
+void hermes_kms_init_output_state(struct hermes_kms_output *output);
 int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 				struct drm_file *file);
 

@@ -365,36 +365,14 @@ bool hermes_kms_valid_requested_mode(
 	       refresh_millihz <= display->max_refresh_hz * 1000;
 }
 
-void hermes_kms_init_output_state(struct drm_device *drm,
-				  struct hermes_kms_output *output)
+void hermes_kms_init_output_state(struct hermes_kms_output *output)
 {
 	const struct hermes_kms_display_config *display = &output->hdev->display;
-	u32 width = display->initial_width;
-	u32 height = display->initial_height;
-	u32 refresh_hz = display->initial_refresh_hz;
-
-	if (!hermes_kms_valid_requested_mode(display, width, height,
-					      (u64)refresh_hz * 1000)) {
-		u32 fallback_width = clamp_t(u32, HERMES_KMS_DEFAULT_WIDTH,
-					      display->min_width, display->max_width);
-		u32 fallback_height = clamp_t(u32, HERMES_KMS_DEFAULT_HEIGHT,
-					       display->min_height, display->max_height);
-		u32 fallback_refresh = min_t(u32, HERMES_KMS_DEFAULT_REFRESH_HZ,
-						     display->max_refresh_hz);
-
-		drm_warn(drm,
-			 "invalid initial mode %ux%u@%u, falling back to %ux%u@%u\n",
-			 width, height, refresh_hz,
-			 fallback_width, fallback_height, fallback_refresh);
-		width = fallback_width;
-		height = fallback_height;
-		refresh_hz = fallback_refresh;
-	}
 
 	output->output_enabled = display->initial_enabled;
-	output->requested_width = width;
-	output->requested_height = height;
-	output->requested_refresh_millihz = refresh_hz * 1000;
+	output->requested_width = display->initial_width;
+	output->requested_height = display->initial_height;
+	output->requested_refresh_millihz = display->initial_refresh_hz * 1000;
 }
 
 int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,

@@ -202,6 +202,9 @@ subject to change between minor releases.
   output off also works when it leaves PQ metadata without the BT.2020 colorspace.
 - `EVENTS`, `WAIT_FRAME` and `WAIT_UPDATE` report `SCANOUT_ACTIVE` like
   `GET_STATUS`, which no longer waits for a commit in progress.
+- `GET_CAPS` and the EDID of a static card no longer recommend a mode that the card
+  refuses, such as the default 1920x1080 with `max_width=1280`. The initial mode
+  is brought into range when the module is loaded.
 - The first frame of a session is no longer lost when the compositor commits it
   as soon as the connector reads connected. On a desktop where nothing moved, the
   client then waited for a picture that never came.

@@ -116,6 +116,16 @@ else
 	printf 'ok: static card without an EDID-encodable timing rejected\n'
 fi
 
+# The default 1920x1080 is more than this card takes, so it cannot recommend it.
+insmod "$KO" initial_enabled=1 max_width=1280 max_height=720
+LOADED_BY_TEST=1
+sleep 0.5
+check "recommended mode of a small card" 1280x720 "$("$CTL" caps | value preferred)"
+check "preferred mode of a small card" 1280x720 "$(modetest -M hermes-kms -c |
+	awk '/preferred/ { print $2; exit }')"
+rmmod hermes_kms
+LOADED_BY_TEST=0
+
 insmod "$KO" initial_enabled=0 hotplug_events=0
 LOADED_BY_TEST=1
 sleep 0.5
