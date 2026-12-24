@@ -427,7 +427,8 @@ static ssize_t hermes_kms_config_device_index_show(struct config_item *item,
 	return sysfs_emit(page, "%d\n", value);
 }
 
-#define HERMES_KMS_CONFIG_U32_VALIDATED_ATTR(name, valid)                  \
+/* Attribute @name, kept in @field of the display configuration. */
+#define HERMES_KMS_CONFIG_U32_FIELD_ATTR(name, field, valid)               \
 static ssize_t hermes_kms_config_##name##_show(struct config_item *item,    \
 					      char *page)                      \
 {                                                                          \
@@ -435,7 +436,7 @@ static ssize_t hermes_kms_config_##name##_show(struct config_item *item,    \
 		to_hermes_kms_config_device(item);                             \
 	u32 value;                                                             \
 	mutex_lock(&cfg->lock);                                               \
-	value = cfg->display.name;                                            \
+	value = cfg->display.field;                                           \
 	mutex_unlock(&cfg->lock);                                             \
 	return sysfs_emit(page, "%u\n", value);                              \
 }                                                                          \
@@ -454,10 +455,13 @@ static ssize_t hermes_kms_config_##name##_store(struct config_item *item,   \
 	if (cfg->enabled)                                                      \
 		ret = -EBUSY;                                                  \
 	else                                                                   \
-		cfg->display.name = value;                                     \
+		cfg->display.field = value;                                    \
 	mutex_unlock(&cfg->lock);                                             \
 	return ret ? ret : (ssize_t)count;                                    \
 }
+
+#define HERMES_KMS_CONFIG_U32_VALIDATED_ATTR(name, valid) \
+	HERMES_KMS_CONFIG_U32_FIELD_ATTR(name, name, valid)
 
 #define HERMES_KMS_CONFIG_U32_ATTR(name, low, high) \
 	HERMES_KMS_CONFIG_U32_VALIDATED_ATTR(name, value >= (low) && value <= (high))
@@ -474,6 +478,16 @@ HERMES_KMS_CONFIG_U32_ATTR(physical_width_mm, 0, 2550)
 HERMES_KMS_CONFIG_U32_ATTR(physical_height_mm, 0, 2550)
 HERMES_KMS_CONFIG_U32_VALIDATED_ATTR(color_depth, hermes_kms_color_depth_supported(value))
 HERMES_KMS_CONFIG_U32_ATTR(serial_base, 0, INT_MAX - HERMES_KMS_MAX_OUTPUTS)
+/* How the three fit together is judged when the card is enabled. */
+HERMES_KMS_CONFIG_U32_FIELD_ATTR(hdr_max_luminance, hdr_luminance.max,
+				 !value || (value >= HERMES_KMS_HDR_MIN_PEAK &&
+					    value <= HERMES_KMS_HDR_MAX_PEAK))
+HERMES_KMS_CONFIG_U32_FIELD_ATTR(hdr_max_frame_average_luminance,
+				 hdr_luminance.max_frame_average,
+				 !value || (value >= HERMES_KMS_HDR_MIN_AVERAGE &&
+					    value <= HERMES_KMS_HDR_MAX_PEAK))
+HERMES_KMS_CONFIG_U32_FIELD_ATTR(hdr_min_luminance, hdr_luminance.min,
+				 value <= HERMES_KMS_HDR_MAX_PEAK * 100)
 
 #define HERMES_KMS_CONFIG_BOOL_SHOW(name)                                 \
 static ssize_t hermes_kms_config_##name##_show(struct config_item *item,    \
@@ -752,6 +766,7 @@ static bool hermes_kms_config_display_valid(
 	if (d->min_width > d->max_width || d->min_height > d->max_height ||
 	    d->min_width > 4095 || d->min_height > 4095 ||
 	    (cfg->hdr_explicit && d->hdr_enable && !hermes_kms_hdr_range_supported(d)) ||
+	    !hermes_kms_hdr_luminance_valid(&d->hdr_luminance) ||
 	    (!!d->physical_width_mm != !!d->physical_height_mm) ||
 	    !hermes_kms_valid_requested_mode(d, d->initial_width,
 					     d->initial_height,
@@ -782,6 +797,9 @@ CONFIGFS_ATTR(hermes_kms_config_, color_depth);
 CONFIGFS_ATTR(hermes_kms_config_, initial_enabled);
 CONFIGFS_ATTR(hermes_kms_config_, non_desktop);
 CONFIGFS_ATTR(hermes_kms_config_, hdr_enable);
+CONFIGFS_ATTR(hermes_kms_config_, hdr_max_luminance);
+CONFIGFS_ATTR(hermes_kms_config_, hdr_max_frame_average_luminance);
+CONFIGFS_ATTR(hermes_kms_config_, hdr_min_luminance);
 CONFIGFS_ATTR(hermes_kms_config_, writeback);
 CONFIGFS_ATTR(hermes_kms_config_, strict_modifiers);
 CONFIGFS_ATTR(hermes_kms_config_, serial_base);
@@ -813,6 +831,9 @@ static struct configfs_attribute *hermes_kms_config_attrs[] = {
 	&hermes_kms_config_attr_initial_enabled,
 	&hermes_kms_config_attr_non_desktop,
 	&hermes_kms_config_attr_hdr_enable,
+	&hermes_kms_config_attr_hdr_max_luminance,
+	&hermes_kms_config_attr_hdr_max_frame_average_luminance,
+	&hermes_kms_config_attr_hdr_min_luminance,
 	&hermes_kms_config_attr_writeback,
 	&hermes_kms_config_attr_strict_modifiers,
 	&hermes_kms_config_attr_serial_base,

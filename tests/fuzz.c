@@ -644,8 +644,15 @@ static void output(struct client *c)
 		request.flags |= HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ;
 		request.refresh_hz = 1000 + below(240000);
 	}
-	if (request.enabled && one_in(4))
+	if (request.enabled && one_in(4)) {
 		request.flags |= HERMES_KMS_SET_OUTPUT_SDR_ONLY;
+	} else if (request.enabled && one_in(3)) {
+		request.flags |= HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE;
+		request.hdr_max_luminance = 100 + below(9901);
+		request.hdr_max_frame_average_luminance =
+			one_in(2) ? 0 : 52 + below(request.hdr_max_luminance - 51);
+		request.hdr_min_luminance = below(request.hdr_max_luminance * 100 + 1);
+	}
 	if (!request.enabled)
 		request.width = request.height = request.refresh_hz = 0;
 	spoil(&request, sizeof(request));

@@ -373,6 +373,34 @@ static void hermes_kms_test_requested_mode(struct kunit *test)
 	hermes_kms_test_expect_modes(test, output, 854, 480, 60);
 }
 
+/* The connector's EDID says what the output's luminance is, and only that changes. */
+static void hermes_kms_test_luminance(struct kunit *test)
+{
+	static const struct hermes_kms_hdr_luminance phone = { 1000, 500, 5 };
+	static const u8 codes[] = { 138, 106, 2 };
+	struct hermes_kms_output *output =
+		&hermes_kms_test_plug_default(test)->outputs[0];
+	struct drm_connector *connector = &output->connector;
+	const u8 *cta;
+	u8 before[sizeof(output->edid)];
+
+	memcpy(before, output->edid, sizeof(before));
+	mutex_lock(&output->state_lock);
+	output->hdr_luminance = phone;
+	mutex_unlock(&output->state_lock);
+	hermes_kms_test_probe(output);
+
+	KUNIT_ASSERT_NOT_NULL(test, connector->edid_blob_ptr);
+	KUNIT_ASSERT_EQ(test, connector->edid_blob_ptr->length, sizeof(output->edid));
+	cta = (const u8 *)connector->edid_blob_ptr->data + HERMES_KMS_EDID_SIZE;
+	KUNIT_EXPECT_MEMEQ(test, connector->edid_blob_ptr->data, before,
+			   HERMES_KMS_EDID_SIZE);
+	KUNIT_EXPECT_EQ(test, cta[10], 0xe6);
+	KUNIT_EXPECT_MEMEQ(test, &cta[14], codes, sizeof(codes));
+	/* The card's own EDID is left for the next session. */
+	KUNIT_EXPECT_MEMEQ(test, output->edid, before, sizeof(before));
+}
+
 #if IS_ENABLED(CONFIG_CONFIGFS_FS)
 /*
  * A configfs card's EDID serial comes from its name. Compositors remember
@@ -394,6 +422,7 @@ static struct kunit_case hermes_kms_mode_cases[] = {
 	KUNIT_CASE(hermes_kms_test_mode_range),
 	KUNIT_CASE_PARAM(hermes_kms_test_monitor, hermes_kms_test_display_gen_params),
 	KUNIT_CASE(hermes_kms_test_requested_mode),
+	KUNIT_CASE(hermes_kms_test_luminance),
 #if IS_ENABLED(CONFIG_CONFIGFS_FS)
 	KUNIT_CASE(hermes_kms_test_serial),
 #endif

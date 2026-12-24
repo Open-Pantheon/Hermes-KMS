@@ -369,6 +369,10 @@ before running a test manually.
 - `scripts/vm-hdr-leftover-test.sh` turns HDR on, reconnects the output as SDR-only
   and checks that the compositor can still flip and turn it off, and that asking
   for HDR is refused;
+- `scripts/vm-hdr-luminance-test.sh` reads the luminance in an output's EDID as a
+  compositor does, while a client sets it, changes it and leaves, with the
+  module's, a configfs card's and no default, on a card without HDR and with the
+  shorter `SET_OUTPUT` structure of older clients;
 - `scripts/vm-hdr-capture-test.sh` exercises ten-bit SDR/HDR capture,
   metadata-only and nonblocking commits, invalid state, old ABI access,
   producer fences, session revocation and read-only frame and cursor exports.

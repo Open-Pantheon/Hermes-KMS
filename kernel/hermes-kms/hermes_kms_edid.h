@@ -487,6 +487,103 @@ hermes_kms_build_edid(u8 *edid, u32 serial,
 }
 
 /*
+ * The luminance that the HDR Static Metadata Data Block states, in the units of
+ * DRM's hdr_output_metadata. Zero leaves a value out.
+ */
+struct hermes_kms_hdr_luminance {
+	u32 max;		/* 1 cd/m² */
+	u32 max_frame_average;	/* 1 cd/m² */
+	u32 min;		/* 0.0001 cd/m² */
+};
+
+#define HERMES_KMS_HDR_MIN_PEAK		100
+#define HERMES_KMS_HDR_MAX_PEAK		10000
+/* The least that a luminance code can state, 50 * 2^(1 / 32), rounded up. */
+#define HERMES_KMS_HDR_MIN_AVERAGE	52
+
+/*
+ * The minimum is coded as a share of the peak, at most a hundredth of it, and an
+ * average above the peak makes no sense. Neither says anything without a peak.
+ */
+static inline bool hermes_kms_hdr_luminance_valid(
+	const struct hermes_kms_hdr_luminance *luminance)
+{
+	if (!luminance->max)
+		return !luminance->max_frame_average && !luminance->min;
+
+	return luminance->max >= HERMES_KMS_HDR_MIN_PEAK &&
+	       luminance->max <= HERMES_KMS_HDR_MAX_PEAK &&
+	       (!luminance->max_frame_average ||
+		(luminance->max_frame_average >= HERMES_KMS_HDR_MIN_AVERAGE &&
+		 luminance->max_frame_average <= luminance->max)) &&
+	       luminance->min <= luminance->max * 100;
+}
+
+/*
+ * Encode a CTA desired luminance. Round down so the advertised value never
+ * exceeds the one asked for. A nonzero code is 50 * 2^(code / 32) cd/m². Keep
+ * the luminance in Q24 and apply the fractional increase for one step with
+ * floor((2^(1/32) - 1) * 2^32). Multiplying only by the increase keeps the
+ * product within u64. @coded_q24 receives the luminance that the code states.
+ */
+static inline u8 hermes_kms_edid_luminance_code(u32 nits, u64 *coded_q24)
+{
+	const u64 target = (u64)nits << 24;
+	u64 level = 50ULL << 24;
+	u64 next;
+	u8 code;
+
+	for (code = 0; code < 244; code++) {
+		next = level + ((level * 94047537ULL) >> 32);
+		if (next > target)
+			break;
+		level = next;
+	}
+	*coded_q24 = level;
+	return code;
+}
+
+/*
+ * Encode the desired minimum: (code / 255)^2 / 100 of the peak that the sink
+ * reads. Round up so the monitor never promises a deeper black than asked for,
+ * and so a minimum that is there never becomes zero, which leaves it out.
+ */
+static inline u8 hermes_kms_edid_min_luminance_code(u32 min, u64 peak_q24)
+{
+	const u64 target = ((u64)min * 255 * 255) << 24;
+	u32 code;
+
+	if (!min)
+		return 0;
+	for (code = 1; code < 255; code++)
+		if (code * code * peak_q24 * 100 >= target)
+			break;
+	return (u8)code;
+}
+
+/*
+ * The codes of a valid @luminance, or none for NULL. They are positional, so
+ * the block ends with the last one there is and has a zero for one left out
+ * before it.
+ */
+static inline unsigned int hermes_kms_edid_luminance_codes(
+	const struct hermes_kms_hdr_luminance *luminance, u8 codes[3])
+{
+	u64 peak_q24, average_q24;
+
+	if (!luminance || !luminance->max)
+		return 0;
+	codes[0] = hermes_kms_edid_luminance_code(luminance->max, &peak_q24);
+	codes[1] = 0;
+	if (luminance->max_frame_average)
+		codes[1] = hermes_kms_edid_luminance_code(
+			luminance->max_frame_average, &average_q24);
+	codes[2] = hermes_kms_edid_min_luminance_code(luminance->min, peak_q24);
+
+	return codes[2] ? 3 : codes[1] ? 2 : 1;
+}
+
+/*
  * Build the CTA-861 extension block (the second EDID block) carrying an HDR
  * Static Metadata Data Block into @block, which must have room for
  * HERMES_KMS_EDID_SIZE bytes.
@@ -510,8 +607,12 @@ hermes_kms_build_edid(u8 *edid, u32 serial,
  * checksum rule; without it the block is silently dropped by EDID parsers.
  */
 static inline void hermes_kms_build_edid_hdr_extension_for_mode(
-	u8 *block, bool include_vic16, u8 reference_peak_code)
+	u8 *block, bool include_vic16,
+	const struct hermes_kms_hdr_luminance *luminance)
 {
+	u8 codes[3];
+	const unsigned int code_count =
+		hermes_kms_edid_luminance_codes(luminance, codes);
 	u8 checksum = 0;
 	unsigned int i, at;
 
@@ -535,19 +636,16 @@ static inline void hermes_kms_build_edid_hdr_extension_for_mode(
 	/*
 	 * HDR Static Metadata Data Block: a use-extended-tag data
 	 * block whose tag/length byte selects the extended-tag type (top three
-	 * bits 0x07), followed by the extended tag, EOTF and descriptor.
-	 * A virtual sink with a configured reference peak has the same
-	 * full-frame luminance ceiling, so include both optional codes.
+	 * bits 0x07), followed by the extended tag, EOTF, descriptor and the
+	 * luminance codes there are.
 	 */
 	block[at++] = (u8)((HERMES_KMS_CTA_TAG_EXTENDED << 5) |
-			   (reference_peak_code ? 5 : 3));
+			   (3 + code_count));
 	block[at++] = HERMES_KMS_CTA_EXT_TAG_HDR_SM;
 	block[at++] = HERMES_KMS_HDR_EOTF_SDR_GAMMA | HERMES_KMS_HDR_EOTF_ST2084_PQ;
 	block[at++] = HERMES_KMS_HDR_SM_TYPE1;
-	if (reference_peak_code) {
-		block[at++] = reference_peak_code;
-		block[at++] = reference_peak_code;
-	}
+	for (i = 0; i < code_count; i++)
+		block[at++] = codes[i];
 
 	/*
 	 * Colorimetry Data Block: another use-extended-tag data
@@ -572,31 +670,7 @@ static inline void hermes_kms_build_edid_hdr_extension_for_mode(
 
 static inline void hermes_kms_build_edid_hdr_extension(u8 *block)
 {
-	hermes_kms_build_edid_hdr_extension_for_mode(block, true, 0);
-}
-
-/*
- * Encode the configured reference peak as CTA desired luminance. Round down so
- * the advertised value never exceeds the configured peak. A nonzero code is
- * 50 * 2^(code / 32) cd/m². Keep the luminance in Q24 and apply the
- * fractional increase for one step with floor((2^(1/32) - 1) * 2^32).
- * Multiplying only by the increase keeps the product within u64.
- */
-static inline u8 hermes_kms_edid_hdr_peak_code(u32 nits)
-{
-	const u64 target = (u64)nits << 24;
-	u64 level = 50ULL << 24;
-	u8 code;
-
-	if (nits < 100 || nits > 10000)
-		return 0;
-
-	for (code = 0; code < 244; code++) {
-		level += (level * 94047537ULL) >> 32;
-		if (level > target)
-			break;
-	}
-	return code;
+	hermes_kms_build_edid_hdr_extension_for_mode(block, true, NULL);
 }
 
 /*
@@ -619,9 +693,12 @@ static inline u8 hermes_kms_edid_hdr_peak_code(u32 nits)
  * the incoming base does not already sum to 0, refuse -- return false and
  * leave the extension region (edid[128..255]) untouched -- rather than
  * "finalizing" garbage.
+ *
+ * On an EDID that has the extension already, this builds it anew, so an output
+ * can change its @luminance. NULL states none.
  */
-static inline bool hermes_kms_append_hdr_extension(u8 *edid,
-						  u32 reference_peak_nits)
+static inline bool hermes_kms_append_hdr_extension(
+	u8 *edid, const struct hermes_kms_hdr_luminance *luminance)
 {
 	u8 sum = 0;
 	unsigned int i;
@@ -643,7 +720,7 @@ static inline bool hermes_kms_append_hdr_extension(u8 *edid,
 		memcmp(&edid[HERMES_KMS_EDID_DTD_OFFSET],
 		       &hermes_kms_edid_template[HERMES_KMS_EDID_DTD_OFFSET],
 		       12) == 0,
-		hermes_kms_edid_hdr_peak_code(reference_peak_nits));
+		luminance);
 
 	return true;
 }

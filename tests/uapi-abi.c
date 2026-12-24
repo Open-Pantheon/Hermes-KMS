@@ -98,6 +98,12 @@ _Static_assert(HERMES_KMS_CAP_REFRESH_MILLIHZ == (1ULL << 21),
 	       "millihertz capability bit moved");
 _Static_assert(HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ == (1U << 1),
 	       "millihertz request bit moved");
+_Static_assert(HERMES_KMS_CAP_HDR_LUMINANCE == (1ULL << 27),
+	       "HDR luminance capability bit moved");
+_Static_assert(HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE == (1U << 2),
+	       "HDR luminance request bit moved");
+_Static_assert(HERMES_KMS_SET_OUTPUT_RESULT_HDR_LUMINANCE == (1U << 3),
+	       "HDR luminance result bit moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_BOUND == (1U << 0),
 	       "BOUND result bit moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID == (1U << 1),
@@ -137,8 +143,12 @@ ASSERT_SIZE(struct drm_hermes_kms_select_output, 80);
 ASSERT_OFFSET(struct drm_hermes_kms_select_output, output_name, 16);
 ASSERT_OFFSET(struct drm_hermes_kms_select_output, reserved, 48);
 
-ASSERT_SIZE(struct drm_hermes_kms_set_output, 32);
+ASSERT_SIZE(struct drm_hermes_kms_set_output, 48);
 ASSERT_OFFSET(struct drm_hermes_kms_set_output, session_id, 24);
+ASSERT_OFFSET(struct drm_hermes_kms_set_output, hdr_max_luminance, 32);
+ASSERT_OFFSET(struct drm_hermes_kms_set_output, hdr_max_frame_average_luminance, 36);
+ASSERT_OFFSET(struct drm_hermes_kms_set_output, hdr_min_luminance, 40);
+ASSERT_OFFSET(struct drm_hermes_kms_set_output, reserved, 44);
 
 ASSERT_SIZE(struct drm_hermes_kms_acquire_frame, 176);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, framebuffer_id, 32);
@@ -218,8 +228,8 @@ ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_GET_CAPS,
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_GET_STATUS,
 	     DRM_HERMES_KMS_GET_STATUS, _IOC_READ, 208, 0x80d06442UL);
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_SET_OUTPUT,
-	     DRM_HERMES_KMS_SET_OUTPUT, _IOC_READ | _IOC_WRITE, 32,
-	     0xc0206443UL);
+	     DRM_HERMES_KMS_SET_OUTPUT, _IOC_READ | _IOC_WRITE, 48,
+	     0xc0306443UL);
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME,
 	     DRM_HERMES_KMS_ACQUIRE_FRAME, _IOC_READ | _IOC_WRITE, 176,
 	     0xc0b06444UL);

@@ -39,6 +39,14 @@ subject to change between minor releases.
   one framebuffer, and a client could not tell which part was its own. The OBS
   source and `hermes-kmsctl` use it. The fields were reserved before, so the ABI
   and the UAPI version stay the same.
+- A client can say how bright the screen is that the picture ends up on, for each
+  session: `SET_OUTPUT` takes the peak, frame-average and minimum luminance for the
+  monitor's EDID (`HERMES_KMS_CAP_HDR_LUMINANCE`), also while the output is
+  connected. Until now there was one peak for all cards, set when the module
+  loads. configfs cards have `hdr_max_luminance`,
+  `hdr_max_frame_average_luminance` and `hdr_min_luminance`, and `hermes-kmsctl`
+  has `--hdr-luminance`. Older clients keep working, and `hdr_reference_peak_nits`
+  stays as the default.
 - `scripts/vm-fuzz-test.sh` uses the whole driver at random for a minute:
   compositors commit, clients capture and cards come and go, some of it wrong on
   purpose, on a kernel that checks memory, locking and leaks. It found three of

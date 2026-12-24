@@ -198,7 +198,7 @@ struct hermes_kms_display_config {
 	u32 min_width, min_height, max_width, max_height, max_refresh_hz;
 	u32 initial_width, initial_height, initial_refresh_hz;
 	u32 physical_width_mm, physical_height_mm, color_depth;
-	u32 hdr_reference_peak_nits;
+	struct hermes_kms_hdr_luminance hdr_luminance;
 	bool initial_enabled, non_desktop, hdr_enable, writeback;
 	u32 serial_base;
 	char manufacturer[4];
@@ -313,6 +313,8 @@ struct hermes_kms_output {
 	 * locklessly by get_modes and atomic_check.
 	 */
 	bool sdr_only;
+	/* What the EDID's HDR extension states. Protected by state_lock. */
+	struct hermes_kms_hdr_luminance hdr_luminance;
 	/*
 	 * Explicit KMS objects (CRTC + encoder + primary plane), rather than
 	 * drm_simple_display_pipe, so we can drive a software vblank timer the

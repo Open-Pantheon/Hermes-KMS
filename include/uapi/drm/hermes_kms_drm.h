@@ -78,6 +78,8 @@ extern "C" {
 #define HERMES_KMS_CAP_FRAME_ORIGIN		(1ULL << 25)
 /* Both ACQUIRE_FRAME ioctls say which part of the framebuffer is on screen. */
 #define HERMES_KMS_CAP_FRAME_CROP		(1ULL << 26)
+/* SET_OUTPUT accepts HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE. */
+#define HERMES_KMS_CAP_HDR_LUMINANCE		(1ULL << 27)
 #define HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED	(1ULL << 32)
 #define HERMES_KMS_CAP_ZERO_COPY_TARGET		(1ULL << 33)
 /* The card has DRM writeback connectors (writeback=1); plain KMS from there. */
@@ -164,14 +166,31 @@ extern "C" {
  * REFRESH_MILLIHZ (uapi >= 17): on enable, refresh_hz is in millihertz
  * on both input and return, from 1000 through max_refresh_hz * 1000.
  * Without this flag the unit remains Hz and zero selects the default.
- * Neither flag is valid on disable.
+ *
+ * HDR_LUMINANCE (HERMES_KMS_CAP_HDR_LUMINANCE): the monitor's EDID states
+ * hdr_max_luminance, hdr_max_frame_average_luminance and hdr_min_luminance, so
+ * a compositor can fit HDR to the screen the picture ends up on. The units are
+ * those of struct hdr_output_metadata: 1 cd/m² for the first two and
+ * 0.0001 cd/m² for the minimum. Zero leaves a value out. The peak is 100-10000,
+ * the average 52 up to the peak and the minimum at most a hundredth of the
+ * peak; without a peak the others must be zero too (-EINVAL). An EDID states
+ * the first two in steps of about 2%, rounded down, and the minimum rounded up.
+ * Without the flag the EDID states the card's own values and the fields are
+ * ignored. Like SDR_ONLY, the flag is applied on every enabling SET_OUTPUT, and
+ * a change on a connected output re-probes the connector and sends a hotplug.
+ * It changes no captured pixel. RESULT_HDR_LUMINANCE says that the EDID has the
+ * values; a card without HDR has no place for them. Not valid with SDR_ONLY.
+ *
+ * No flag is valid on disable.
  */
 #define HERMES_KMS_SET_OUTPUT_SDR_ONLY			(1U << 0)
 #define HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ		(1U << 1)
+#define HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE		(1U << 2)
 
 #define HERMES_KMS_SET_OUTPUT_RESULT_CONNECTED		(1U << 0)
 #define HERMES_KMS_SET_OUTPUT_RESULT_OWNER_ASSIGNED	(1U << 1)
 #define HERMES_KMS_SET_OUTPUT_RESULT_HOTPLUG_SENT	(1U << 2)
+#define HERMES_KMS_SET_OUTPUT_RESULT_HDR_LUMINANCE	(1U << 3)
 
 /*
  * Device roles reported by GET_IDENTITY (uapi >= 10).
@@ -304,6 +323,14 @@ struct drm_hermes_kms_set_output {
 	__u32 flags;
 	__u32 result_flags;
 	__aligned_u64 session_id;
+	/*
+	 * With HERMES_KMS_CAP_HDR_LUMINANCE. A caller built with the 32-byte
+	 * structure keeps working: DRM reads these as zero for it.
+	 */
+	__u32 hdr_max_luminance;
+	__u32 hdr_max_frame_average_luminance;
+	__u32 hdr_min_luminance;
+	__u32 reserved; /* Must be zero. */
 };
 
 struct drm_hermes_kms_acquire_frame {

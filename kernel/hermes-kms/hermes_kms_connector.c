@@ -67,7 +67,7 @@ bool hermes_kms_build_output_edid(struct hermes_kms_output *output,
 	 */
 	if (display->hdr_enable &&
 	    !hermes_kms_append_hdr_extension(output->edid,
-					    display->hdr_reference_peak_nits))
+					     &display->hdr_luminance))
 		drm_warn(&output->hdev->drm,
 			 "%s: HDR extension refused an invalid base EDID; advertising SDR only\n",
 			 output->output_name);
@@ -245,6 +245,8 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 	int count = 0;
 	struct hermes_kms_output *output =
 		container_of(connector, struct hermes_kms_output, connector);
+	struct hermes_kms_hdr_luminance luminance;
+	u8 edid[sizeof(output->edid)];
 	const struct drm_edid *drm_edid;
 	struct drm_display_mode *mode;
 	u32 width;
@@ -255,6 +257,7 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 	width = output->requested_width;
 	height = output->requested_height;
 	refresh_millihz = output->requested_refresh_millihz;
+	luminance = output->hdr_luminance;
 	mutex_unlock(&output->state_lock);
 
 	/*
@@ -266,17 +269,15 @@ static int hermes_kms_connector_get_modes(struct drm_connector *connector)
 	 * preferred by definition, so the CVT mode below has to clear that flag
 	 * rather than just set its own.
 	 */
-	if (READ_ONCE(output->sdr_only) &&
-	    hermes_kms_edid_size(output->edid) > HERMES_KMS_EDID_SIZE) {
-		/* An SDR monitor: the base block alone, without the HDR extension. */
-		u8 base[HERMES_KMS_EDID_SIZE];
-
-		hermes_kms_edid_base_only(base, output->edid);
-		drm_edid = drm_edid_alloc(base, sizeof(base));
-	} else {
-		drm_edid = drm_edid_alloc(output->edid,
-					  hermes_kms_edid_size(output->edid));
+	memcpy(edid, output->edid, sizeof(edid));
+	if (hermes_kms_edid_size(edid) > HERMES_KMS_EDID_SIZE) {
+		/* An SDR monitor has the base block alone. */
+		if (READ_ONCE(output->sdr_only))
+			hermes_kms_edid_base_only(edid, output->edid);
+		else
+			hermes_kms_append_hdr_extension(edid, &luminance);
 	}
+	drm_edid = drm_edid_alloc(edid, hermes_kms_edid_size(edid));
 	if (drm_edid) {
 		drm_edid_connector_update(connector, drm_edid);
 		count += drm_edid_connector_add_modes(connector);

@@ -67,6 +67,8 @@ settings initially inherit module parameters, except for the generic identity.
 | `physical_width_mm`, `physical_height_mm` | 0–2550 mm; set both or leave both 0 (undefined size). |
 | `color_depth` | 8 or 10 bits per RGB primary. Automatic (0) uses ten when the card advertises HDR and eight otherwise. |
 | `hdr_enable` | Boolean; adds PQ/BT.2020 HDR advertisement and connector properties. An explicit 1 requires 640×480 at 60 Hz in the mode range. An inherited 1 reads as 0 when the range excludes that mode, because the card will not advertise HDR. |
+| `hdr_max_luminance`, `hdr_max_frame_average_luminance` | Peak (100–10000) and frame-average luminance (52 up to the peak) in cd/m² that the EDID of an HDR card states, or 0 for none. The default comes from `hdr_reference_peak_nits`. A session can [state its own](hdr-capture.md#luminance-of-the-monitor). |
+| `hdr_min_luminance` | Minimum luminance in 0.0001 cd/m², up to a hundredth of the peak, or 0 for none. |
 | `writeback` | Boolean; adds a [writeback connector](writeback.md) to each output. |
 | `initial_enabled` | Boolean; initial connector connection, default inherited from the module (normally false). Distinct from card creation. |
 | `non_desktop` | Boolean; mark the connector non-desktop, subject to compositor policy. |

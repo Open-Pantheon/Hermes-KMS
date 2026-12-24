@@ -278,6 +278,14 @@ its original whole-Hz units and zero selects the default. The module and
 configfs defaults stay in whole Hz. The driver compares requests in millihertz
 so changing 60 Hz to 59.940 Hz triggers a reprobe without replacing the session.
 
+With `HERMES_KMS_CAP_HDR_LUMINANCE`, it can also say what the monitor's EDID
+states about [luminance](hdr-capture.md#luminance-of-the-monitor). That belongs to
+the output and lasts until the next enabling `SET_OUTPUT`: the EDID built with the
+card stays as it is, and a probe writes the HDR extension anew in a copy of it.
+The base block, and with it the identity by which a compositor remembers the
+monitor, is the same for all of them. The fields extend the structure, so a
+caller with the 32-byte one reaches the same ioctl and DRM fills in zeros.
+
 `SET_OUTPUT` is not the only way to a mode: a DRM master can set one it made up.
 The software timer fires at that mode's rate, so the check that every modeset goes
 through bounds the rate at both ends. It computes in 64 bits, because
@@ -1089,6 +1097,9 @@ The module supports these topology and initial-state parameters:
   `HDR_OUTPUT_METADATA` and `Colorspace` connector properties, all together;
   default on when the mode range includes 640×480 at 60 Hz, load-time only
   for static cards; per-card configurable in configfs)
+- `hdr_reference_peak_nits` (default 0, states none; peak and frame-average
+  luminance in the EDID, per-card configurable in configfs and per session with
+  `SET_OUTPUT`)
 - `writeback` (default off; adds a [writeback connector](writeback.md) to each
   output; per-card configurable in configfs)
 - `huge_gem` (experimental, default off; huge-page-backed local dumb buffers

@@ -243,14 +243,24 @@ for variant in "${variants[@]}"; do
 	esac
 done
 
-# Check the opt-in HDR reference against an independent parser. Keep this
-# case in the decode tier so it does not need a version-specific baseline.
-"$TMP/edid-dump" --hdr --hdr-reference-peak-nits 1000 > "$TMP/hdr-reference.bin"
-edid-decode < "$TMP/hdr-reference.bin" > "$TMP/hdr-reference.decode"
-expect_in_decode hdr-reference "1000 nits uses peak luminance code 138" \
-    "Desired content max luminance: 138"
-expect_in_decode hdr-reference "1000 nits uses frame-average luminance code 138" \
-    "Desired content max frame-average luminance: 138"
+# Check the optional luminance against an independent parser. Keep these cases in
+# the decode tier so they do not need a version-specific baseline.
+"$TMP/edid-dump" --hdr --hdr-max-luminance 1000 --hdr-max-frame-average-luminance 500 \
+	--hdr-min-luminance 5 > "$TMP/hdr-luminance.bin"
+edid-decode < "$TMP/hdr-luminance.bin" > "$TMP/hdr-luminance.decode"
+expect_in_decode hdr-luminance "a peak of 1000 cd/m2 is code 138" \
+	"Desired content max luminance: 138"
+expect_in_decode hdr-luminance "an average of 500 cd/m2 is code 106" \
+	"Desired content max frame-average luminance: 106"
+expect_in_decode hdr-luminance "a minimum of 0.0005 cd/m2 is code 2" \
+	"Desired content min luminance: 2"
+expect_in_decode hdr-luminance "the colorimetry block follows" "BT2020RGB"
+"$TMP/edid-dump" --hdr --hdr-max-luminance 400 > "$TMP/hdr-peak.bin"
+edid-decode < "$TMP/hdr-peak.bin" > "$TMP/hdr-peak.decode"
+expect_in_decode hdr-peak "a peak of 400 cd/m2 is code 96" \
+	"Desired content max luminance: 96"
+expect_absent_from_decode hdr-peak "a peak alone states no average" \
+	"Desired content max frame-average luminance"
 
 [ "$tier1_failed" -eq 0 ] || exit 1
 

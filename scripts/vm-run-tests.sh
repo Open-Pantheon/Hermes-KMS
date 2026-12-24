@@ -44,6 +44,7 @@ TESTS=(
 	"hdr|modetest edid-decode|"
 	"hdr-capture||"
 	"hdr-leftover||"
+	"hdr-luminance||"
 	"setup-helper|python3 seatd|"
 	"writeback|udevadm|"
 	"multi-device|modetest|"

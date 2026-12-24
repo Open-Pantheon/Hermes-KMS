@@ -269,6 +269,11 @@ Real state changes are rate-limited to a burst of ten per output per second;
 `EAGAIN` means no mutation occurred and may be retried with bounded backoff.
 Exact repeats and an already-idle disable are not charged.
 
+With `HERMES_KMS_CAP_HDR_LUMINANCE`, `SET_OUTPUT` can also state the luminance of
+the [HDR monitor](hdr-capture.md#luminance-of-the-monitor). Its structure grew by
+the three fields and a reserved word that must be zero. The 32-byte structure
+of older clients is still accepted.
+
 Use the exact ioctl definitions in the UAPI header for `ACQUIRE_FRAME`,
 `ACQUIRE_FRAME2` and `ACQUIRE_CURSOR`. The driver checks the command size
 and direction and also accepts the legacy packed frame on 32-bit clients.

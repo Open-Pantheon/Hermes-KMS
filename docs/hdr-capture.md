@@ -21,12 +21,51 @@ The existing CTA blocks advertise PQ and BT.2020, and the connector exposes
 Eight-bit PQ is permitted (for compositor dithering); format and transfer function
 are independent. For a ten-bit streaming path verify the acquired fourcc.
 
-Set the load-time option `hdr_reference_peak_nits=1000` to advertise an explicit
-virtual-display reference peak. Values from 100 to 10000 nits set both the CTA
-desired peak and frame-average luminance, rounded down to a representable code.
-The default `0` leaves those EDID fields unspecified. KWin can use the declared
-luminance when it constructs the HDR output metadata. This describes the
-virtual sink and leaves the captured pixel values unchanged.
+### Luminance of the monitor
+
+The EDID can state the luminance of the screen that the picture ends up on, so
+that a compositor fits HDR to it. Three places set it, in the units of DRM's
+`hdr_output_metadata`:
+
+| Value | Unit | Range |
+| --- | --- | --- |
+| Peak | 1 cd/m² | 100–10000 |
+| Frame average | 1 cd/m² | 52 up to the peak |
+| Minimum | 0.0001 cd/m² | up to a hundredth of the peak |
+
+Zero leaves a value out, and without a peak there are no others. An EDID states
+the first two in steps of about 2 %, rounded down, and the minimum rounded up.
+
+- **Per session:** with `HERMES_KMS_CAP_HDR_LUMINANCE`, set
+  `HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE` and the three `hdr_*_luminance` fields of
+  `SET_OUTPUT`. A client that knows its screen sends what it reports: Android's
+  `Display.HdrCapabilities`, for example, has the same three values. Call
+  `SET_OUTPUT` again to change them while connected; the session stays and the
+  connector sends a hotplug. An enabling `SET_OUTPUT` without the flag goes back
+  to the card's values, so nothing is left for the next client.
+  `RESULT_HDR_LUMINANCE` is clear on a card without HDR, which has no place for
+  them. `hermes-kmsctl --hdr-luminance 1000,500,0.0005 hold` does the same, and its
+  `--control` FIFO takes `hdr-luminance 400` to change it.
+- **Per card:** the [configfs attributes](configfs.md#attribute-reference)
+  `hdr_max_luminance`, `hdr_max_frame_average_luminance` and `hdr_min_luminance`.
+- **All cards:** the load-time option `hdr_reference_peak_nits`, which sets the
+  peak and the frame average. The default `0` states nothing.
+
+This describes the monitor and leaves the captured pixel values to the
+compositor. What KWin 6.8.4 makes of it, seen in a VM:
+
+- For a monitor it does not know yet, the frame average becomes the brightness of
+  SDR content on the HDR desktop: 496 cd/m² for an average of 500, where it takes
+  200 without one. After that it keeps the brightness it saved for the monitor,
+  whatever a later session states. To change that one, use
+  `kscreen-doctor output.NAME.sdr-brightness.500`.
+- It reads the peak when the output connects. If the values change on a connected
+  output, its HDR metadata follows but its peak stays, so state them when
+  connecting where possible.
+- It recognises the monitor whatever the luminance: the brightness saved for it
+  came back, and so did HDR.
+
+### Reading the colour of a frame
 
 After driver identification, capability discovery and session authorization,
 require `HERMES_KMS_CAP_FRAME_COLOR`. Zero a `drm_hermes_kms_acquire_frame2`, set

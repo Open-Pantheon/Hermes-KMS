@@ -50,6 +50,7 @@ int hermes_kms_ioctl_get_caps(struct drm_device *drm, void *data,
 			      HERMES_KMS_CAP_DAMAGE_REGIONS |
 			      HERMES_KMS_CAP_FRAME_ORIGIN |
 			      HERMES_KMS_CAP_FRAME_CROP |
+			      HERMES_KMS_CAP_HDR_LUMINANCE |
 			      HERMES_KMS_CAP_FRAME_COLOR |
 			      HERMES_KMS_CAP_SDR_ONLY_OUTPUT |
 			      HERMES_KMS_CAP_CURSOR_CAPTURE |
@@ -374,6 +375,7 @@ void hermes_kms_init_output_state(struct hermes_kms_output *output)
 	output->requested_width = display->initial_width;
 	output->requested_height = display->initial_height;
 	output->requested_refresh_millihz = display->initial_refresh_hz * 1000;
+	output->hdr_luminance = display->hdr_luminance;
 }
 
 int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
@@ -383,11 +385,13 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	struct hermes_kms_file *context = file->driver_priv;
 	struct hermes_kms_output *output;
 	struct drm_hermes_kms_set_output *request = data;
+	struct hermes_kms_hdr_luminance luminance = hdev->display.hdr_luminance;
 	u32 width = request->width;
 	u32 height = request->height;
 	u64 refresh_millihz;
 	pid_t owner_pid;
 	bool hotplug_sent = false;
+	bool luminance_changed;
 	bool may_control;
 	bool mode_changed;
 	bool owner_assigned;
@@ -400,10 +404,26 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	if (!context)
 		return -EINVAL;
 	if ((request->flags & ~(HERMES_KMS_SET_OUTPUT_SDR_ONLY |
-				HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ)) ||
-	    (request->flags && !request->enabled) || request->enabled > 1)
+				HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ |
+				HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE)) ||
+	    (request->flags && !request->enabled) || request->enabled > 1 ||
+	    request->reserved)
 		return -EINVAL;
 	sdr_only = request->flags & HERMES_KMS_SET_OUTPUT_SDR_ONLY;
+	if (request->flags & HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE) {
+		const struct hermes_kms_hdr_luminance wanted = {
+			.max = request->hdr_max_luminance,
+			.max_frame_average =
+				request->hdr_max_frame_average_luminance,
+			.min = request->hdr_min_luminance,
+		};
+
+		if (sdr_only || !hermes_kms_hdr_luminance_valid(&wanted))
+			return -EINVAL;
+		/* The EDID of a card without HDR has no place for it. */
+		if (hdev->display.hdr_enable)
+			luminance = wanted;
+	}
 	may_control = hermes_kms_file_may_control(hdev, file);
 
 	request->result_flags = 0;
@@ -531,9 +551,11 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 		       output->requested_height != height ||
 		       output->requested_refresh_millihz != refresh_millihz;
 	sdr_changed = output->sdr_only != sdr_only;
+	luminance_changed = memcmp(&output->hdr_luminance, &luminance,
+				   sizeof(luminance));
 	owner_assigned = output->owner_file != file || !output->session_id;
 	state_changed = !was_enabled || mode_changed || sdr_changed ||
-			owner_assigned;
+			luminance_changed || owner_assigned;
 	if (state_changed &&
 	    !__ratelimit(&output->output_change_ratelimit)) {
 		mutex_unlock(&output->state_lock);
@@ -561,6 +583,7 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	output->requested_height = height;
 	output->requested_refresh_millihz = refresh_millihz;
 	WRITE_ONCE(output->sdr_only, sdr_only);
+	output->hdr_luminance = luminance;
 	if (state_changed)
 		output->last_enable_ns = ktime_get_ns();
 	if (!was_enabled)
@@ -573,6 +596,9 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	request->height = height;
 	request->result_flags |= HERMES_KMS_SET_OUTPUT_RESULT_CONNECTED |
 		HERMES_KMS_SET_OUTPUT_RESULT_OWNER_ASSIGNED;
+	if ((request->flags & HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE) &&
+	    hdev->display.hdr_enable)
+		request->result_flags |= HERMES_KMS_SET_OUTPUT_RESULT_HDR_LUMINANCE;
 	if (session_transition) {
 		hermes_kms_track_frame(output, NULL, NULL, NULL, false);
 		hermes_kms_track_cursor(output, NULL, false);
@@ -595,7 +621,7 @@ int hermes_kms_ioctl_set_output(struct drm_device *drm, void *data,
 	}
 
 	hotplug_sent = hermes_kms_hotplug_event(output, !was_enabled || mode_changed ||
-							sdr_changed);
+							sdr_changed || luminance_changed);
 	if (hotplug_sent)
 		request->result_flags |= HERMES_KMS_SET_OUTPUT_RESULT_HOTPLUG_SENT;
 	drm_dbg_kms(drm,

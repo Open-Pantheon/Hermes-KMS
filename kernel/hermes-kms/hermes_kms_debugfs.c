@@ -72,6 +72,10 @@ static int hermes_kms_stats_show(struct seq_file *m, void *data)
 			   output->frame_color.flags);
 		seq_printf(m, "colorspace:            %u\n",
 			   output->frame_color.colorspace);
+		seq_printf(m, "edid_luminance:        max=%u max_average=%u min=%u\n",
+			   output->hdr_luminance.max,
+			   output->hdr_luminance.max_frame_average,
+			   output->hdr_luminance.min);
 		if (output->frame_color.flags & HERMES_KMS_COLOR_HDR_VALID) {
 			const struct hdr_metadata_infoframe *hdr =
 				&output->frame_color.hdr.hdmi_metadata_type1;

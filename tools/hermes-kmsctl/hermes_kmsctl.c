@@ -41,6 +41,9 @@ static void usage(const char *argv0)
 		"HZ accepts whole Hz, decimals (59.940) or ratios (60000/1001).\n"
 		"Options: --device PATH --output N --session-file PATH --control PATH --verbose\n"
 		"         --sdr-only  connect the output as an SDR monitor (uapi 15)\n"
+		"         --hdr-luminance PEAK[,AVERAGE[,MIN]]\n"
+		"                     luminance in cd/m2 that the output's EDID states, such\n"
+		"                     as 1000,500,0.0005; 0 leaves a value out\n"
 		"For hold/enable, --session-file is created mode 0600; other commands read and bind it.\n"
 		"--control PATH creates a private FIFO that hold/enable read commands from:\n"
 		"  rotate  retire the current token, leaving running consumers bound,\n"
@@ -51,7 +54,9 @@ static void usage(const char *argv0)
 		"                    PATH mode 0600, and print its token_id (uapi 16)\n"
 		"  query ID          print how many descriptors are bound with token ID\n"
 		"  revoke-token ID   drop only the descriptors bound with token ID and\n"
-		"                    remove its file; ID 0 is the --session-file token\n",
+		"                    remove its file; ID 0 is the --session-file token\n"
+		"  hdr-luminance PEAK[,AVERAGE[,MIN]]\n"
+		"                    change what --hdr-luminance stated\n",
 		argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0,
 		argv0, argv0, argv0, argv0);
 }
@@ -59,6 +64,11 @@ static void usage(const char *argv0)
 static volatile sig_atomic_t stop_requested;
 /* --sdr-only: enabling SET_OUTPUTs carry HERMES_KMS_SET_OUTPUT_SDR_ONLY. */
 static bool sdr_only_requested;
+/* --hdr-luminance: they carry these fields of the request and its flag. */
+static bool luminance_requested;
+static struct drm_hermes_kms_set_output luminance;
+/* The MODE argument of the output that is held. */
+static const char *held_mode;
 
 static void handle_stop_signal(int signal)
 {
@@ -268,6 +278,8 @@ static int print_caps(int fd)
 	       (caps.flags & HERMES_KMS_CAP_SYNC_FILE) ? "true" : "false");
 	printf("sdr_only_output=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_SDR_ONLY_OUTPUT) ? "true" : "false");
+	printf("hdr_luminance=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_HDR_LUMINANCE) ? "true" : "false");
 	printf("consumer_tokens=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_CONSUMER_TOKENS) ? "true" : "false");
 	printf("release_frame=%s\n",
@@ -356,6 +368,70 @@ static int parse_u32(const char *value, uint32_t *out)
 
 	*out = (uint32_t)parsed;
 	return 0;
+}
+
+/* cd/m2 with up to four decimals, in the 0.0001 cd/m2 that DRM counts in. */
+static int parse_min_luminance(const char *value, uint32_t *out)
+{
+	const char *point = strchr(value, '.');
+	size_t whole = point ? (size_t)(point - value) : strlen(value);
+	size_t decimals = point ? strlen(point + 1) : 0;
+	char digits[16];
+	uint32_t parsed;
+
+	if (!whole || (point && !decimals) || decimals > 4 || whole + 4 >= sizeof(digits))
+		return -1;
+	snprintf(digits, sizeof(digits), "%.*s%s%.*s", (int)whole, value,
+		 point ? point + 1 : "", (int)(4 - decimals), "0000");
+	if (strspn(digits, "0123456789") != whole + 4 || parse_u32(digits, &parsed) < 0)
+		return -1;
+	*out = parsed;
+	return 0;
+}
+
+/* PEAK[,AVERAGE[,MIN]]. What the values may be is for the driver to say. */
+static int parse_luminance(const char *value)
+{
+	struct drm_hermes_kms_set_output parsed = { 0 };
+	char text[64];
+	char *average, *min;
+
+	if (strlen(value) >= sizeof(text))
+		return -1;
+	strcpy(text, value);
+	average = strchr(text, ',');
+	if (average)
+		*average++ = '\0';
+	min = average ? strchr(average, ',') : NULL;
+	if (min)
+		*min++ = '\0';
+	if (text[strspn(text, "0123456789")] || parse_u32(text, &parsed.hdr_max_luminance) < 0 ||
+	    (average && (average[strspn(average, "0123456789")] ||
+			 parse_u32(average, &parsed.hdr_max_frame_average_luminance) < 0)) ||
+	    (min && parse_min_luminance(min, &parsed.hdr_min_luminance) < 0))
+		return -1;
+	luminance = parsed;
+	luminance_requested = true;
+	return 0;
+}
+
+static bool request_luminance(int fd, struct drm_hermes_kms_set_output *request)
+{
+	struct drm_hermes_kms_caps caps;
+
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) < 0) {
+		perror("GET_CAPS");
+		return false;
+	}
+	if (!(caps.flags & HERMES_KMS_CAP_HDR_LUMINANCE)) {
+		fprintf(stderr, "The loaded Hermes-KMS driver does not take --hdr-luminance\n");
+		return false;
+	}
+	request->flags |= HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE;
+	request->hdr_max_luminance = luminance.hdr_max_luminance;
+	request->hdr_max_frame_average_luminance = luminance.hdr_max_frame_average_luminance;
+	request->hdr_min_luminance = luminance.hdr_min_luminance;
+	return true;
 }
 
 static int wait_frame(int fd, int argc, char **argv)
@@ -857,6 +933,8 @@ static int set_output(int fd, bool enabled, const char *mode)
 	if (enabled && sdr_only_requested)
 		request.flags = HERMES_KMS_SET_OUTPUT_SDR_ONLY;
 
+	if (enabled && luminance_requested && !request_luminance(fd, &request))
+		return 1;
 	if (enabled && mode && !parse_mode(fd, mode, &request))
 		return 1;
 
@@ -879,6 +957,10 @@ static int set_output(int fd, bool enabled, const char *mode)
 	       (request.result_flags & HERMES_KMS_SET_OUTPUT_RESULT_OWNER_ASSIGNED) ? "true" : "false");
 	printf("hotplug_sent=%s\n",
 	       (request.result_flags & HERMES_KMS_SET_OUTPUT_RESULT_HOTPLUG_SENT) ? "true" : "false");
+	if (enabled && luminance_requested)
+		printf("hdr_luminance=%s\n",
+		       (request.result_flags & HERMES_KMS_SET_OUTPUT_RESULT_HDR_LUMINANCE) ?
+			       "stated" : "not stated, the card has no HDR");
 
 	return 0;
 }
@@ -1145,13 +1227,14 @@ static void run_control_command(int fd, char *line, const char *session_file)
 	if (!*line)
 		return;
 
-	wants_argument = strcmp(line, "issue") == 0 ||
+	wants_argument = strcmp(line, "hdr-luminance") == 0 ||
+			 strcmp(line, "issue") == 0 ||
 			 strcmp(line, "query") == 0 ||
 			 strcmp(line, "revoke-token") == 0;
 	if (strcmp(line, "rotate") != 0 && strcmp(line, "revoke") != 0 &&
 	    !wants_argument) {
 		fprintf(stderr,
-			"Unknown control command '%s'; expected rotate, revoke, issue, query or revoke-token\n",
+			"Unknown control command '%s'; expected rotate, revoke, issue, query, revoke-token or hdr-luminance\n",
 			line);
 		return;
 	}
@@ -1168,6 +1251,14 @@ static void run_control_command(int fd, char *line, const char *session_file)
 	}
 	if (strcmp(line, "issue") == 0) {
 		issue_token_file(fd, argument);
+		return;
+	}
+	if (strcmp(line, "hdr-luminance") == 0) {
+		if (parse_luminance(argument) < 0)
+			fprintf(stderr, "Invalid luminance '%s'\n", argument);
+		else
+			set_output(fd, true, held_mode);
+		fflush(stdout);
 		return;
 	}
 	if (parse_u64(argument, &token_id) < 0) {
@@ -1283,6 +1374,7 @@ static int hold_output(int fd, const char *mode, bool verbose,
 	 */
 	drop_master_if_held(fd, verbose);
 
+	held_mode = mode;
 	ret = set_output(fd, true, mode);
 	if (ret)
 		goto out_restore;
@@ -1426,6 +1518,13 @@ int main(int argc, char **argv)
 		} else if (strcmp(argv[argi], "--sdr-only") == 0) {
 			sdr_only_requested = true;
 			argi++;
+		} else if (strcmp(argv[argi], "--hdr-luminance") == 0) {
+			if (argi + 1 >= argc || parse_luminance(argv[argi + 1]) < 0) {
+				fprintf(stderr,
+					"--hdr-luminance requires PEAK[,AVERAGE[,MIN]] in cd/m2\n");
+				return 2;
+			}
+			argi += 2;
 		} else if (strcmp(argv[argi], "--control") == 0) {
 			if (argi + 1 >= argc) {
 				fprintf(stderr, "--control requires a path\n");

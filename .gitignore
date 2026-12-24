@@ -31,6 +31,7 @@ modules.builtin
 /tests/fuzz
 /tests/hdr-capture
 /tests/hdr-leftover
+/tests/hdr-luminance
 /tests/hotplug-races
 /tests/libhermeskms
 /tests/mode-limits

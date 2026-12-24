@@ -542,7 +542,11 @@ void hermes_kms_default_display_config(
 		.initial_enabled = initial_enabled,
 		.non_desktop = non_desktop,
 		.hdr_enable = hdr_enable,
-		.hdr_reference_peak_nits = hdr_reference_peak_nits,
+		/* The full-frame ceiling of a virtual monitor is its peak. */
+		.hdr_luminance = {
+			.max = hdr_reference_peak_nits,
+			.max_frame_average = hdr_reference_peak_nits,
+		},
 		.writeback = writeback,
 		.strict_modifiers = strict_modifiers,
 	};
@@ -939,7 +943,8 @@ static void __init hermes_kms_sanitize_mode_range(void)
 		color_depth = 0;
 	}
 	if (hdr_reference_peak_nits &&
-	    !hermes_kms_edid_hdr_peak_code(hdr_reference_peak_nits)) {
+	    (hdr_reference_peak_nits < HERMES_KMS_HDR_MIN_PEAK ||
+	     hdr_reference_peak_nits > HERMES_KMS_HDR_MAX_PEAK)) {
 		pr_warn("%s: hdr_reference_peak_nits=%u is outside 100-10000, leaving EDID luminance unspecified\n",
 			HERMES_KMS_DRIVER_NAME, hdr_reference_peak_nits);
 		hdr_reference_peak_nits = 0;
