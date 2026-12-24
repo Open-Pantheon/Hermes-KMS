@@ -199,7 +199,14 @@ scripts/vm-build-kernel.sh 7.3.9 ~/linux-debug  # about 5 GB while building
 scripts/vm-run-tests.sh --kernel ~/linux-debug configfs session-lifecycle
 ```
 
-Logs, and each guest's kernel log, go to `build/vm-tests/`.
+Logs, including each guest's kernel log, go to `build/vm-tests/`.
+
+CI distributes the tests from `scripts/vm-run-tests.sh --list` across four
+runners. Each boots up to three guests at once with `--microvm --jobs 3`.
+The two timing tests run alone on their respective runners. The systemd
+guests boot to `getty.target` so unrelated host services stay out of the test.
+Locally, `--microvm` is optional because some distribution kernels hang
+during boot on that QEMU machine.
 
 CI does not build that kernel each time. It downloads it from the releases of
 [vm-kernels](https://github.com/Open-Pantheon/vm-kernels), which are named

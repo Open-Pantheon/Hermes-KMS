@@ -10,6 +10,7 @@
 #   scripts/vm-run-tests.sh --kernel DIR       # a kernel tree built with vng --build
 #   scripts/vm-run-tests.sh configfs hdr       # only these tests
 #   scripts/vm-run-tests.sh --jobs 3           # three guests at a time, 2 GiB each
+#   scripts/vm-run-tests.sh --microvm          # allow virtme-ng's faster x86 machine
 #   scripts/vm-run-tests.sh --list
 #
 # The module and the test tools are built here, against the kernel the
@@ -19,11 +20,21 @@ set -euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
+# virtme-ng runs the test on the serial getty. Starting all of the host's
+# services can delay that by minutes and fill the guest's writable overlays.
+systemd_options="--systemd --append systemd.unit=getty.target"
+
 # name | host commands the test needs | extra vng options
 # A test that exits 77 was skipped (igt without igt-gpu-tools).
 # Tests that need a GPU or a full desktop (test-driver-zero-copy.sh,
 # vm-cursor-gnome-test.sh) are not here.
 TESTS=(
+	# CI assigns tests round-robin. Start the systemd guests early and
+	# put each of the two benchmarks on a different runner.
+	"systemd-broker|seatd|$systemd_options"
+	"display-profiles|udevadm|$systemd_options"
+	"pacing|cc|"
+	"capture-bench||"
 	"access-unload|python3 udevadm|"
 	"configfs|modetest edid-decode udevadm|"
 	"hotplug-races||"
@@ -33,7 +44,7 @@ TESTS=(
 	"hdr|modetest edid-decode|"
 	"hdr-capture||"
 	"hdr-leftover||"
-	"color-pipeline|ffmpeg ffprobe|"
+	"setup-helper|python3 seatd|"
 	"writeback|udevadm|"
 	"multi-device|modetest|"
 	"frame-crop||"
@@ -55,12 +66,8 @@ TESTS=(
 	"multi-compositor|weston seatd|"
 	"wlroots|labwc seatd|"
 	"obs-source|weston udevadm|"
-	"pacing|cc|"
-	"capture-bench||"
 	"igt||"
-	"setup-helper|python3 seatd|"
-	"systemd-broker|seatd|--systemd"
-	"display-profiles|udevadm|--systemd"
+	"color-pipeline|ffmpeg ffprobe|"
 )
 
 usage()
@@ -70,6 +77,7 @@ usage()
 }
 
 kernel=
+microvm=0
 log_dir="$REPO/build/vm-tests"
 selected=()
 jobs=1
@@ -77,6 +85,7 @@ jobs=1
 alone=' pacing capture-bench '
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+	--microvm) microvm=1 ;;
 	--kernel) kernel=$(cd "$2" && pwd); shift ;;
 	--logs) log_dir=$2; shift ;;
 	--jobs)
@@ -170,12 +179,14 @@ fi
 rm -rf -- "$log_dir"
 mkdir -p "$log_dir"
 
-# Some kernels (CachyOS's, for one) hang early in boot on QEMU's microvm
-# machine, and q35 boots them. A guest boots the host's root
-# filesystem, so a Hermes-KMS installed on the host would be loaded at
-# boot: the blacklist keeps it out. The guest's /lib/modules is a throwaway
-# overlay, where vm-guest-run.sh puts the module built here in its place.
-run+=(--disable-microvm --memory 2G --cpus 4 --rwdir "$log_dir"
+# The CI kernel boots on microvm. Keep it opt-in because some distribution
+# kernels (including CachyOS) hang early in boot on that machine.
+[ "$microvm" -eq 1 ] || run+=(--disable-microvm)
+
+# A guest boots the host's root filesystem. The blacklist keeps a host
+# installation from loading at boot. The guest's /lib/modules is a throwaway
+# overlay where vm-guest-run.sh puts the module built here in its place.
+run+=(--memory 2G --cpus 4 --rwdir "$log_dir"
 	--overlay-rwdir /lib/modules --append modprobe.blacklist=hermes_kms
 	--append log_buf_len=16M)
 
@@ -189,7 +200,7 @@ done
 # because with --jobs this runs in a subshell.
 run_test()
 {
-	local name=$1 options=$2 script="scripts/vm-$1-test.sh" status=0 result
+	local name=$1 options=$2 script="scripts/vm-$1-test.sh" status=0 result start=$SECONDS
 	[ -f "$script" ] || script="scripts/vm-$name.sh"
 	# shellcheck disable=SC2086
 	"${run[@]}" $options --exec "$guest_env bash scripts/vm-guest-run.sh '$log_dir' '$script'" \
@@ -200,7 +211,7 @@ run_test()
 	*) result=$(printf '    FAIL (%s)\n' "$log_dir/$name.log"
 		tail -n 25 "$log_dir/$name.log" | sed 's/^/    | /') ;;
 	esac
-	printf -- '--- %s\n%s\n' "$name" "$result"
+	printf -- '--- %s (%ds)\n%s\n' "$name" "$((SECONDS - start))" "$result"
 	printf '%s\n' "$status" >"$log_dir/$name.status"
 }
 

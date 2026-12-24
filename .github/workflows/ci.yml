@@ -350,50 +350,38 @@ jobs:
           make -j2 KDIR="$kdir" KERNELRELEASE="$kver" modules
           test -f kernel/hermes-kms/hermes_kms.ko
 
-  # Loads the module and runs the disposable-guest tests in virtme-ng
-  # guests, on a kernel built with KASAN, UBSAN, lockdep and kmemleak. A test
-  # that passes while the kernel reports a problem fails.
-  vm-tests:
-    name: Guest tests on Linux ${{ matrix.kernel }} with sanitizers
+  # Prepare one kernel per version, including when a configuration change
+  # requires a full build. All test groups boot this same image.
+  vm-kernel:
+    name: Prepare Linux ${{ matrix.kernel }} with sanitizers
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        kernel: ['7.3.9']
+        kernel: &vm-kernels ['7.3.9']
+    outputs:
+      groups: ${{ steps.tests.outputs.groups }}
     env:
       KERNEL: ${{ matrix.kernel }}
-      # Outside the checkout, and without a "..": actions/cache saves nothing
-      # for a path that has one, and only warns.
       KERNEL_TREE: /home/runner/linux
-      # tests/igt-expected.txt was recorded with this release.
-      IGT_VERSION: v2.6
-      IGT_DIR: /home/runner/igt
     steps:
       - uses: actions/checkout@v4
         with:
-          # uapi-v7-compat and libhermeskms build older revisions.
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Install the guest, kernel build and test dependencies
+      # Split the runner's own list so new tests are automatically included.
+      # The two systemd guests and two timing tests lead separate groups.
+      - name: Group the guest tests
+        id: tests
         run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends -y \
-            bc bison build-essential busybox-static cpio flex libelf-dev libssl-dev \
-            qemu-system-x86 virtiofsd \
-            edid-decode labwc libdrm-dev libdrm-tests libegl-dev libgbm-dev \
-            libgl-dev libva-dev pkg-config python3 seatd udev weston \
-            meson ninja-build libcairo2-dev libdw-dev libglib2.0-dev libkmod-dev \
-            libpci-dev libpciaccess-dev libpixman-1-dev libudev-dev
-          pipx install virtme-ng==1.42
-
-      - name: Let the guests use KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
-            sudo tee /etc/udev/rules.d/99-kvm-for-guests.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+          python3 - <<'PYTHON' >> "$GITHUB_OUTPUT"
+          import json, subprocess
+          tests = subprocess.check_output(["scripts/vm-run-tests.sh", "--list"], text=True).splitlines()
+          count = 4
+          groups = [{"id": i + 1, "tests": tests[i::count]} for i in range(count)]
+          print("groups=" + json.dumps(groups))
+          PYTHON
 
       # Published by Open-Pantheon/vm-kernels. There is none yet for a kernel
       # whose configuration this change edits, so that one is built here.
@@ -416,11 +404,16 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.KERNEL_TREE }}
-          key: vm-kernel-${{ matrix.kernel }}-${{ hashFiles('scripts/vm-debug.config') }}-vng-1.42
+          key: vm-kernel-${{ matrix.kernel }}-${{ hashFiles('scripts/vm-debug.config', 'scripts/vm-build-kernel.sh') }}-vng-1.42
 
       - name: Build the debug kernel
         if: steps.prebuilt.outputs.found != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
-        run: bash scripts/vm-build-kernel.sh "$KERNEL" "$KERNEL_TREE"
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            bc bison build-essential busybox-static cpio flex libelf-dev libssl-dev
+          pipx install virtme-ng==1.42
+          bash scripts/vm-build-kernel.sh "$KERNEL" "$KERNEL_TREE"
 
       - name: Save the debug kernel
         if: steps.prebuilt.outputs.found != 'true' && steps.kernel-cache.outputs.cache-hit != 'true'
@@ -429,28 +422,97 @@ jobs:
           path: ${{ env.KERNEL_TREE }}
           key: ${{ steps.kernel-cache.outputs.cache-primary-key }}
 
+      # Tar preserves executable bits, symlinks and .virtme_mods.
+      - name: Pack the kernel tree
+        run: tar -C "$KERNEL_TREE" --zstd -cf linux.tar.zst .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vm-kernel-${{ matrix.kernel }}
+          path: linux.tar.zst
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
+  # Loads the module and runs the disposable-guest tests in virtme-ng
+  # guests, on a kernel built with KASAN, UBSAN, lockdep and kmemleak. A test
+  # that passes while the kernel reports a problem fails.
+  vm-tests:
+    name: Guest tests on Linux ${{ matrix.kernel }} with sanitizers (group ${{ matrix.group.id }})
+    runs-on: ubuntu-24.04
+    needs: vm-kernel
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: *vm-kernels
+        group: ${{ fromJSON(needs.vm-kernel.outputs.groups) }}
+    env:
+      KERNEL_TREE: /home/runner/linux
+      # tests/igt-expected.txt was recorded with this release.
+      IGT_VERSION: v2.6
+      IGT_DIR: /home/runner/igt
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # uapi-v7-compat and libhermeskms build older revisions.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install the guest and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            build-essential busybox-static cpio libelf-dev libssl-dev \
+            qemu-system-x86 virtiofsd \
+            edid-decode labwc libdrm-dev libdrm-tests libegl-dev libgbm-dev \
+            libgl-dev libva-dev pkg-config python3 seatd udev weston \
+            meson ninja-build libcairo2-dev libdw-dev libglib2.0-dev libkmod-dev \
+            libpci-dev libpciaccess-dev libpixman-1-dev libudev-dev
+          pipx install virtme-ng==1.42
+
+      - name: Let the guests use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm-for-guests.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: vm-kernel-${{ matrix.kernel }}
+          path: ${{ runner.temp }}
+
+      - name: Unpack the kernel tree
+        run: |
+          mkdir "$KERNEL_TREE"
+          tar -C "$KERNEL_TREE" --zstd -xf "$RUNNER_TEMP/linux.tar.zst"
+
       - name: Restore IGT
         id: igt-cache
+        if: contains(matrix.group.tests, 'igt')
         uses: actions/cache@v4
         with:
           path: ${{ env.IGT_DIR }}
           key: igt-${{ env.IGT_VERSION }}-${{ hashFiles('scripts/vm-igt-test.sh', 'scripts/vm-build-igt.sh') }}-ubuntu-24.04
 
       - name: Build IGT
-        if: steps.igt-cache.outputs.cache-hit != 'true'
+        if: contains(matrix.group.tests, 'igt') && steps.igt-cache.outputs.cache-hit != 'true'
         run: bash scripts/vm-build-igt.sh "$IGT_VERSION" "$IGT_DIR"
 
       - name: Run the guest tests
         env:
           IGT_TESTS_DIR: ${{ env.IGT_DIR }}/tests
-        # A guest waits for most of its two-minute boot here, so several fit.
-        run: scripts/vm-run-tests.sh --kernel "$KERNEL_TREE" --jobs 3
+          TESTS: ${{ join(matrix.group.tests, ' ') }}
+        run: |
+          read -ra tests <<< "${TESTS:?empty test group}"
+          scripts/vm-run-tests.sh --kernel "$KERNEL_TREE" --microvm --jobs 3 "${tests[@]}"
 
       - name: Keep the guest logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: vm-tests-linux-${{ matrix.kernel }}
+          name: vm-tests-linux-${{ matrix.kernel }}-group-${{ matrix.group.id }}
           path: build/vm-tests/
           if-no-files-found: ignore
 
