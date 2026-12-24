@@ -31,11 +31,14 @@ grep -q virtme /proc/cmdline || { printf 'run inside a disposable virtme-ng gues
 # Some tests reload the module through modprobe (hermes-kms-rebind), which
 # would find a Hermes-KMS installed on the host. vm-run-tests.sh gives the
 # guest a throwaway overlay over /lib/modules, so the module under test can
-# take that one's place there.
+# take that one's place there. Without it a test could pass on the installed
+# module, so a failure here, such as a full overlay, ends the test.
 moddir=/lib/modules/$(uname -r)
-find "$moddir" -name 'hermes_kms.ko*' -delete
-install -Dm0644 "$REPO/kernel/hermes-kms/hermes_kms.ko" "$moddir/extra/hermes_kms.ko"
-depmod -a
+if [ -d "$moddir" ]; then
+	find "$moddir" -name 'hermes_kms.ko*' -delete || exit 1
+fi
+install -Dm0644 "$REPO/kernel/hermes-kms/hermes_kms.ko" "$moddir/extra/hermes_kms.ko" || exit 1
+depmod -a || exit 1
 
 # A systemd guest also starts the brokers a host with Hermes-KMS installed
 # has enabled. They belong to that installation, not to the code under test.
