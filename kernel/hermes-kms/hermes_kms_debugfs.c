@@ -109,6 +109,16 @@ static int hermes_kms_stats_show(struct seq_file *m, void *data)
 			   output->dmabuf_export_count);
 		seq_printf(m, "dmabuf_export_fail:    %llu\n",
 			   output->dmabuf_export_fail_count);
+		mutex_lock(&output->export_lock);
+		seq_printf(m, "export_cache_frame_hit: %llu\n",
+			   output->frame_export_cache.hit_count);
+		seq_printf(m, "export_cache_frame_miss: %llu\n",
+			   output->frame_export_cache.miss_count);
+		seq_printf(m, "export_cache_cursor_hit: %llu\n",
+			   output->cursor_export_cache.hit_count);
+		seq_printf(m, "export_cache_cursor_miss: %llu\n",
+			   output->cursor_export_cache.miss_count);
+		mutex_unlock(&output->export_lock);
 		seq_printf(m, "sync_file_export:      %llu\n",
 			   output->sync_file_export_count);
 		seq_printf(m, "sync_file_export_fail: %llu\n",

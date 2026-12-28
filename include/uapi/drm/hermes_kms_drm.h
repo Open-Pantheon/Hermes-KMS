@@ -428,6 +428,19 @@ struct drm_hermes_kms_acquire_frame2 {
 	struct drm_hermes_kms_frame_color color;
 };
 
+/*
+ * Wait until the primary-frame sequence passes after_sequence. The request
+ * supplies after_sequence and timeout_ms, with every other field zero. A
+ * successful response returns the current sequence, its timestamp and the
+ * output status. Session revocation wakes the wait and fails it with EACCES.
+ *
+ * The wait returns as soon as there is a newer frame; timeout_ms only limits
+ * how long it sleeps. With a timeout_ms of 0 it never sleeps, and fails with
+ * EAGAIN when there is nothing new. Any other timeout fails with ETIMEDOUT,
+ * never early but often late: the kernel rounds it up to whole timer ticks (1
+ * to 10 ms, by CONFIG_HZ), and long timeouts more coarsely, by up to about an
+ * eighth of their length. Do not use the timeout to pace frames.
+ */
 struct drm_hermes_kms_wait_frame {
 	__aligned_u64 flags;
 	__aligned_u64 after_sequence;
@@ -445,7 +458,8 @@ struct drm_hermes_kms_wait_frame {
  * request supplies both last-consumed sequences and timeout_ms, with every
  * other field zero. A successful response sets one or both READY flags and
  * returns coherent current sequences, timestamps and output status. Session
- * revocation wakes the wait and fails it with EACCES.
+ * revocation wakes the wait and fails it with EACCES. timeout_ms works as it
+ * does for WAIT_FRAME.
  */
 struct drm_hermes_kms_wait_update {
 	__aligned_u64 flags;

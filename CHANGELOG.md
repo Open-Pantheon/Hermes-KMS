@@ -195,8 +195,16 @@ subject to change between minor releases.
   KWin 6.8 and master would need to allocate the card's output on the
   rendering GPU, and that libdrm folds several Hermes-KMS cards into one
   device. The KWin preload stays the supported path for 10-bit output.
+- `hermes_kms_stats` counts how often the driver could hand out the DMA-BUF it had
+  exported for a buffer before (`export_cache_frame_hit`, `_miss`, and the same for
+  the cursor), and the documentation says what the timeouts of `WAIT_FRAME` and
+  `WAIT_UPDATE` promise. By Hobbler7 (#43).
 
 ### Changed
+- `ACQUIRE_FRAME` and `ACQUIRE_CURSOR` update their statistics under the lock that
+  the export holds already, and the sync_file of an idle buffer uses the kernel's
+  shared signalled fence instead of allocating one. The timestamp inside that
+  fence no longer is the frame's; the reply still has it. By Hobbler7 (#43).
 - Mode probes and polling for a first frame no longer write to the kernel log
   each time. Turn on DRM's debug messages to see them.
 - The kernel module is built from one source file per subsystem, sharing

@@ -316,6 +316,13 @@ import DMA-BUF into encoder
 after_sequence = returned sequence
 ```
 
+The timeout limits how long the call sleeps; a new frame ends the wait at once.
+`timeout_ms = 0` never sleeps and returns `EAGAIN` when there is nothing new. Any
+other timeout ends in `ETIMEDOUT`, never early but often late: the kernel rounds
+it up to whole timer ticks (1 ms with `CONFIG_HZ=1000`, 4 ms with 250), and long
+timeouts more coarsely, by up to about an eighth of their length. Do not use the
+timeout to pace frames. `WAIT_UPDATE` works the same way.
+
 ### Separate cursor capture
 
 When `HERMES_KMS_CAP_CURSOR_CAPTURE` is present, the hardware cursor is exposed

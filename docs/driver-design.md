@@ -1027,6 +1027,12 @@ and latency telemetry, not as a stable persisted session log. The same counters
 are also readable as text at
 `/sys/kernel/debug/dri/<n>/hermes_kms_stats`.
 
+That file also has the lookups in the DMA-BUF export cache, one per exported
+plane: `export_cache_frame_hit`, `export_cache_frame_miss` and the same two for
+the cursor. A compositor that reuses its buffers misses once for each of them and
+hits from then on. Misses that keep growing during a stream mean that the
+consumer has to import a new DMA-BUF each time.
+
 ## Tracepoints
 
 Counters say how often something happened. The `hermes_kms` trace events say

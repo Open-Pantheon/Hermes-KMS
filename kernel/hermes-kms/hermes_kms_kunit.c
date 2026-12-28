@@ -775,6 +775,10 @@ static void hermes_kms_test_export_cache(struct kunit *test)
 	for (i = 0; i < HERMES_KMS_EXPORT_CACHE_SIZE; i++)
 		KUNIT_EXPECT_PTR_EQ(test, buffer[i].dmabuf,
 				    hermes_kms_test_export(test, output, &buffer[i]));
+	KUNIT_EXPECT_EQ(test, output->frame_export_cache.miss_count,
+			HERMES_KMS_EXPORT_CACHE_SIZE);
+	KUNIT_EXPECT_EQ(test, output->frame_export_cache.hit_count,
+			HERMES_KMS_EXPORT_CACHE_SIZE);
 
 	/* One more evicts the least recently used, which is now the second. */
 	hermes_kms_test_export(test, output, &buffer[0]);
@@ -795,6 +799,12 @@ static void hermes_kms_test_export_cache(struct kunit *test)
 	mutex_lock(&output->export_lock);
 	hermes_kms_drop_export_cache_locked(&output->frame_export_cache);
 	mutex_unlock(&output->export_lock);
+	/* The two extra buffers missed, the first one hit once more. */
+	KUNIT_EXPECT_EQ(test, output->frame_export_cache.miss_count,
+			HERMES_KMS_EXPORT_CACHE_SIZE + 2);
+	KUNIT_EXPECT_EQ(test, output->frame_export_cache.hit_count,
+			HERMES_KMS_EXPORT_CACHE_SIZE + 1);
+	KUNIT_EXPECT_EQ(test, output->cursor_export_cache.miss_count, 0);
 	/* A kthread's last fput() is finished by a worker. */
 	flush_delayed_fput();
 	for (i = 0; i < count; i++) {

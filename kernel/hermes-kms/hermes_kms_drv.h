@@ -258,6 +258,9 @@ struct hermes_kms_export_entry {
 struct hermes_kms_export_cache {
 	struct hermes_kms_export_entry entry[HERMES_KMS_EXPORT_CACHE_SIZE];
 	u64 clock;
+	/* Lookups, one per plane. Dropping the entries does not reset them. */
+	u64 hit_count;
+	u64 miss_count;
 };
 
 /*

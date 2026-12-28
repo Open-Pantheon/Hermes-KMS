@@ -16,6 +16,7 @@
  *   consumer-tokens  one token per consumer, and revoking one consumer alone
  *   replacement   a consumer of an ended session against the next session
  *   shared-buffer the counter for a buffer two sessions scan out
+ *   export-counts what an acquire counts when its descriptors do not fit
  *   controller    which opener may claim an output, by uid
  *   stress        all of the session operations at once, from many threads
  *   removal       removing a card underneath a running capture
@@ -50,6 +51,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/wait.h>
@@ -1953,6 +1955,70 @@ out:
 	close(ob);
 }
 
+/* Acquire while only @room more descriptors fit into the process. */
+static int acquire_with_room(int fd, int room)
+{
+	struct rlimit limit, tight;
+	int next = dup(fd), ret, err;
+
+	if (next < 0 || close(next) || getrlimit(RLIMIT_NOFILE, &limit))
+		return -1;
+	tight = limit;
+	tight.rlim_cur = next + room;
+	if (setrlimit(RLIMIT_NOFILE, &tight))
+		return -1;
+	ret = try_acquire(fd);
+	err = errno;
+	setrlimit(RLIMIT_NOFILE, &limit);
+	errno = err;
+	return ret;
+}
+
+/* An acquire counts each of its two exports once, also when one fails. */
+static void phase_export_counts(void)
+{
+	static const struct {
+		const char *what;
+		int room, dmabuf, dmabuf_fail, sync_file, sync_file_fail;
+	} cases[] = {
+		{ "both descriptors fit", 2, 1, 0, 1, 0 },
+		{ "the sync_file does not fit", 1, 1, 0, 0, 1 },
+		{ "no descriptor fits", 0, 0, 1, 0, 0 },
+	};
+	struct card *card = &cards[0];
+	struct drm_hermes_kms_metrics before, after;
+	int owner = open_ro(card);
+
+	if (claim(owner, 0, NULL) || pipe_light(card, 0)) {
+		CHECK(false, "set up a session with a frame: %s", strerror(errno));
+		goto out;
+	}
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		get_metrics(owner, &before);
+		if (cases[i].room == 2)
+			EXPECT_OK(acquire_with_room(owner, 2), "%s", cases[i].what);
+		else
+			EXPECT_ERR(acquire_with_room(owner, cases[i].room), EMFILE,
+				   "%s", cases[i].what);
+		get_metrics(owner, &after);
+		CHECK(after.dmabuf_export_count - before.dmabuf_export_count ==
+				      (uint64_t)cases[i].dmabuf &&
+			      after.dmabuf_export_fail_count -
+					      before.dmabuf_export_fail_count ==
+				      (uint64_t)cases[i].dmabuf_fail,
+		      "%s: the DMA-BUF export is counted", cases[i].what);
+		CHECK(after.sync_file_export_count - before.sync_file_export_count ==
+				      (uint64_t)cases[i].sync_file &&
+			      after.sync_file_export_fail_count -
+					      before.sync_file_export_fail_count ==
+				      (uint64_t)cases[i].sync_file_fail,
+		      "%s: the sync_file export is counted", cases[i].what);
+	}
+out:
+	pipe_dark(card, 0);
+	close(owner);
+}
+
 static int control_path(const struct card *card, char *path, size_t len)
 {
 	struct stat st;
@@ -2717,6 +2783,7 @@ static const struct {
 	{ "consumer-tokens", phase_consumer_tokens },
 	{ "replacement", phase_replacement },
 	{ "shared-buffer", phase_shared_buffer },
+	{ "export-counts", phase_export_counts },
 	{ "controller", phase_controller },
 	{ "stress", phase_stress },
 	{ "removal", phase_removal },
