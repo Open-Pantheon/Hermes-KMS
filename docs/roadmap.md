@@ -1,7 +1,7 @@
 # Hermes-KMS roadmap
 
-This roadmap describes the 0.5.0 release (UAPI v15), updated on 2026-12-09.
-The previous published release is 0.4.1 (UAPI v14).
+This roadmap covers the development tree (UAPI v20) following the
+0.5.0 release (UAPI v15).
 Implemented driver features, VM coverage and end-to-end product validation are
 separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 
@@ -9,8 +9,8 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 
 - Out-of-tree DRM/KMS module with a virtual `HERMES-1` connector and synthetic
   EDID.
-- Explicit CRTC/encoder/plane modeset with a software vblank timer
-  (60/120/144 Hz, lockdep-clean, deterministic pacing).
+- Explicit CRTC/encoder/plane modeset with fixed and
+  [variable refresh](driver-design.md#variable-refresh-rate) per CRTC.
 - Cursor plane, separate `WAIT_UPDATE` / `ACQUIRE_CURSOR` capture stream, and
   sequence-safe `FB_DAMAGE_CLIPS` damage tracking. Cursor-only commits do not
   wake primary-frame consumers; cursor acquisitions carry position, hotspot,
@@ -38,11 +38,8 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 - Installable syscall-note UAPI and MIT-licensed, application-neutral session
   helper for external consumers; the kernel contract contains no Hermes/Steam
   process identity rule.
-- Scanout modifier pass-through. Any tiled or compressed layout the
-  compositor's render GPU produces is accepted, and `scanout_modifiers=`
-  publishes the extra layouts an `IN_FORMATS`-driven compositor can negotiate.
-  The driver never reads scanout pixels, so the layout intersection is
-  userspace's to decide.
+- Scanout modifier pass-through with [per-format profiles](configfs.md#per-format-scanout-modifiers).
+  Userspace can publish layouts tested on the rendering and encoding GPU.
 - Configurable mode envelope (`min_width`, `min_height`, `max_width`,
   `max_height`, `max_refresh_hz`) reported through `GET_CAPS` and reflected in
   the synthetic EDID's range limits, plus an optional reported physical panel
@@ -65,6 +62,30 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   output, which ends the stream. `hermes-kmsctl hold --control PATH` reaches
   both from the command line through a private FIFO, since the owner's
   authorization is the descriptor itself and a second invocation cannot have it.
+- Session isolation and revocation regression
+  (`scripts/vm-session-isolation-test.sh`): tokens confined to their output
+  and card, nothing carried from an ended session into the next, forged-token
+  accounting, controller uids, configfs removal under a running capture, and
+  an eight-thread stress of every session operation on the sanitizer kernel.
+- Damage regions. `GET_DAMAGE` returns what changed between any two of the last
+  16 frames as up to 16 rectangles, so a consumer that skipped frames need not
+  process the whole screen. See [damage.md](damage.md).
+- UAPI v19 event notifications. `EVENTS` subscriptions make a descriptor
+  report `EPOLLPRI`, so one event loop serves every output. `FETCH` coalesces
+  frames, cursor, connection, mode and colour changes into flags, and never
+  loses revocation or removal. See [events.md](events.md).
+- UAPI v18 opt-in primary frame retention and `RELEASE_FRAME`. The
+  [benchmark](buffer-lifetime.md#measured-trade-offs) measures overwrites,
+  expired reads and the extra flip latency with two and three buffers.
+- UAPI v17 fractional refresh. `SET_OUTPUT` accepts millihertz with an
+  opt-in flag. The VM pacing test checks the preferred pixel clock, the
+  programmed VBlank period and the requested and active rates in `GET_STATUS`.
+- UAPI v16 per-consumer tokens. `SESSION_ACCESS(ISSUE_TOKEN)` gives each
+  consumer a token of its own, `QUERY_TOKEN` counts the descriptors bound with
+  one, and `REVOKE_TOKEN` cuts off that token's consumers alone while the
+  others, the owner and the stream carry on. Before these, an owner that handed
+  its token to several workers had to revoke all of them to cut off the one
+  that leaked it.
 - HDR *advertisement* enabled by default on eligible mode ranges, with
   automatic ten-bit depth: a CTA-861 EDID
   extension carrying HDR Static Metadata (PQ) and BT2020 Colorimetry data
@@ -85,12 +106,17 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
 - UAPI v15 SDR-only outputs: `SET_OUTPUT_SDR_ONLY` connects an output on an
   HDR card with a base-block EDID and refuses HDR commits, so a host can give a
   client that asked for SDR an SDR session. Covered by a virtme-ng regression.
-- KWin GPU pairing: `libhermes-kms-gpu-pair.so` and `hermes-kms-kwin` let stock
-  KWin render a Hermes-KMS output on the real GPU instead of a per-frame CPU
-  copy into an 8-bit buffer. See [compositors.md](compositors.md).
+- An optional DRM writeback connector (`writeback=1`), which copies the composed
+  picture on the CPU through the standard KMS interface. Capture stays the way
+  to stream. See [writeback.md](writeback.md).
+- An [OBS Studio source](obs.md) on libhermeskms, tested in a real libobs with a
+  software renderer; real GPUs and desktops are still to be tried.
 - Generic runtime display profiles: per-card modes, physical size, HDR,
   modifiers, custom EDID identity/output prefix and stable serial selection.
   `devices=0` supports runtime-only use. See [configfs.md](configfs.md).
+- Saved displays, restored at boot with the same EDID and settings by
+  `hermes-kms-display` and a systemd unit. See
+  [display-profiles.md](display-profiles.md).
 - Read-only capture ACLs so Chromium/Electron do not select the capture-only
   render node as a renderer, while active-seat/private users retain capture.
 - VT-free private seat brokers (`SEATD_VTBOUND=0`), preserving the host VT.
@@ -116,18 +142,20 @@ separate milestones. See [the changelog](../CHANGELOG.md) for release history.
   compositors) and GNOME/Mutter (cursor plane, imported scanout buffers) are
   covered by VM regressions; what is missing is the same on real hardware, and
   `scripts/vm-wlroots-test.sh` exercises labwc's DRM backend with pixman in a
-  VM. GPU rendering and Hyprland/Aquamarine need their own validation.
+  VM. GPU rendering and Hyprland/Aquamarine on physical GPUs need their own validation.
 - Real-host validation of separate cursor composition, including clipped cursor
   edges, hotspot placement, visibility transitions, and in-place image updates.
 - Compositor recovery handling beyond owner-fd disconnect and hotplug.
+- Validate bounded retention with a real compositor and GPU consumer.
+  Compare early copies into private surfaces and investigate asynchronous
+  GPU release fences. The current release acknowledgement is synchronous.
 
 ## Separate experiments
 
-The [`experimental/nvidia-zero-copy`](https://github.com/Open-Pantheon/Hermes-KMS/tree/experimental/nvidia-zero-copy)
-branch adds GPU-origin scanout/passthrough probes, full-frame EGL/CUDA content
-checks, modifier inspection and cross-process import-cache coherence experiments.
-These tools do not establish that KWin allocates the same layout or that a full
-NVENC streaming path is correct. They are not part of `main`.
+The development tree integrates the [NVIDIA probes](nvidia.md), including
+GPU-origin scanout, full-frame EGL/CUDA comparisons, GBM layout checks and
+cross-process import-cache coherence. UAPI v20 reports the exporting driver.
+The open milestone is a live KWin session through NVENC on real hardware.
 
 `main` contains the opt-in `huge_gem` allocation experiment and system-memory
 import diagnostics. Huge-page allocation depends on kernel support and available
@@ -136,11 +164,10 @@ reproduction steps are in the [EGL checker guide](../tools/hermes-egl-import-che
 
 ## Out of scope (for now)
 
-- A real DRM writeback connector. Doing this properly needs writeback-connector
-  plumbing, not placeholder flags.
 - Managing EVDI. EVDI stays a parallel fallback in Hermes, not something
   Hermes-KMS wraps.
 - Deciding which application or sandbox should receive a session token. That is
   userspace policy transported over the consuming project's trusted IPC.
 
-See [driver-design.md](driver-design.md) for the architecture.
+See [driver-design.md](driver-design.md) for the architecture, and
+[upstreaming.md](upstreaming.md) for what could go into Linux and when.

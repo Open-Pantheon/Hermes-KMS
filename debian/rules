@@ -12,14 +12,14 @@ override_dh_auto_build-indep:
 	:
 
 override_dh_auto_build-arch:
-	$(MAKE) gpu-pair
+	$(MAKE) gpu-pair aquamarine-preload
 
 override_dh_auto_test-indep:
 	:
 
 override_dh_auto_test-arch:
 ifeq (,$(filter nocheck,$(DEB_BUILD_OPTIONS)))
-	$(MAKE) check-gpu-pair check-kwin-helper
+	$(MAKE) check-gpu-pair check-kwin-helper check-hyprland-helper
 endif
 
 override_dh_auto_install-arch:

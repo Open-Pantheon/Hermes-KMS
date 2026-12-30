@@ -10,7 +10,9 @@
 # status on a probe, and nobody probes a session card once its compositor has
 # gone. What this pins down: after an output was held and probed ("connected"
 # stored), the connector's sysfs status reads "disconnected" once the holder
-# exits, with no further probe, both when hotplug events are off and on.
+# exits, with no further probe, both when hotplug events are off and on. And an
+# output that comes back in the mode it had offers its modes again, although a
+# probe found it disconnected meanwhile.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -95,6 +97,18 @@ run_case()
 	sleep 0.5
 	# No probe on purpose: the driver must have stored the change itself.
 	check "$label: status after the holder exits" "disconnected" "$(cat "$CONN/status")"
+
+	echo detect >"$CONN/status"
+	check "$label: modes while disconnected" "" "$(cat "$CONN/modes")"
+	"$CTL" hold 1920x1080@60 >"$TEST_TMP/$label-again.log" 2>&1 &
+	HOLDER=$!
+	sleep 1
+	# No probe here either.
+	check "$label: status when held again" "connected" "$(cat "$CONN/status")"
+	check "$label: first mode when held again" "1920x1080" "$(head -n 1 "$CONN/modes")"
+	kill "$HOLDER"
+	wait "$HOLDER" 2>/dev/null || true
+	HOLDER=
 
 	rmmod hermes_kms
 	LOADED_BY_TEST=0

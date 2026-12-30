@@ -3,7 +3,9 @@ Description=Hermes-KMS private seat broker for virtual device %i
 Documentation=https://github.com/MrOz59/Hermes-KMS
 After=systemd-udevd.service systemd-sysusers.service
 Requires=systemd-udevd.service
-ConditionPathExists=/usr/bin/seatd
+# Either one: Debian and Ubuntu install it in sbin.
+ConditionPathExists=|/usr/bin/seatd
+ConditionPathExists=|/usr/sbin/seatd
 
 [Service]
 Type=simple

@@ -43,7 +43,8 @@ need the capture UAPI can instead set `initial_enabled=1` before enabling the
 card, then let its compositor drive the output.
 
 Configfs values exist in memory and disappear on reboot or group removal.
-Recreate the profile through your controller/service when needed. Card and
+`hermes-kms-display` creates the same display in one command, saves it and
+restores it at boot; see [display-profiles.md](display-profiles.md). Card and
 render-node numbers are discovered after creation, not persisted identifiers.
 
 ## Attribute reference
@@ -65,14 +66,18 @@ settings initially inherit module parameters, except for the generic identity.
 | `initial_refresh_hz` | Initial refresh, 1–1000 Hz, within the envelope. |
 | `physical_width_mm`, `physical_height_mm` | 0–2550 mm; set both or leave both 0 (undefined size). |
 | `color_depth` | 8 or 10 bits per RGB primary. Automatic (0) uses ten when the card advertises HDR and eight otherwise. |
-| `hdr_enable` | Boolean; adds PQ/BT.2020 HDR advertisement and connector properties. An explicit 1 requires 640×480 at 60 Hz in the mode range. |
+| `hdr_enable` | Boolean; adds PQ/BT.2020 HDR advertisement and connector properties. An explicit 1 requires 640×480 at 60 Hz in the mode range. An inherited 1 reads as 0 when the range excludes that mode, because the card will not advertise HDR. |
+| `hdr_max_luminance`, `hdr_max_frame_average_luminance` | Peak (100–10000) and frame-average luminance (52 up to the peak) in cd/m² that the EDID of an HDR card states, or 0 for none. The default comes from `hdr_reference_peak_nits`. A session can [state its own](hdr-capture.md#luminance-of-the-monitor). |
+| `hdr_min_luminance` | Minimum luminance in 0.0001 cd/m², up to a hundredth of the peak, or 0 for none. |
+| `writeback` | Boolean; adds a [writeback connector](writeback.md) to each output. |
 | `initial_enabled` | Boolean; initial connector connection, default inherited from the module (normally false). Distinct from card creation. |
 | `non_desktop` | Boolean; mark the connector non-desktop, subject to compositor policy. |
 | `manufacturer` | Three uppercase ASCII letters; generic default `VRT`. This changes EDID identity, not the DRM protocol name. |
 | `monitor_name` | 1–12 printable ASCII characters; generic default `Virtual KMS`. |
 | `output_prefix` | 1–20 ASCII letters, digits, hyphens or underscores; generic default `VIRTUAL-`. |
 | `serial_base` | 0 through `INT_MAX - 8`. Nonzero reserves consecutive output identities/EDID serials; 0 uses automatic allocation. The initial value is derived from the configfs group name. |
-| `scanout_modifiers` | Comma-separated extra numeric modifiers (decimal or `0x`), at most 15, with no duplicates or `DRM_FORMAT_MOD_INVALID`. Linear is implicit and must not be repeated; an empty value clears extras. |
+| `scanout_modifiers` | Up to 15 comma-separated extra layouts with optional [format restrictions](#per-format-scanout-modifiers). A blank line clears extras. |
+| `strict_modifiers` | Boolean, default 0; refuse [every other layout](#strict-layouts). |
 | `enabled` | Boolean; create/remove the DRM card. Invalid or inconsistent profiles fail on enable. |
 | `card` | Read-only `cardN` name while enabled; empty while disabled. |
 | `render_node` | Read-only `renderDN` name while enabled; empty while disabled. |
@@ -90,6 +95,56 @@ The inherited defaults advertise ten-bit HDR on profiles that include the CTA
 baseline of 640×480 at 60 Hz. Inherited HDR is skipped for ranges that exclude
 that mode. The compositor controls the output's active colour state and
 `ACQUIRE_FRAME2` reports that state. See [hdr-capture.md](hdr-capture.md).
+
+## Per-format scanout modifiers
+
+Write `scanout_modifiers` while the card is disabled. A number (decimal or
+`0x` hexadecimal) advertises the modifier for all primary formats. Append
+a colon and one or more fourccs joined with `+` to limit that modifier to
+particular formats. The eight names are `XR24`, `AR24`, `XR30`, `AR30`, `XB30`,
+`AB30`, `XB4H` and `AB4H`. Readback uses hexadecimal and the driver's format order.
+
+For example, `0x0300000000e08014:AR24` exposes that layout only for ARGB8888.
+Treat this as a syntax example. Check the chosen GPU, resolution and consumer
+before using a [measured candidate](nvidia.md#four-checks-for-kwin-68).
+A second modifier can have a different list. The module parameter still
+takes numbers only.
+
+- LINEAR remains available for every primary format. Omit it from the list.
+  Repeated modifiers, duplicate names within a suffix, empty suffixes,
+  unknown formats and `DRM_FORMAT_MOD_INVALID` are rejected. An invalid
+  write leaves the entire previous profile intact.
+- Layouts that keep compression data in memory planes of their own are rejected
+  too: AMD DCC before GFX12, and most Intel CCS. The card could only refuse the
+  buffers a compositor allocates with them. The module parameter skips them
+  with a warning.
+- All primary planes on the card advertise the same pairs in `IN_FORMATS`.
+  The driver rejects explicit ADDFB2 requests that contradict a suffix.
+  An unlisted modifier remains eligible for explicit PRIME passthrough,
+  unless the card is [strict](#strict-layouts).
+  The profile controls negotiation and does not restrict access to buffers.
+- Cursor planes stay linear. The setting is independent of other cards and
+  survives disabling and re-enabling the same configfs group.
+
+## Strict layouts
+
+By default a card takes layouts it doesn't list. The driver never reads the
+pixels, and a compositor that can't draw into a linear buffer may send its GPU's
+own layout, which keeps the frame free of copies. The frame's modifier tells the
+capture consumer what it got. A consumer that can't import that layout has no
+picture, though.
+
+With `strict_modifiers=1` ADDFB2 refuses, with `EINVAL`:
+
+- explicit modifiers other than linear and those in `scanout_modifiers`;
+- imported buffers without a modifier. Only their exporter knows the layout.
+  The card's own dumb buffers are linear and still accepted.
+
+The compositor then has to choose again. Aquamarine and KWin copy the frame into
+a linear buffer, and others may fail to light the output. VirGL guests always
+import without a modifier. Like the profile, the setting covers the whole card
+and can change only while the card is disabled. The module parameter of the same
+name sets it for static cards and gives configfs cards their default.
 
 ## Private compositor cards and access policy
 
@@ -144,4 +199,4 @@ reference, so remove all groups before unloading the module.
 access policy, runtime-only topology and teardown in a disposable VM. See
 [the upstream configfs/VKMS references](references.md#kernel-and-buffer-contracts)
 for the underlying mechanism; Hermes-KMS attributes are defined in
-[`hermes_kms.c`](../kernel/hermes-kms/hermes_kms.c).
+[`hermes_kms_configfs.c`](../kernel/hermes-kms/hermes_kms_configfs.c).

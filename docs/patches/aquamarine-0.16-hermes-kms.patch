@@ -1,0 +1,7 @@
+--- a/src/backend/drm/DRM.cpp
++++ b/src/backend/drm/DRM.cpp
+@@ -1110,3 +1110,3 @@
+             return AQ_BACKEND_GPU_DRIVER_NOUVEAU;
+-        if (name == "evdi")
++        if (name == "evdi" || name == "hermes-kms")
+             return AQ_BACKEND_GPU_DRIVER_EVDI;

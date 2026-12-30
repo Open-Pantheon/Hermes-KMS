@@ -27,6 +27,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <poll.h>
 #include <linux/udmabuf.h>
@@ -61,6 +62,28 @@ static int open_hermes_card(void)
 		close(fd);
 	}
 	return -1;
+}
+
+static int check_origin(int fd, uint32_t fb, uint64_t modifier)
+{
+	struct drm_hermes_kms_status status = {0};
+	struct drm_hermes_kms_acquire_frame2 snapshot = {0};
+	struct drm_hermes_kms_acquire_frame *frame = &snapshot.frame;
+
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_STATUS, &status) ||
+	    ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2, &snapshot) ||
+	    status.framebuffer_id != fb || frame->framebuffer_id != fb ||
+	    status.framebuffer_modifier != modifier || frame->modifier != modifier ||
+	    !(status.flags & HERMES_KMS_STATUS_FRAMEBUFFER_IMPORTED) ||
+	    !(frame->flags & HERMES_KMS_FRAME_IMPORTED) ||
+	    !frame->exporter[0] || frame->exporter[sizeof(frame->exporter) - 1] ||
+	    memcmp(frame->exporter, status.framebuffer_exporter, sizeof(frame->exporter))) {
+		fprintf(stderr, "FAIL: mismatched PRIME origin or modifier\n");
+		return 1;
+	}
+	printf("PASS: GET_STATUS and ACQUIRE_FRAME2 agree on %s, modifier %#llx\n",
+	       frame->exporter, (unsigned long long)modifier);
+	return 0;
 }
 
 int main(void)
@@ -216,7 +239,30 @@ int main(void)
 			strerror(errno));
 		return 1;
 	}
-	printf("PASS: ACQUIRE_FRAME returned a DMA-BUF\n");
+	struct stat in, out;
+	struct drm_hermes_kms_caps caps = {0};
+	if (fstat(src, &in) || fstat(f.dma_buf_fd[0], &out) ||
+	    in.st_ino != out.st_ino || in.st_dev != out.st_dev ||
+	    ioctl(rnd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) ||
+	    !(caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN) ||
+	    !(f.flags & HERMES_KMS_FRAME_IMPORTED) || !f.exporter[0] ||
+	    f.modifier != DRM_FORMAT_MOD_INVALID ||
+	    check_origin(rnd, fb, DRM_FORMAT_MOD_INVALID)) {
+		fprintf(stderr, "FAIL: expected the original implicit PRIME import\n");
+		return 1;
+	}
+	printf("PASS: ACQUIRE_FRAME returned the original DMA-BUF\n");
+
+	/* This producer owns the storage and knows that it is linear. Register
+	 * the same object again with an explicit layout, including for mmap. */
+	uint64_t modifiers[4] = {DRM_FORMAT_MOD_LINEAR};
+	uint32_t linear_fb;
+	if (drmModeAddFB2WithModifiers(card, W, H, DRM_FORMAT_XRGB8888, handles,
+				       pitches, offsets, modifiers, &linear_fb,
+				       DRM_MODE_FB_MODIFIERS) ||
+	    drmModeSetCrtc(card, crtc, linear_fb, 0, 0, &conn->connector_id, 1, mode) ||
+	    check_origin(rnd, linear_fb, DRM_FORMAT_MOD_LINEAR))
+		return 1;
 
 	size_t returned_size = (size_t)f.offset[0] + (size_t)f.pitch[0] * f.height;
 	void *g = mmap(NULL, returned_size, PROT_READ, MAP_SHARED, f.dma_buf_fd[0], 0);
@@ -236,6 +282,30 @@ int main(void)
 		perror("FAIL DMA_BUF_IOCTL_SYNC END");
 		return 1;
 	}
+	/* A fallback to a local dumb BO must clear both the flag and the name. */
+	struct drm_mode_create_dumb dumb = { .width = W, .height = H, .bpp = 32 };
+	struct drm_hermes_kms_status local = {0};
+	struct drm_hermes_kms_acquire_frame local_frame = {0};
+	uint32_t local_fb;
+	if (ioctl(card, DRM_IOCTL_MODE_CREATE_DUMB, &dumb))
+		return 1;
+	handles[0] = dumb.handle;
+	pitches[0] = dumb.pitch;
+	if (drmModeAddFB2(card, W, H, DRM_FORMAT_XRGB8888, handles, pitches,
+			  offsets, &local_fb, 0) ||
+	    drmModeSetCrtc(card, crtc, local_fb, 0, 0, &conn->connector_id, 1, mode) ||
+	    ioctl(rnd, DRM_IOCTL_HERMES_KMS_GET_STATUS, &local) ||
+	    ioctl(rnd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &local_frame) ||
+	    local.framebuffer_id != local_fb || local_frame.framebuffer_id != local_fb ||
+	    local.framebuffer_modifier != DRM_FORMAT_MOD_LINEAR ||
+	    local_frame.modifier != DRM_FORMAT_MOD_LINEAR ||
+	    (local.flags & HERMES_KMS_STATUS_FRAMEBUFFER_IMPORTED) ||
+	    (local_frame.flags & HERMES_KMS_FRAME_IMPORTED) ||
+	    local.framebuffer_exporter[0] || local_frame.exporter[0]) {
+		fprintf(stderr, "FAIL: wrong origin after switching to local scanout\n");
+		return 1;
+	}
+	printf("PASS: local dumb scanout is linear with no stale PRIME exporter\n");
 	if (first == MAGIC) {
 		printf("PASS: returned buffer holds the source data (0x%08X)\n", first);
 		printf("\nRESULT: PASS - the imported buffer was handed back intact\n");

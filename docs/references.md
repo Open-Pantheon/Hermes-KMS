@@ -33,9 +33,9 @@ must agree on that layout and its synchronization.
 
 The historical NVIDIA import result is scoped to the tested driver/GPU in the
 [EGL checker guide](../tools/hermes-egl-import-check/README.md), not a statement
-about every NVIDIA release. The
-[experimental NVIDIA branch](https://github.com/Open-Pantheon/Hermes-KMS/tree/experimental/nvidia-zero-copy)
-contains further diagnostics; see [roadmap.md](roadmap.md#separate-experiments).
+about every NVIDIA release. See the
+[NVIDIA comparison and validation steps](nvidia.md) for the upstream code
+and the probes included here.
 
 ## Seats and service policy
 

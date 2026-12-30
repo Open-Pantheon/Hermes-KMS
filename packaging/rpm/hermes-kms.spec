@@ -161,7 +161,7 @@ printf '%s\n' 'Optional private seats can be configured with:' \
 
 %files
 %license LICENSE
-%doc README.md
+%doc README.md docs
 /usr/src/hermes-kms-%{version}/
 /usr/lib/modules-load.d/hermes-kms.conf
 /usr/lib/modprobe.d/hermes-kms.conf
@@ -171,6 +171,8 @@ printf '%s\n' 'Optional private seats can be configured with:' \
 /usr/lib/hermes-kms/hermes-kms-render-acl
 /usr/bin/hermes-kms-unload
 /usr/bin/hermes-kms-rebind
+/usr/bin/hermes-kms-display
+/usr/lib/systemd/system/hermes-kms-displays.service
 /usr/include/drm/hermes_kms_drm.h
 /usr/include/hermes-kms/hermes_session.h
 /usr/share/licenses/hermes-kms/MIT.txt

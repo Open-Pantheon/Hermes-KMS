@@ -331,6 +331,11 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
+	if (frame.modifier != DRM_FORMAT_MOD_LINEAR) {
+		fprintf(stderr, "pitch detection requires a known linear layout\n");
+		goto out;
+	}
+
 	// ACQUIRE_FRAME does not guarantee the producer finished writing; wait
 	// for the exported write fence before freezing the CPU reference.
 	if ((frame.flags & HERMES_KMS_FRAME_SYNC_FILE_VALID) && frame.sync_file_fd >= 0) {

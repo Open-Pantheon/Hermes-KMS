@@ -74,7 +74,7 @@ install_rpm() {
 # only VERSION KERNEL...: DKMS knows this version alone, it is installed for
 # exactly these kernels, and the files on disk are what it built.
 only() {
-    local version=$1 kernel expected= file count
+    local version=$1 kernel expected='' file count
     shift
     for kernel in "$@"; do
         expected+="hermes-kms/$version, $kernel, $arch: installed"$'\n'
@@ -136,7 +136,9 @@ only "$new" "$running" "$other"
 quiet
 
 echo '== the same version again, with other sources'
-echo 'MODULE_INFO(rpm_upgrade_test, "older sources");' >> "/usr/src/hermes-kms-$new/kernel/hermes-kms/hermes_kms.c"
+driver="/usr/src/hermes-kms-$new/kernel/hermes-kms/hermes_kms_drv.c"
+[ -f "$driver" ] || { echo "missing packaged source: $driver" >&2; exit 1; }
+echo 'MODULE_INFO(rpm_upgrade_test, "older sources");' >> "$driver"
 dkms build -m hermes-kms -v "$new" -k "$running" --force >/dev/null 2>&1 || :
 dkms install -m hermes-kms -v "$new" -k "$running" --force >/dev/null 2>&1 || :
 marker() { modinfo -F rpm_upgrade_test "$(modules_of "$running" | head -1)"; }

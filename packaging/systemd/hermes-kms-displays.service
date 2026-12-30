@@ -1,0 +1,40 @@
+[Unit]
+Description=Restore saved Hermes-KMS virtual displays
+Documentation=https://github.com/Open-Pantheon/Hermes-KMS/blob/main/docs/display-profiles.md
+# The module and configfs are both in place once sysinit.target is reached. The
+# compositor should find the displays there rather than see them arrive.
+Before=display-manager.service
+ConditionPathExistsGlob=/etc/hermes-kms/displays.d/*.conf
+
+[Service]
+Type=oneshot
+# Stopping the unit leaves the displays alone: a compositor may be using them.
+RemainAfterExit=yes
+ExecStart=/usr/bin/hermes-kms-display restore
+
+# It reads /etc and writes to /sys/kernel/config, as root and without any
+# capability. ProtectKernelTunables= would make configfs read-only.
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+[Install]
+WantedBy=multi-user.target

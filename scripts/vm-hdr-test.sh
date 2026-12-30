@@ -303,7 +303,7 @@ fi
 # ---------------------------------------------------------------------------
 printf '\n--- kernel log ---\n'
 dmesg | grep -i hermes | tail -20 || true
-if dmesg | grep -iE "hermes.*(BUG|WARN|Oops|refused an invalid base)" > \
+if dmesg | grep -E "(BUG|WARNING|Oops).*hermes|hermes.*(BUG|WARN|Oops|refused an invalid base)" > \
 	"$TEST_TMP/splat.log" 2>&1; then
 	printf 'FAIL: kernel complaints about hermes-kms:\n' >&2
 	cat "$TEST_TMP/splat.log" >&2

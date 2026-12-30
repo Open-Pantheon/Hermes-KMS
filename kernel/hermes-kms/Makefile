@@ -1,6 +1,23 @@
 obj-m += hermes_kms.o
+hermes_kms-y := hermes_kms_drv.o hermes_kms_session.o \
+	hermes_kms_connector.o hermes_kms_frame.o hermes_kms_cursor.o \
+	hermes_kms_vblank.o hermes_kms_crtc.o hermes_kms_plane.o \
+	hermes_kms_modeset.o hermes_kms_output.o hermes_kms_capture.o \
+	hermes_kms_events.o hermes_kms_damage.o \
+	hermes_kms_compat.o hermes_kms_debugfs.o hermes_kms_configfs.o \
+	hermes_kms_trace.o hermes_kms_writeback.o
+
+# The unit tests, which run when the module loads. Never in a packaged build:
+# scripts/vm-kunit-test.sh loads a module built with this.
+ifeq ($(HERMES_KMS_KUNIT),1)
+hermes_kms-y += hermes_kms_kunit.o
+ccflags-y += -DHERMES_KMS_KUNIT
+endif
 
 ccflags-y += -Wall -I$(src)/../../include/uapi
+
+# define_trace.h includes hermes_kms_trace.h again, by name.
+CFLAGS_hermes_kms_trace.o := -I$(src)
 
 # Linux 7.2 dropped signal_on_any from dma_fence_array_create(). Check the
 # actual header so stable or distribution backports pick the right signature.
@@ -15,7 +32,7 @@ endif
 # retyped every atomic helper callback with it. Ask the target kernel's own
 # header which name it uses instead of trusting LINUX_VERSION_CODE, so a tree
 # that backported the rename builds too. When the header is not readable from
-# here the flag is left undefined and hermes_kms.c falls back to the version.
+# here the flag is left undefined and hermes_kms_drv.h falls back to the version.
 hermes-kms-atomic-h := $(srctree)/include/drm/drm_atomic.h
 ifneq ($(wildcard $(hermes-kms-atomic-h)),)
 hermes-kms-atomic-commit := $(shell grep -qs 'struct drm_atomic_commit {' \
@@ -30,7 +47,7 @@ endif
 # instead of trusting LINUX_VERSION_CODE, so a tree that backported the
 # callback picks it too. Each header declares only its own function table, so
 # the member declaration identifies it. When a header is not readable from
-# here its flag is left undefined and hermes_kms.c falls back to the version.
+# here its flag is left undefined and hermes_kms_drv.h falls back to the version.
 hermes-kms-crtc-h := $(srctree)/include/drm/drm_crtc.h
 ifneq ($(wildcard $(hermes-kms-crtc-h)),)
 hermes-kms-crtc-create-state := $(shell grep -qFs '(*atomic_create_state)' \
@@ -45,17 +62,14 @@ hermes-kms-plane-create-state := $(shell grep -qFs '(*atomic_create_state)' \
 ccflags-y += -DHERMES_KMS_HAVE_DRM_PLANE_ATOMIC_CREATE_STATE=$(hermes-kms-plane-create-state)
 endif
 
-# The DRM-owned vblank timer helpers are absent from older LTS kernels (such
-# as Ubuntu 24.04's 6.8). Select the implementation from the target headers,
-# since distribution kernels can backport the helpers independently of version.
-hermes-kms-vblank-helper-h := $(srctree)/include/drm/drm_vblank_helper.h
-ccflags-y += -DHERMES_KMS_HAVE_DRM_VBLANK_TIMER=$(if $(wildcard $(hermes-kms-vblank-helper-h)),1,0)
-
-# hrtimer_init() was folded into hrtimer_setup(), which takes the callback too.
-# A kernel can drop the old name before it gains the DRM-owned vblank timer:
-# upstream 6.17 and 6.18 have hrtimer_setup() but no drm_vblank_helper.h, so
-# the driver-owned timer needs the new call there. Ask the target header which
-# name it provides.
+# .fb_create takes the drm_format_info on newer kernels.
+hermes-kms-mode-config-h := $(srctree)/include/drm/drm_mode_config.h
+ifneq ($(wildcard $(hermes-kms-mode-config-h)),)
+hermes-kms-fb-create-info := $(shell sed -n '/(\*fb_create)/,/;/p' \
+	$(hermes-kms-mode-config-h) | grep -q 'drm_format_info' && echo 1 || echo 0)
+ccflags-y += -DHERMES_KMS_HAVE_FB_CREATE_FORMAT_INFO=$(hermes-kms-fb-create-info)
+endif
+# Use one reprogrammable timer on all kernels, including before hrtimer_setup().
 hermes-kms-hrtimer-h := $(srctree)/include/linux/hrtimer.h
 hermes-kms-hrtimer-setup := $(shell grep -qs 'hrtimer_setup' \
 	$(hermes-kms-hrtimer-h) && echo 1 || echo 0)

@@ -112,8 +112,14 @@ runuser -u "$TEST_USER" -- env \
 	labwc -d > "$TEST_ROOT/labwc.log" 2>&1 &
 LABWC_PID=$!
 
+# Whoever opens an idle card's primary node is its DRM master until it closes
+# it. Watch through the render node, so as not to take that from labwc.
+render=("/sys/class/drm/${CARD##*/}/device/drm"/renderD*)
+RENDER="/dev/dri/${render[0]##*/}"
+[ -c "$RENDER" ] || fail 'the card has no render node'
+
 for _ in $(seq 1 100); do
-	status="$("$CTL" --device "$CARD" --session-file "$TEST_ROOT/owner.auth" status)"
+	status="$("$CTL" --device "$RENDER" --session-file "$TEST_ROOT/owner.auth" status)"
 	if [ "$(printf '%s\n' "$status" | value frame_valid)" = true ] &&
 	   [ "$(printf '%s\n' "$status" | value scanout_active)" = true ]; then
 		printf 'PASS: labwc scanned out on private card %s\n' "$CARD"

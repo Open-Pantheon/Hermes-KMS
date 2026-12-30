@@ -31,6 +31,7 @@
 
 #include <linux/dma-buf.h>
 #include <drm/drm.h>
+#include <drm/drm_fourcc.h>
 #include <drm/hermes_kms_drm.h>
 
 #include "../hermes_session.h"
@@ -201,7 +202,8 @@ int main(int argc, char **argv)
 			count++;
 			continue;
 		}
-		if (frame.plane_count != 1 || frame.dma_buf_fd[0] < 0 ||
+		if (frame.modifier != DRM_FORMAT_MOD_LINEAR ||
+		    frame.plane_count != 1 || frame.dma_buf_fd[0] < 0 ||
 		    frame.pitch[0] == 0) {
 			fprintf(stderr, "unsupported DMA-BUF layout: planes=%u pitch=%u fd=%d\n",
 				frame.plane_count, frame.pitch[0], frame.dma_buf_fd[0]);

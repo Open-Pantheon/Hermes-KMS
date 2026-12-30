@@ -19,6 +19,7 @@
 
 #include <drm/hermes_kms_drm.h>
 
+#include "../hermes_mode.h"
 #include "../hermes_session.h"
 
 static void usage(const char *argv0)
@@ -37,13 +38,25 @@ static void usage(const char *argv0)
 		"  %s [OPTIONS] enable [WIDTHxHEIGHT@HZ]  (holds until Ctrl+C)\n"
 		"  %s [OPTIONS] hold [WIDTHxHEIGHT@HZ]\n"
 		"  %s [OPTIONS] disable\n"
+		"HZ accepts whole Hz, decimals (59.940) or ratios (60000/1001).\n"
 		"Options: --device PATH --output N --session-file PATH --control PATH --verbose\n"
 		"         --sdr-only  connect the output as an SDR monitor (uapi 15)\n"
+		"         --hdr-luminance PEAK[,AVERAGE[,MIN]]\n"
+		"                     luminance in cd/m2 that the output's EDID states, such\n"
+		"                     as 1000,500,0.0005; 0 leaves a value out\n"
 		"For hold/enable, --session-file is created mode 0600; other commands read and bind it.\n"
 		"--control PATH creates a private FIFO that hold/enable read commands from:\n"
 		"  rotate  retire the current token, leaving running consumers bound,\n"
 		"          and republish --session-file with the new one\n"
-		"  revoke  drop every bound descriptor at once and remove --session-file\n",
+		"  revoke  drop every bound descriptor at once and remove --session-file\n"
+		"          and every token file 'issue' wrote\n"
+		"  issue PATH        give one consumer a token of its own, written to\n"
+		"                    PATH mode 0600, and print its token_id (uapi 16)\n"
+		"  query ID          print how many descriptors are bound with token ID\n"
+		"  revoke-token ID   drop only the descriptors bound with token ID and\n"
+		"                    remove its file; ID 0 is the --session-file token\n"
+		"  hdr-luminance PEAK[,AVERAGE[,MIN]]\n"
+		"                    change what --hdr-luminance stated\n",
 		argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0,
 		argv0, argv0, argv0, argv0);
 }
@@ -51,6 +64,11 @@ static void usage(const char *argv0)
 static volatile sig_atomic_t stop_requested;
 /* --sdr-only: enabling SET_OUTPUTs carry HERMES_KMS_SET_OUTPUT_SDR_ONLY. */
 static bool sdr_only_requested;
+/* --hdr-luminance: they carry these fields of the request and its flag. */
+static bool luminance_requested;
+static struct drm_hermes_kms_set_output luminance;
+/* The MODE argument of the output that is held. */
+static const char *held_mode;
 
 static void handle_stop_signal(int signal)
 {
@@ -260,6 +278,22 @@ static int print_caps(int fd)
 	       (caps.flags & HERMES_KMS_CAP_SYNC_FILE) ? "true" : "false");
 	printf("sdr_only_output=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_SDR_ONLY_OUTPUT) ? "true" : "false");
+	printf("hdr_luminance=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_HDR_LUMINANCE) ? "true" : "false");
+	printf("consumer_tokens=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_CONSUMER_TOKENS) ? "true" : "false");
+	printf("release_frame=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_RELEASE_FRAME) ? "true" : "false");
+	printf("events=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_EVENTS) ? "true" : "false");
+	printf("frame_origin=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN) ? "true" : "false");
+	printf("frame_crop=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_FRAME_CROP) ? "true" : "false");
+	printf("damage_regions=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_DAMAGE_REGIONS) ? "true" : "false");
+	printf("refresh_millihz=%s\n",
+	       (caps.flags & HERMES_KMS_CAP_REFRESH_MILLIHZ) ? "true" : "false");
 	printf("dmabuf_export_planned=%s\n",
 	       (caps.flags & HERMES_KMS_CAP_DMABUF_EXPORT_PLANNED) ? "true" : "false");
 
@@ -278,6 +312,9 @@ static int print_metrics(int fd)
 
 	printf("frame_sequence=%llu\n", (unsigned long long)metrics.frame_sequence);
 	printf("frame_update_count=%llu\n", (unsigned long long)metrics.frame_update_count);
+	printf("active_frame_holds=%llu\n", (unsigned long long)metrics.active_frame_holds);
+	printf("deferred_flip_count=%llu\n", (unsigned long long)metrics.deferred_flip_count);
+	printf("expired_hold_count=%llu\n", (unsigned long long)metrics.expired_hold_count);
 	printf("acquire_count=%llu\n", (unsigned long long)metrics.acquire_count);
 	printf("acquire_no_frame_count=%llu\n", (unsigned long long)metrics.acquire_no_frame_count);
 	printf("dmabuf_export_count=%llu\n", (unsigned long long)metrics.dmabuf_export_count);
@@ -331,6 +368,70 @@ static int parse_u32(const char *value, uint32_t *out)
 
 	*out = (uint32_t)parsed;
 	return 0;
+}
+
+/* cd/m2 with up to four decimals, in the 0.0001 cd/m2 that DRM counts in. */
+static int parse_min_luminance(const char *value, uint32_t *out)
+{
+	const char *point = strchr(value, '.');
+	size_t whole = point ? (size_t)(point - value) : strlen(value);
+	size_t decimals = point ? strlen(point + 1) : 0;
+	char digits[16];
+	uint32_t parsed;
+
+	if (!whole || (point && !decimals) || decimals > 4 || whole + 4 >= sizeof(digits))
+		return -1;
+	snprintf(digits, sizeof(digits), "%.*s%s%.*s", (int)whole, value,
+		 point ? point + 1 : "", (int)(4 - decimals), "0000");
+	if (strspn(digits, "0123456789") != whole + 4 || parse_u32(digits, &parsed) < 0)
+		return -1;
+	*out = parsed;
+	return 0;
+}
+
+/* PEAK[,AVERAGE[,MIN]]. What the values may be is for the driver to say. */
+static int parse_luminance(const char *value)
+{
+	struct drm_hermes_kms_set_output parsed = { 0 };
+	char text[64];
+	char *average, *min;
+
+	if (strlen(value) >= sizeof(text))
+		return -1;
+	strcpy(text, value);
+	average = strchr(text, ',');
+	if (average)
+		*average++ = '\0';
+	min = average ? strchr(average, ',') : NULL;
+	if (min)
+		*min++ = '\0';
+	if (text[strspn(text, "0123456789")] || parse_u32(text, &parsed.hdr_max_luminance) < 0 ||
+	    (average && (average[strspn(average, "0123456789")] ||
+			 parse_u32(average, &parsed.hdr_max_frame_average_luminance) < 0)) ||
+	    (min && parse_min_luminance(min, &parsed.hdr_min_luminance) < 0))
+		return -1;
+	luminance = parsed;
+	luminance_requested = true;
+	return 0;
+}
+
+static bool request_luminance(int fd, struct drm_hermes_kms_set_output *request)
+{
+	struct drm_hermes_kms_caps caps;
+
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) < 0) {
+		perror("GET_CAPS");
+		return false;
+	}
+	if (!(caps.flags & HERMES_KMS_CAP_HDR_LUMINANCE)) {
+		fprintf(stderr, "The loaded Hermes-KMS driver does not take --hdr-luminance\n");
+		return false;
+	}
+	request->flags |= HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE;
+	request->hdr_max_luminance = luminance.hdr_max_luminance;
+	request->hdr_max_frame_average_luminance = luminance.hdr_max_frame_average_luminance;
+	request->hdr_min_luminance = luminance.hdr_min_luminance;
+	return true;
 }
 
 static int wait_frame(int fd, int argc, char **argv)
@@ -510,16 +611,26 @@ static int print_frame(int fd, int argc, char **argv)
 		}
 	}
 
+	const struct drm_hermes_kms_acquire_frame request = frame;
+
 	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) < 0) {
 		perror("GET_CAPS");
 		return 1;
 	}
-	if (caps.flags & HERMES_KMS_CAP_FRAME_COLOR) {
-		frame2.frame = frame;
-		ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2, &frame2);
-		frame = frame2.frame;
-	} else {
-		ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame);
+	/* A flip can return ESTALE after filling in the colour metadata.
+	 * ACQUIRE_FRAME2 requires that field to be zero on every attempt.
+	 */
+	for (int attempt = 0; attempt < 100; attempt++) {
+		if (caps.flags & HERMES_KMS_CAP_FRAME_COLOR) {
+			frame2 = (struct drm_hermes_kms_acquire_frame2){ .frame = request };
+			ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2, &frame2);
+			frame = frame2.frame;
+		} else {
+			frame = request;
+			ret = ioctl(fd, DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME, &frame);
+		}
+		if (ret == 0 || errno != ESTALE)
+			break;
 	}
 	if (ret < 0) {
 		perror("ACQUIRE_FRAME");
@@ -556,8 +667,15 @@ static int print_frame(int fd, int argc, char **argv)
 	printf("timestamp_ns=%llu\n", (unsigned long long)frame.timestamp_ns);
 	printf("framebuffer_id=%u\n", frame.framebuffer_id);
 	printf("size=%ux%u\n", frame.width, frame.height);
+	if (caps.flags & HERMES_KMS_CAP_FRAME_CROP)
+		printf("crop=%ux%u+%u+%u\n", frame.crop_width, frame.crop_height,
+		       frame.crop_x, frame.crop_y);
 	printf("format=0x%08x\n", frame.format);
 	printf("modifier=0x%016llx\n", (unsigned long long)frame.modifier);
+	if (caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN) {
+		printf("imported=%s\n", (frame.flags & HERMES_KMS_FRAME_IMPORTED) ? "true" : "false");
+		printf("exporter=%.*s\n", HERMES_KMS_EXPORTER_NAME_LEN, frame.exporter);
+	}
 	printf("plane_count=%u\n", frame.plane_count);
 	for (uint32_t i = 0; i < frame.plane_count && i < 4; i++) {
 		printf("plane_%u_pitch=%u\n", i, frame.pitch[i]);
@@ -601,8 +719,26 @@ static int print_frame(int fd, int argc, char **argv)
 	return ret;
 }
 
+static void print_status_modes(const struct drm_hermes_kms_status *status)
+{
+	printf("requested=%ux%u@%u\n",
+	       status->requested_width,
+	       status->requested_height,
+	       status->requested_refresh_hz);
+	printf("active=%ux%u@%u\n",
+	       status->active_width,
+	       status->active_height,
+	       status->active_refresh_hz);
+	/* Older drivers zero the reserved tail of GET_STATUS. */
+	if (status->requested_refresh_millihz) {
+		printf("requested_refresh_millihz=%u\n", status->requested_refresh_millihz);
+		printf("active_refresh_millihz=%u\n", status->active_refresh_millihz);
+	}
+}
+
 static int print_status(int fd)
 {
+	struct drm_hermes_kms_caps caps = {0};
 	struct drm_hermes_kms_status status;
 
 	memset(&status, 0, sizeof(status));
@@ -630,14 +766,7 @@ static int print_status(int fd)
 	printf("crtc_id=%u\n", status.crtc_id);
 	printf("plane_id=%u\n", status.plane_id);
 	printf("encoder_id=%u\n", status.encoder_id);
-	printf("requested=%ux%u@%u\n",
-	       status.requested_width,
-	       status.requested_height,
-	       status.requested_refresh_hz);
-	printf("active=%ux%u@%u\n",
-	       status.active_width,
-	       status.active_height,
-	       status.active_refresh_hz);
+	print_status_modes(&status);
 	printf("frame_sequence=%llu\n",
 	       (unsigned long long)status.frame_sequence);
 	printf("session_id=%llu\n",
@@ -658,6 +787,13 @@ static int print_status(int fd)
 	printf("framebuffer_format=0x%08x\n", status.framebuffer_format);
 	printf("framebuffer_modifier=0x%016llx\n",
 	       (unsigned long long)status.framebuffer_modifier);
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) == 0 &&
+	    (caps.flags & HERMES_KMS_CAP_FRAME_ORIGIN)) {
+		printf("framebuffer_imported=%s\n",
+		       (status.flags & HERMES_KMS_STATUS_FRAMEBUFFER_IMPORTED) ? "true" : "false");
+		printf("framebuffer_exporter=%.*s\n", HERMES_KMS_EXPORTER_NAME_LEN,
+		       status.framebuffer_exporter);
+	}
 	printf("framebuffer_plane_count=%u\n", status.framebuffer_plane_count);
 	for (uint32_t i = 0; i < status.framebuffer_plane_count && i < 4; i++) {
 		printf("framebuffer_plane_%u_pitch=%u\n",
@@ -701,14 +837,7 @@ static int print_diagnose(int fd)
 	       (status.flags & HERMES_KMS_STATUS_FRAME_VALID) ? "true" : "false");
 	printf("dmabuf_export_ready=%s\n",
 	       (status.flags & HERMES_KMS_STATUS_DMABUF_EXPORT_READY) ? "true" : "false");
-	printf("requested=%ux%u@%u\n",
-	       status.requested_width,
-	       status.requested_height,
-	       status.requested_refresh_hz);
-	printf("active=%ux%u@%u\n",
-	       status.active_width,
-	       status.active_height,
-	       status.active_refresh_hz);
+	print_status_modes(&status);
 	printf("frame_sequence=%llu\n",
 	       (unsigned long long)status.frame_sequence);
 	printf("framebuffer_id=%u\n", status.framebuffer_id);
@@ -722,6 +851,10 @@ static int print_diagnose(int fd)
 		       (unsigned long long)metrics.bind_reject_count);
 		printf("binding_revoke_count=%llu\n",
 		       (unsigned long long)metrics.binding_revoke_count);
+		printf("consumer_token_issue_count=%llu\n",
+		       (unsigned long long)metrics.consumer_token_issue_count);
+		printf("consumer_token_revoke_count=%llu\n",
+		       (unsigned long long)metrics.consumer_token_revoke_count);
 		printf("cross_session_buffer_export_count=%llu\n",
 		       (unsigned long long)metrics.cross_session_buffer_export_count);
 		printf("hotplug_event_count=%llu\n",
@@ -765,22 +898,29 @@ static int print_diagnose(int fd)
 	return 0;
 }
 
-static bool parse_mode(const char *value, uint32_t *width, uint32_t *height,
-			       uint32_t *refresh_hz)
+static bool parse_mode(int fd, const char *mode, struct drm_hermes_kms_set_output *request)
 {
-	unsigned int parsed_width;
-	unsigned int parsed_height;
-	unsigned int parsed_refresh;
-	char extra;
+	struct drm_hermes_kms_caps caps = {0};
+	uint32_t millihz;
 
-	if (sscanf(value, "%ux%u@%u%c", &parsed_width, &parsed_height,
-		   &parsed_refresh, &extra) != 3 || !parsed_width ||
-	    !parsed_height || !parsed_refresh)
+	if (!hermes_parse_mode(mode, &request->width, &request->height, &millihz)) {
+		fprintf(stderr, "Invalid mode '%s', expected WIDTHxHEIGHT@HZ\n", mode);
 		return false;
-
-	*width = parsed_width;
-	*height = parsed_height;
-	*refresh_hz = parsed_refresh;
+	}
+	if (millihz % 1000 == 0) {
+		request->refresh_hz = millihz / 1000;
+		return true;
+	}
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) < 0) {
+		perror("GET_CAPS");
+		return false;
+	}
+	if (!(caps.flags & HERMES_KMS_CAP_REFRESH_MILLIHZ)) {
+		fprintf(stderr, "Fractional refresh requires Hermes-KMS UAPI v17 or later\n");
+		return false;
+	}
+	request->flags |= HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ;
+	request->refresh_hz = millihz;
 	return true;
 }
 
@@ -793,13 +933,10 @@ static int set_output(int fd, bool enabled, const char *mode)
 	if (enabled && sdr_only_requested)
 		request.flags = HERMES_KMS_SET_OUTPUT_SDR_ONLY;
 
-	if (enabled && mode &&
-	    !parse_mode(mode, &request.width, &request.height,
-			&request.refresh_hz)) {
-		fprintf(stderr, "Invalid mode '%s', expected WIDTHxHEIGHT@HZ\n",
-			mode);
+	if (enabled && luminance_requested && !request_luminance(fd, &request))
 		return 1;
-	}
+	if (enabled && mode && !parse_mode(fd, mode, &request))
+		return 1;
 
 	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_SET_OUTPUT, &request) < 0) {
 		perror("SET_OUTPUT");
@@ -807,10 +944,11 @@ static int set_output(int fd, bool enabled, const char *mode)
 	}
 
 	printf("enabled=%s\n", enabled ? "true" : "false");
-	printf("applied=%ux%u@%u\n",
-	       request.width,
-	       request.height,
-	       request.refresh_hz);
+	printf("applied=%ux%u@", request.width, request.height);
+	if (request.flags & HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ)
+		printf("%u.%03u\n", request.refresh_hz / 1000, request.refresh_hz % 1000);
+	else
+		printf("%u\n", request.refresh_hz);
 	printf("session_id=%llu\n", (unsigned long long)request.session_id);
 	printf("result_flags=0x%08x\n", request.result_flags);
 	printf("connected=%s\n",
@@ -819,6 +957,10 @@ static int set_output(int fd, bool enabled, const char *mode)
 	       (request.result_flags & HERMES_KMS_SET_OUTPUT_RESULT_OWNER_ASSIGNED) ? "true" : "false");
 	printf("hotplug_sent=%s\n",
 	       (request.result_flags & HERMES_KMS_SET_OUTPUT_RESULT_HOTPLUG_SENT) ? "true" : "false");
+	if (enabled && luminance_requested)
+		printf("hdr_luminance=%s\n",
+		       (request.result_flags & HERMES_KMS_SET_OUTPUT_RESULT_HDR_LUMINANCE) ?
+			       "stated" : "not stated, the card has no HDR");
 
 	return 0;
 }
@@ -924,23 +1066,45 @@ static int update_session_file(const char *session_file,
 	return 0;
 }
 
-static void run_control_command(int fd, const char *command,
-				const char *session_file)
+/*
+ * The token files "issue" wrote, so that revoking a token removes its file:
+ * a file left holding a retired credential would only make a consumer's
+ * failure to bind look like something other than a revocation.
+ */
+struct issued_token_file {
+	uint64_t token_id;
+	char *path;
+};
+
+static struct issued_token_file issued_token_files[HERMES_KMS_MAX_CONSUMER_TOKENS];
+
+static void remove_issued_token_file(struct issued_token_file *entry)
+{
+	if (!entry->token_id)
+		return;
+	if (unlink(entry->path) < 0 && errno != ENOENT)
+		fprintf(stderr, "Could not remove token file %s: %s\n",
+			entry->path, strerror(errno));
+	else
+		printf("token_file_removed=%s\n", entry->path);
+	fflush(stdout);
+	free(entry->path);
+	entry->path = NULL;
+	entry->token_id = 0;
+}
+
+static void remove_issued_token_files(uint64_t token_id, bool all)
+{
+	size_t i;
+
+	for (i = 0; i < HERMES_KMS_MAX_CONSUMER_TOKENS; i++)
+		if (all || issued_token_files[i].token_id == token_id)
+			remove_issued_token_file(&issued_token_files[i]);
+}
+
+static void refresh_session_token(int fd, bool revoke, const char *session_file)
 {
 	struct hermes_session_credentials credentials;
-	bool revoke;
-
-	if (!*command)
-		return;
-	if (strcmp(command, "rotate") == 0) {
-		revoke = false;
-	} else if (strcmp(command, "revoke") == 0) {
-		revoke = true;
-	} else {
-		fprintf(stderr, "Unknown control command '%s'; expected rotate or revoke\n",
-			command);
-		return;
-	}
 
 	memset(&credentials, 0, sizeof(credentials));
 	if (hermes_session_refresh_owner_token(fd, revoke, &credentials) < 0) {
@@ -953,7 +1117,158 @@ static void run_control_command(int fd, const char *command,
 	       (unsigned long long)credentials.session_id);
 	fflush(stdout);
 	update_session_file(session_file, &credentials, revoke);
+	/* REVOKE_BINDINGS retired every consumer token as well. */
+	if (revoke)
+		remove_issued_token_files(0, true);
 	hermes_session_forget(&credentials);
+}
+
+static void issue_token_file(int fd, const char *path)
+{
+	struct hermes_session_credentials credentials;
+	struct issued_token_file *entry = NULL;
+	uint64_t token_id = 0;
+	char *copy;
+	size_t i;
+
+	for (i = 0; i < HERMES_KMS_MAX_CONSUMER_TOKENS && !entry; i++)
+		if (!issued_token_files[i].token_id)
+			entry = &issued_token_files[i];
+	if (!entry) {
+		fprintf(stderr, "SESSION_ACCESS ISSUE_TOKEN: %s\n", strerror(ENOSPC));
+		return;
+	}
+	copy = strdup(path);
+	if (!copy) {
+		perror("strdup");
+		return;
+	}
+
+	memset(&credentials, 0, sizeof(credentials));
+	if (hermes_session_issue_token(fd, &credentials, &token_id) < 0) {
+		fprintf(stderr, "SESSION_ACCESS ISSUE_TOKEN: %s\n", strerror(errno));
+		free(copy);
+		return;
+	}
+	if (hermes_session_write_file(path, &credentials) < 0) {
+		fprintf(stderr, "Could not publish token file %s: %s\n", path,
+			strerror(errno));
+		/* Nobody was given it; don't leave it live in the session. */
+		if (hermes_session_revoke_token(fd, token_id, NULL, NULL) < 0)
+			fprintf(stderr, "SESSION_ACCESS REVOKE_TOKEN %llu: %s\n",
+				(unsigned long long)token_id, strerror(errno));
+		hermes_session_forget(&credentials);
+		free(copy);
+		return;
+	}
+	entry->token_id = token_id;
+	entry->path = copy;
+	printf("issued token_id=%llu session=%llu\n", (unsigned long long)token_id,
+	       (unsigned long long)credentials.session_id);
+	printf("token_file=%s\n", path);
+	fflush(stdout);
+	hermes_session_forget(&credentials);
+}
+
+static void query_token(int fd, uint64_t token_id)
+{
+	uint64_t bound_count = 0;
+
+	if (hermes_session_query_token(fd, token_id, &bound_count) < 0) {
+		fprintf(stderr, "SESSION_ACCESS QUERY_TOKEN %llu: %s\n",
+			(unsigned long long)token_id, strerror(errno));
+		return;
+	}
+	printf("token_id=%llu bound_count=%llu\n", (unsigned long long)token_id,
+	       (unsigned long long)bound_count);
+	fflush(stdout);
+}
+
+static void revoke_token(int fd, uint64_t token_id, const char *session_file)
+{
+	struct hermes_session_credentials credentials;
+	uint64_t dropped = 0;
+
+	memset(&credentials, 0, sizeof(credentials));
+	if (hermes_session_revoke_token(fd, token_id, &dropped, &credentials) < 0) {
+		fprintf(stderr, "SESSION_ACCESS REVOKE_TOKEN %llu: %s\n",
+			(unsigned long long)token_id, strerror(errno));
+		return;
+	}
+	printf("revoked token_id=%llu dropped=%llu\n",
+	       (unsigned long long)token_id, (unsigned long long)dropped);
+	fflush(stdout);
+	/*
+	 * Revoking the session token cuts off whoever read --session-file, so
+	 * the file goes, as after "revoke"; republishing the replacement there
+	 * would hand access straight back to them. A later rotate republishes.
+	 */
+	if (!token_id)
+		update_session_file(session_file, &credentials, true);
+	else
+		remove_issued_token_files(token_id, false);
+	hermes_session_forget(&credentials);
+}
+
+/* One control line: a command word and, for some commands, one argument. */
+static void run_control_command(int fd, char *line, const char *session_file)
+{
+	char *argument = strchr(line, ' ');
+	uint64_t token_id;
+	bool wants_argument;
+
+	if (argument) {
+		*argument++ = '\0';
+		while (*argument == ' ')
+			argument++;
+		if (!*argument)
+			argument = NULL;
+	}
+	if (!*line)
+		return;
+
+	wants_argument = strcmp(line, "hdr-luminance") == 0 ||
+			 strcmp(line, "issue") == 0 ||
+			 strcmp(line, "query") == 0 ||
+			 strcmp(line, "revoke-token") == 0;
+	if (strcmp(line, "rotate") != 0 && strcmp(line, "revoke") != 0 &&
+	    !wants_argument) {
+		fprintf(stderr,
+			"Unknown control command '%s'; expected rotate, revoke, issue, query, revoke-token or hdr-luminance\n",
+			line);
+		return;
+	}
+	if (wants_argument != !!argument) {
+		fprintf(stderr, wants_argument ? "%s requires an argument\n" :
+				"%s takes no argument\n", line);
+		return;
+	}
+
+	if (strcmp(line, "rotate") == 0 || strcmp(line, "revoke") == 0) {
+		refresh_session_token(fd, strcmp(line, "revoke") == 0,
+				      session_file);
+		return;
+	}
+	if (strcmp(line, "issue") == 0) {
+		issue_token_file(fd, argument);
+		return;
+	}
+	if (strcmp(line, "hdr-luminance") == 0) {
+		if (parse_luminance(argument) < 0)
+			fprintf(stderr, "Invalid luminance '%s'\n", argument);
+		else
+			set_output(fd, true, held_mode);
+		fflush(stdout);
+		return;
+	}
+	if (parse_u64(argument, &token_id) < 0) {
+		fprintf(stderr, "Invalid token ID '%s'\n", argument);
+		return;
+	}
+	if (strcmp(line, "query") == 0)
+		query_token(fd, token_id);
+	else
+		revoke_token(fd, token_id, session_file);
 }
 
 /*
@@ -1050,6 +1365,16 @@ static int hold_output(int fd, const char *mode, bool verbose,
 		control_created = true;
 	}
 
+	/*
+	 * The first process to open a card becomes its DRM master, and this one
+	 * needs no master: SET_OUTPUT and the session token are render ioctls.
+	 * Let go of it before the output appears and the session file is
+	 * published, because a compositor waiting for either asks for master
+	 * next, and is refused with EBUSY while this descriptor still has it.
+	 */
+	drop_master_if_held(fd, verbose);
+
+	held_mode = mode;
 	ret = set_output(fd, true, mode);
 	if (ret)
 		goto out_restore;
@@ -1073,8 +1398,6 @@ static int hold_output(int fd, const char *mode, bool verbose,
 		printf("session_file=%s\n", session_file);
 		hermes_session_forget(&credentials);
 	}
-
-	drop_master_if_held(fd, verbose);
 
 	printf("holding Hermes-KMS output");
 	if (mode)
@@ -1117,6 +1440,8 @@ static int hold_output(int fd, const char *mode, bool verbose,
 
 out_disable:
 	hermes_session_forget(&credentials);
+	/* The tokens die with the session; so do the files that carried them. */
+	remove_issued_token_files(0, true);
 	if (session_published && unlink(session_file) < 0 && errno != ENOENT) {
 		fprintf(stderr, "Could not remove session file %s: %s\n",
 			session_file, strerror(errno));
@@ -1193,6 +1518,13 @@ int main(int argc, char **argv)
 		} else if (strcmp(argv[argi], "--sdr-only") == 0) {
 			sdr_only_requested = true;
 			argi++;
+		} else if (strcmp(argv[argi], "--hdr-luminance") == 0) {
+			if (argi + 1 >= argc || parse_luminance(argv[argi + 1]) < 0) {
+				fprintf(stderr,
+					"--hdr-luminance requires PEAK[,AVERAGE[,MIN]] in cd/m2\n");
+				return 2;
+			}
+			argi += 2;
 		} else if (strcmp(argv[argi], "--control") == 0) {
 			if (argi + 1 >= argc) {
 				fprintf(stderr, "--control requires a path\n");

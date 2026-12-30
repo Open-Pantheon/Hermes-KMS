@@ -5,9 +5,8 @@ reference consumer, but neither the capture interface nor its authorization
 model depends on that application, Steam, or any process name. It does not
 manage EVDI; EVDI remains a supported fallback for consumers that choose it.
 
-The driver is 0.5.0 with UAPI v15. This document describes the 0.5.0 release;
-[CHANGELOG.md](../CHANGELOG.md) distinguishes the latest tag from subsequent
-fixes. See [references.md](references.md) for upstream mechanisms and
+This document describes the development tree (UAPI v20). The 0.5.0 release
+ships UAPI v15. [CHANGELOG.md](../CHANGELOG.md) tracks subsequent changes. See [references.md](references.md) for upstream mechanisms and
 [configfs.md](configfs.md) for the complete per-card configuration interface.
 
 ## Target architecture
@@ -28,17 +27,107 @@ Backend import/conversion (VAAPI; current NVENC CPU-copy fallback)
 stream
 ```
 
+## Source layout
+
+The module, `hermes_kms.ko`, is built from these files in `kernel/hermes-kms/`:
+
+| File | Holds |
+| --- | --- |
+| `hermes_kms_drv.h` | Kernel compatibility switches, the version, limits, and the types and functions the units share |
+| `hermes_kms_drv.c` | Module parameters, platform probe and remove, sysfs attributes, the DRM driver and ioctl table, init and exit |
+| `hermes_kms_modeset.c` | Mode configuration, framebuffer creation, the device-wide atomic check and commit tail, and the assembly of each output's pipeline |
+| `hermes_kms_connector.c` | Synthetic EDID, connection status and hotplug events, advertised modes, the connector's atomic check |
+| `hermes_kms_crtc.c` | CRTC atomic check, enable, disable and flush |
+| `hermes_kms_plane.c` | Primary plane formats, modifiers and checks, and the cursor plane |
+| `hermes_kms_vblank.c` | The software vblank timer and flip completion, including the extra tick for held frames |
+| `hermes_kms_frame.c` | What a primary-plane commit publishes to capture: framebuffer, format, damage, colour and sequence |
+| `hermes_kms_cursor.c` | What a cursor-plane commit publishes to the cursor capture stream |
+| `hermes_kms_output.c` | `GET_VERSION`, `GET_CAPS`, `SELECT_OUTPUT`, `GET_STATUS`, `GET_METRICS`, `GET_IDENTITY` and `SET_OUTPUT` |
+| `hermes_kms_session.c` | Output ownership, session and consumer tokens, bindings, `SESSION_ACCESS`, open and close |
+| `hermes_kms_capture.c` | Frame waits, DMA-BUF and sync_file export, held frames, `ACQUIRE_FRAME`, `RELEASE_FRAME` and `ACQUIRE_CURSOR` |
+| `hermes_kms_damage.c` | Damage regions: reading `FB_DAMAGE_CLIPS` at a commit, and `GET_DAMAGE` |
+| `hermes_kms_events.c` | `EVENTS` subscriptions and the `EPOLLPRI` readiness of `poll()` |
+| `hermes_kms_compat.c` | 32-bit entry points for the pre-v11 layouts |
+| `hermes_kms_debugfs.c` | The `hermes_kms_stats` debugfs file |
+| `hermes_kms_configfs.c` | Runtime card creation through configfs |
+| `hermes_kms_writeback.c` | The optional [writeback connector](writeback.md) |
+| `hermes_kms_trace.c`, `hermes_kms_trace.h` | The [tracepoints](#tracepoints) |
+| `hermes_kms_kunit.c` | KUnit tests; compiled only with `HERMES_KMS_KUNIT=1`, never in a packaged build |
+| `hermes_kms_damage.h` | The bounded region list and its history, shared with the host test |
+| `hermes_kms_edid.h` | EDID construction, shared with the userspace EDID tests |
+
+Module parameters that other units read are prefixed `hermes_kms_` in the
+source and keep their user-visible names through `module_param_named()`.
+
 ## Modeset model
 
 The CRTC, encoder, and primary plane are initialized explicitly (mirroring
 vkms) rather than through `drm_simple_display_pipe`. This is what lets the
-driver run a software vblank timer: an hrtimer fires `drm_crtc_handle_vblank()`
-at the active mode's refresh, so the compositor composes the virtual output at
-its full rate (60/120/144 Hz) and page-flip events are paced to the vblank.
+driver run an independent software vblank timer per CRTC. By default
+`drm_crtc_handle_vblank()` runs at the active mode's refresh rate. Fixed
+refresh uses absolute deadlines to preserve the phase of fractional modes.
 
 A cursor plane lets the compositor offload pointer motion without recompositing
 the whole output, and `FB_DAMAGE_CLIPS` on the primary plane lets the driver
 forward the changed region to the capture consumer.
+
+### Variable refresh rate
+
+The virtual connector reports `vrr_capable=1`. A compositor can toggle
+the [standard DRM property](https://docs.kernel.org/gpu/drm-kms.html#variable-refresh-properties)
+`VRR_ENABLED` on an active CRTC in an atomic commit without a modeset.
+The initial value is zero. This works separately for each virtual output.
+The synthetic EDID continues to describe the supported mode envelope.
+
+With VRR enabled, the earliest next refresh is the last refresh timestamp
+plus the active mode's period. The driver schedules the next presentation
+at that deadline or immediately if it has already passed. A frame submitted
+22 ms after a refresh at 60 Hz can therefore present at about 22 ms. It
+does not have to wait for the 33.3 ms fixed slot.
+
+While DRM requests vblanks, an idle output refreshes at 30 Hz or the mode
+rate if slower. This keeps sequence events and `WAIT_VBLANK` progressing.
+The driver reports an explicit counter so that DRM counts a stretched
+interval once. Only missed fixed-rate periods increment the overrun counter.
+If a frame is [held](buffer-lifetime.md), the driver schedules the extra
+tick one mode period later, even when there are no new submissions.
+
+Each output uses one monotonic hrtimer for both policies. Its spinlock
+protects deadlines, mode period and timestamps. The callback drops that
+lock before entering DRM. Disable requests cancellation without waiting
+under the DRM vblank lock, then CRTC shutdown drains the callback before
+a new mode starts. Switching back to fixed refresh restores periodic ticks.
+
+Capture publication still occurs at `atomic_flush`. The acquired timestamp
+can precede the page-flip event. `active_refresh_millihz` and the debugfs
+`vblank_period_ns` report the mode timing. Check `vrr_enabled` in
+`hermes_kms_stats` and compare consecutive DRM event timestamps to measure
+the actual cadence. The capture ioctl ABI is unchanged.
+
+### Explicit sync
+
+The driver never reads pixels to show a frame, so a frame is ready when its
+producer's fence signals. The atomic helpers wait for that fence before
+`atomic_flush` publishes the frame. It comes from the buffer's reservation object,
+or from `IN_FENCE_FD` when the compositor names one.
+
+Compositors that use timelines ask the KMS device itself for
+`DRM_CAP_SYNCOBJ_TIMELINE`. wlroots offers clients `linux-drm-syncobj` only if all
+the cards it drives have it, and Aquamarine needs it to use fences for its own
+commits. DRM implements syncobjs without the driver's help, so the driver only has to set
+`DRIVER_SYNCOBJ` and `DRIVER_SYNCOBJ_TIMELINE`. They work on the render node too.
+
+An `IN_FENCE_FD` on a plane that is being hidden guards nothing. The driver drops
+it, because the helpers would warn and wait.
+
+### Display power management
+
+With [DPMS off](https://docs.kernel.org/gpu/drm-kms.html#c.drm_crtc_state)
+the CRTC can retain its mode and planes. The disable hook retires the capture
+snapshots and stops the vblank timer. The flush hook still completes pending
+events but skips publication of inactive planes. The owner, bindings and
+connector survive. On wake the modeset includes the planes again, so even an
+unchanged framebuffer starts a new damage history.
 
 ### Scanout formats
 
@@ -47,10 +136,21 @@ The primary plane offers `XRGB8888`/`ARGB8888`, the four `2101010` variants and
 target: compositors derive the client buffer formats they accept from the
 primary plane, and Mesa's WSI only offers a Vulkan swapchain format on a
 surface the compositor accepts, so without it an scRGB HDR swapchain cannot be
-created inside an isolated Gamescope session.
+created inside an isolated Gamescope session. A compositor could still scan
+such a buffer out. The colour state doesn't say that it holds scRGB, so the
+OBS source and writeback refuse it.
+
 The driver does not render or convert pixels and reports the fourcc verbatim through
 `ACQUIRE_FRAME`, so the list only has to cover what a compositor might compose
 into and an encoder might import.
+
+The primary image is opaque even in ARGB formats. Its `pixel blend mode`
+offers `None` and `Pre-multiplied`, which give the same picture because only
+black is behind it. Offering `None` alone fails clients that set
+`Pre-multiplied` wherever the property exists, as IGT 2.6 does, and the
+[DRM helper before 7.3](https://github.com/torvalds/linux/blob/v7.2/drivers/gpu/drm/drm_blend.c#L583)
+refuses it. The cursor offers only `Pre-multiplied`. These properties describe
+how to compose the planes. Exported DMA-BUF pixels are unchanged.
 
 The ten-bit entries allow higher-precision wide-gamut and HDR scanout.
 With automatic depth, the synthetic EDID advertises ten bits per primary
@@ -78,6 +178,11 @@ the framebuffer and its committed colour state in the same snapshot, gated by
 `HERMES_KMS_CAP_FRAME_COLOR`. Static HDR10 uses BT.2020 RGB, ST2084/PQ and
 CTA type-1 metadata. A colour-only change advances `frame_sequence`, wakes
 waiters and invalidates damage; cursor-only updates with unchanged colour do not.
+
+A commit that puts PQ on screen without BT.2020 is refused. One that leaves the
+output off is not, whatever it leaves behind: turning a display off must not
+depend on tidying up first. If the next commit turns the output on again and says
+nothing about colour, frames carry that state as it is.
 
 The legacy `ACQUIRE_FRAME` cannot identify HDR encoding and remains unchanged.
 Reading connector properties separately would race the frame and is not a
@@ -116,13 +221,20 @@ Do not refresh the baseline to hide a new failure.
 
 The driver never samples a scanout pixel: it latches the framebuffer, holds a
 reference, and re-exports the same buffer to the capture consumer, reporting
-the modifier verbatim through `ACQUIRE_FRAME`. Any layout the compositor's
-render GPU can produce is therefore acceptable, so the primary plane implements
-`format_mod_supported` and accepts every modifier. Without that hook the DRM
-core falls back to the plane's modifier list, and a plane initialised without
-one gets the core default of `DRM_FORMAT_MOD_LINEAR` alone — which rejects a
-tiled or compressed scanout in `drm_atomic_plane_check()` and makes the
-compositor render into a detiled target for nothing.
+explicit modifiers verbatim through `ACQUIRE_FRAME`. An import made without
+`DRM_MODE_FB_MODIFIERS` reports `DRM_FORMAT_MOD_INVALID` to distinguish
+an implicit layout from explicit linear storage. Local dumb buffers remain
+linear. [Frame origin](nvidia.md#reader-contract) is captured with this state.
+
+The primary plane's `format_mod_supported` hook accepts unlisted modifiers
+for direct passthrough. A [per-format configfs restriction](configfs.md#per-format-scanout-modifiers)
+limits the named modifier at both ADDFB2 and plane validation. DRM uses
+[the same callback to build IN_FORMATS](https://github.com/torvalds/linux/blob/v7.3/drivers/gpu/drm/drm_plane.c#L243-L258).
+The driver rejects explicit `DRM_FORMAT_MOD_INVALID` because that value
+describes the absence of a known layout. It records that value itself for an
+imported buffer that came without a modifier. Capture then reports it, and so
+does `GETFB2`, which would otherwise tell screen grabbers that the buffer is
+linear.
 
 Accepting a layout and advertising it are separate questions. A compositor that
 allocates strictly from the plane's `IN_FORMATS` blob can only choose what that
@@ -131,6 +243,11 @@ compositor's render GPU and the consumer's encoder both understand — that
 intersection is a userspace property. `scanout_modifiers=` therefore lets
 userspace, which can query both through GBM/EGL/VA, publish up to 15 extra
 layouts alongside the always-present linear entry. The default is linear-only.
+
+A compositor may also send a layout nobody listed, when its GPU can't draw into
+the ones that are. The card takes it unless `strict_modifiers` is set, which
+[makes the compositor fall back](configfs.md#strict-layouts) for consumers that
+can't import it.
 
 The cursor plane keeps the core's linear-only list and no pass-through hook.
 Its image is published as a separate ARGB8888 stream that consumers are
@@ -152,6 +269,43 @@ client asked for. `min_width`, `min_height`, `max_width`, `max_height` and
 7680x4320 at up to 240 Hz, and are clamped into a 64..16384 pixel, 1..1000 Hz
 hard limit at module load. `GET_CAPS` reports the configured values, so a
 consumer never has to assume the defaults.
+
+With `HERMES_KMS_CAP_REFRESH_MILLIHZ` (UAPI v17), an enabling `SET_OUTPUT`
+can set `HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ` alongside any SDR preference.
+The existing `refresh_hz` field then carries millihertz in both directions,
+from 1000 through `max_refresh_hz * 1000`. Without the flag the field retains
+its original whole-Hz units and zero selects the default. The module and
+configfs defaults stay in whole Hz. The driver compares requests in millihertz
+so changing 60 Hz to 59.940 Hz triggers a reprobe without replacing the session.
+
+With `HERMES_KMS_CAP_HDR_LUMINANCE`, it can also say what the monitor's EDID
+states about [luminance](hdr-capture.md#luminance-of-the-monitor). That belongs to
+the output and lasts until the next enabling `SET_OUTPUT`: the EDID built with the
+card stays as it is, and a probe writes the HDR extension anew in a copy of it.
+The base block, and with it the identity by which a compositor remembers the
+monitor, is the same for all of them. The fields extend the structure, so a
+caller with the 32-byte one reaches the same ioctl and DRM fills in zeros.
+
+`SET_OUTPUT` is not the only way to a mode: a DRM master can set one it made up.
+The software timer fires at that mode's rate, so the check that every modeset goes
+through bounds the rate at both ends. It computes in 64 bits, because
+`drm_mode_vrefresh()` and the timestamping constants overflow for some timings and
+then give a harmless-looking rate. Interlaced, double-scanned and multi-scan modes
+are refused.
+
+CVT uses the nearest whole Hz for blanking. After correcting the visible
+width, the driver computes the preferred mode's pixel clock in kHz as
+`round(htotal * vtotal * requested_millihz / 1000000)`. For progressive
+scanout the resulting rounding error is at most `500000 / (htotal * vtotal)`
+mHz. The synthetic EDID remains the configured identity and the preferred
+DRM mode follows the session owner.
+
+`GET_STATUS` uses eight previously reserved bytes for
+`requested_refresh_millihz` and `active_refresh_millihz`. The latter comes
+from the CRTC clock, totals and scan factors, rounded to the nearest mHz.
+It is zero without scanout. The legacy fields still report whole Hz.
+`scripts/vm-pacing-test.sh` checks these values, the preferred clock and
+the DRM frame duration before assessing the observed VBlank cadence.
 
 The synthetic EDID's display range limits descriptor is derived from the same
 envelope. Those limits are not a hint — userspace validates modes against them
@@ -416,6 +570,12 @@ every card had the same output count and existed from the start. Removal uses
 `drm_dev_unplug()` rather than `drm_dev_unregister()`: a compositor can still
 hold a card open when it goes, and unplug is what makes `drm_ioctl()` answer
 `ENODEV` instead of running against a device being torn down.
+The driver marks the card removed before revoking sessions. A control ioctl
+checks this flag under the output lock before changing ownership. Mode
+probes and hotplug notifications from output changes and owner close run
+inside a [DRM device access section](https://docs.kernel.org/gpu/drm-internals.html#c.drm_dev_enter)
+so unplug waits for them. After atomic shutdown the driver blocks timer
+rearming under the timer lock, then drains the callback outside that lock.
 
 The module holds a reference while any configfs group exists, so `rmmod` fails
 until the groups are removed. Statically configured cards and the session pool
@@ -439,7 +599,7 @@ and a three-card pool created and removed in one run.
 Hermes-KMS is controlled through explicit DRM ioctls, not by scraping logs or
 guessing connector names. The UAPI is public and consumer-neutral.
 
-The current UAPI is version 14 and lives in
+The current UAPI is version 20 and lives in
 `include/uapi/drm/hermes_kms_drm.h`. It provides:
 
 - version discovery;
@@ -475,8 +635,9 @@ session helper plus its userspace-only tests are MIT-licensed. The kernel ABI
 does not import Hermes application policy, and an independent program can use
 the documented ioctls or MIT helper without becoming a Hermes application.
 
-For example, a real DRM writeback connector would require a new, explicit UAPI
-extension; the driver does not advertise a placeholder capability for it.
+Where the kernel already has an interface for something, the driver uses that
+one: the optional [writeback connector](writeback.md) is plain KMS, and adds
+only a capability bit here.
 
 Static driver output names are `HERMES-1` through `HERMES-N`; runtime cards
 default to `VIRTUAL-*` and support a custom prefix. DRM connector names can still
@@ -528,6 +689,33 @@ session, excluding the owner, and `GET_METRICS` adds `bind_count`,
 handed its capability to one worker and sees two is looking at a leak;
 `bind_reject_count` is what a brute-force attempt would move.
 
+UAPI v16 (`HERMES_KMS_CAP_CONSUMER_TOKENS`) lets the owner give each consumer a
+token of its own, so that it can cut off one consumer and leave the others
+running. `ISSUE_TOKEN` returns a new token with a `token_id` that is never 0
+and never reused within the session; up to `HERMES_KMS_MAX_CONSUMER_TOKENS`
+(16) can be live at once, after which it fails with `ENOSPC`. `BIND` takes a
+consumer token exactly like the session token and returns the `token_id` it
+bound with, 0 for the session token. `QUERY_TOKEN` reports how many
+descriptors are bound with one token, so the owner can tell *which* token
+leaked, not just that one did. `REVOKE_TOKEN` drops only that token's
+bindings: their protected ioctls fail with `EACCES` and their blocked waits
+end with it, while every other consumer, the owner's own waits, the session and
+the scanout carry on. A consumer token is retired; `token_id` 0 revokes the
+session token's bindings and replaces it. `ROTATE_TOKEN` still replaces only
+the session token, and `REVOKE_BINDINGS` retires every consumer token along
+with every binding, since their holders could otherwise bind again. All three
+new operations are owner-only and take only `operation` and `token_id`.
+
+Each token has a generation of its own beside the output's authorization
+generation. A binding records both, and a call is authorized only while both
+still match, so revoking one token moves one generation and leaves the other
+consumers' bindings, and the owner's (which records no token), untouched.
+Blocked waits and exports keep what they were authorized by and revalidate it,
+exactly as for `REVOKE_BINDINGS`. A token is found by comparing the presented
+value with every live token in constant time, so a `BIND` takes no longer for
+one token than another. `GET_METRICS` counts `consumer_token_issue_count` and
+`consumer_token_revoke_count`.
+
 The driver stores no executable name, Steam application ID, UID or TGID policy.
 The owner can pass the capability through any application-defined trusted IPC
 channel, including to a sandboxed or separately supervised worker. Closing the
@@ -558,13 +746,18 @@ Rotating and revoking are only reachable from inside the process holding the
 owner's descriptor, because that descriptor *is* the authorization — a second
 `hermes-kmsctl` invocation opens a different `drm_file` and gets `EACCES`. An
 application already holds it and calls `hermes_session_refresh_owner_token()`
-directly. For the command line, `hermes-kmsctl hold --control PATH` creates a
-private FIFO and reads `rotate` and `revoke` from it:
+directly, and `hermes_session_issue_token()`, `hermes_session_query_token()`
+and `hermes_session_revoke_token()` for consumer tokens. For the command line,
+`hermes-kmsctl hold --control PATH` creates a private FIFO and reads commands
+from it:
 
 ```bash
 hermes-kmsctl --session-file s.auth --control hermes.ctl hold 1920x1080@60 &
 echo rotate > hermes.ctl   # retire the token, republish s.auth, consumers stay
-echo revoke > hermes.ctl   # drop every binding and remove s.auth
+echo 'issue a.auth' > hermes.ctl  # a token for one consumer; prints its ID
+echo 'query 1' > hermes.ctl       # how many descriptors bound with token 1
+echo 'revoke-token 1' > hermes.ctl  # drop token 1's consumers, remove a.auth
+echo revoke > hermes.ctl   # drop every binding, remove s.auth and a.auth
 ```
 
 A FIFO rather than standard input: a backgrounded holder reading the terminal
@@ -573,7 +766,46 @@ for something else. It is opened `O_RDWR` so the reader survives writers coming
 and going. `rotate` replaces the session file atomically, since consumers keep
 running and may be reading it; `revoke` removes it instead, because leaving a
 working credential behind would undo what was just asked for. A later `rotate`
-republishes.
+republishes. `issue` writes its token file the same no-replace, mode-0600 way,
+and the holder removes it when the token is revoked, by `revoke-token`, by
+`revoke` or by the session ending. `revoke-token 0` treats the session token as
+`revoke` does and removes the session file.
+
+A binding belongs to the open file, not to the process: a `dup()` of a bound
+descriptor, or one a child inherited, shares it, and an `UNBIND` through any of
+them drops it for all. A second `open()` of the card starts unbound. The owner
+needs no binding; a `BIND` from the owner with its own token succeeds and
+records nothing, so `bound_fd_count` never counts it.
+
+`scripts/vm-session-isolation-test.sh` checks these boundaries in a guest with
+two cards of two outputs each:
+
+- a token binds only its own output and card;
+- a revocation or rotation on one output leaves the other output's consumers
+  and token alone;
+- revoking one consumer token ends only the waits and access of the
+  descriptors bound with it, and the others', the session token's and the
+  owner's carry on; tokens are counted per token, numbered without reuse,
+  limited to 16, and retired by `REVOKE_BINDINGS` and by the session ending;
+- forged tokens are refused, and counted in `bind_reject_count` by the output
+  they named, while malformed requests are refused with `EINVAL` and not
+  counted;
+- a reserved word or an unknown flag in any request fails with `EINVAL` and
+  hands out nothing;
+- a consumer of a session that ended reads nothing of the next one, not even
+  its last frame;
+- blocked waits of every kind end with `EACCES` when their session is revoked
+  or ends, or when the card is removed through configfs. Later calls on a
+  removed card get `ENODEV`.
+
+It also checks the controller rules above, opener credentials included. It
+asserts the two documented limits as well: a DMA-BUF acquired before a
+revocation, or before the card was removed, still reads the buffer. A stress
+phase runs every session operation from eight threads at once, issuing and
+revoking consumer tokens among them, then checks that the binding counters
+match what the threads did, that every binding is counted against exactly one
+live token, that no descriptor leaked and that no wait outlived a revocation. On a kernel built with KASAN and lockdep,
+it is the race test for the locking described above.
 
 ## Frame and scanout tracking
 
@@ -604,6 +836,16 @@ colour snapshot. Require `HERMES_KMS_CAP_FRAME_COLOR` before using the extended
 command; it shares authorization, synchronization, damage and retry semantics.
 See [hdr-capture.md](hdr-capture.md) for the complete colour contract.
 
+Both frame commands and `ACQUIRE_CURSOR` reserve file numbers while preparing
+the result. They use `drm_ioctl_kernel()` for the DRM permission and unplug
+checks so the driver can copy the reply before installing any files. No
+driver lock spans this copy. The driver then takes the file and output
+locks, checks the binding and session generations again and installs the
+files. A failed copy or a revoked grant releases the reservations and any
+hold created by that call. Only a successful delivery can establish a new
+baseline for incremental damage. Concurrent captures on the same DRM file
+can therefore require a full refresh.
+
 Current behavior:
 
 - without flags, returns the latest tracked frame metadata;
@@ -612,6 +854,16 @@ Current behavior:
   `HERMES_KMS_FRAME_REQUEST_DMABUF`;
 - sets `HERMES_KMS_FRAME_DMABUF_VALID` only after all requested plane fds were
   exported successfully;
+- returns the same DMA-BUF for a buffer object every time it is scanned out,
+  so a consumer can key its imports by the DMA-BUF's inode (`fstat`) and import
+  each of a compositor's swapchain buffers once. Planes in one buffer object
+  share its DMA-BUF. A buffer the compositor has freed, or that falls out of
+  the eight most recent, is exported anew if it returns, and turning the
+  output off or handing the session over drops them all;
+- reports the part of the framebuffer that is on screen in `crop_x/y/width/height`
+  (`HERMES_KMS_CAP_FRAME_CROP`), latched from the primary plane's source rectangle
+  in the commit that published the frame. The plane is never scaled and covers the
+  whole CRTC, so its size is always that of the active mode;
 - returns the compositor's merged, half-open damage rectangle
   (`damage_x1..y2`, flagged by `HERMES_KMS_FRAME_DAMAGE_VALID`) for a consecutive
   new sequence. Re-acquiring the same sequence returns a valid empty rectangle,
@@ -627,6 +879,25 @@ framebuffer's implicit write fence from `dma_resv`. If there is no pending
 writer, the returned fence is already signalled. The consumer must wait before
 sampling the DMA-BUF; synchronization does not replace encoder import
 validation.
+
+## Optional primary frame retention
+
+The producer fence orders the consumer after rendering. UAPI v18 also lets
+a consumer defer reuse with [bounded release](buffer-lifetime.md). The
+driver moves readers to a retiring list before publishing a new primary
+sequence. A reader of the incoming buffer therefore cannot delay its own
+presentation. Both lists and the private flip event are protected by
+`drm.event_lock`. The order is file mutex, output state mutex, event lock.
+The timer takes only the event lock for this operation. Each DRM file embeds
+one list node, detached before the file is freed.
+
+With retiring readers the driver takes a vblank reference and sends the
+event itself after DRM advances the counter. It waits one extra tick if any
+reader remains at the first tick. The commit tail waits for flip completion
+before cleaning up those planes. Ordinary events still use
+`drm_crtc_arm_vblank_event()`. With VRR the commit tail waits for flip
+completion, since the event can arrive before a fresh vblank wait starts.
+CRTC disable drains a private event before shutting off vblank.
 
 ## Low-latency frame wait
 
@@ -674,6 +945,28 @@ same atomic compositor commit. Both may advance before userspace runs, and a
 subsequent latest-state acquire may already see a newer value. Consumers retain
 the newest complete state for each stream, interpret each READY bit relative to
 its matching input sequence, and tolerate gaps.
+
+## Event notifications
+
+`WAIT_FRAME` and `WAIT_UPDATE` block a thread per output. UAPI v19 adds
+`DRM_IOCTL_HERMES_KMS_EVENTS` and `HERMES_KMS_CAP_EVENTS` so that one event
+loop can watch them all. A descriptor subscribes to the output in its scope
+with the access `WAIT_FRAME` needs, and `poll()` then reports `EPOLLPRI` while
+it has something to report. `FETCH` returns each kind of change once since the
+last fetch, computed from counters rather than queued, so there is nothing to
+overflow. Revocation and card removal cannot be coalesced away. A public
+subscription, which needs no access, sees only connection changes and stays
+off the frame wakeup path. [events.md](events.md) has the semantics, the
+alternatives that were weighed, and the locking.
+
+`DRM_IOCTL_HERMES_KMS_GET_DAMAGE` (`HERMES_KMS_CAP_DAMAGE_REGIONS`) says what
+changed between two frames. `ACQUIRE_FRAME`'s rectangle covers one step and is
+void after a gap; the driver also keeps up to 16 regions for each of the last 16
+frames and merges the ones asked for. The query names both sequences, so it
+needs no state per descriptor and does not race the next flip. The history lives
+under the output's state lock with the frame metadata, is allocated per existing
+output, and is dropped whenever the output loses its framebuffer.
+[damage.md](damage.md) has the contract and what it saves.
 
 `DRM_IOCTL_HERMES_KMS_ACQUIRE_CURSOR` returns a coherent cursor-state snapshot.
 Without request flags it is metadata-only;
@@ -734,6 +1027,46 @@ and latency telemetry, not as a stable persisted session log. The same counters
 are also readable as text at
 `/sys/kernel/debug/dri/<n>/hermes_kms_stats`.
 
+That file also has the lookups in the DMA-BUF export cache, one per exported
+plane: `export_cache_frame_hit`, `export_cache_frame_miss` and the same two for
+the cursor. A compositor that reuses its buffers misses once for each of them and
+hits from then on. Misses that keep growing during a stream mean that the
+consumer has to import a new DMA-BUF each time.
+
+## Tracepoints
+
+Counters say how often something happened. The `hermes_kms` trace events say
+when, on the same clock as the compositor's, the scheduler's and the GPU
+driver's own events, so one trace shows a frame from commit to encoder:
+
+```bash
+sudo trace-cmd record -e hermes_kms -e dma_fence -e sched_switch sleep 5
+sudo perf trace -e 'hermes_kms:*'
+```
+
+| Event | When | What it carries |
+| --- | --- | --- |
+| `frame_commit` | A frame became visible to capture, or with `fb=0` the output went dark | Sequence, framebuffer, size, format, modifier, number of damage rectangles (-1: the whole frame) |
+| `frame_acquire` | `ACQUIRE_FRAME` found a frame | Sequence, the frame's age, what was requested, hold id, result |
+| `buffer_export` | A frame or cursor plane was handed out as a DMA-BUF | Framebuffer, plane, DMA-BUF inode and size, whether it was already exported |
+| `buffer_release` | A held frame stopped being held | Sequence, hold id, and whether it was released, expired or cancelled |
+| `session_create` | An output got an owner | Session id |
+| `session_revoke` | Consumers lost their access | Whether the session ended, every binding or one token was revoked; token id, consumers affected |
+| `vblank_overrun` | The software vblank fired whole periods late | Periods missed, period length |
+| `output_hotplug` | The output connected or disconnected | State, requested mode, whether userspace got a uevent |
+| `writeback` | A [writeback](writeback.md) job ended | Framebuffer, size, format, duration, error |
+
+Every event names its output by `card`, the N of `/dev/dri/cardN`, and
+`output`, the index on that card. The process is the one tracefs prints: for
+`frame_commit` that can be a kernel worker finishing a nonblocking commit. The
+inode is the DMA-BUF's, as in the consumer's `/proc/PID/fdinfo` and in
+`/sys/kernel/debug/dma_buf/bufinfo`, which is how to follow a buffer into the
+process that imported it.
+
+Session and token ids are the counters the UAPI reports. Token values, which
+grant access, are never traced. The event names and fields are for diagnosis
+and can change between releases; they are not part of the UAPI.
+
 ## Encoder Import Preflight
 
 `tools/hermes-kms-import-check/hermes-kms-import-check` validates the next stage
@@ -770,11 +1103,18 @@ The module supports these topology and initial-state parameters:
   `HDR_OUTPUT_METADATA` and `Colorspace` connector properties, all together;
   default on when the mode range includes 640×480 at 60 Hz, load-time only
   for static cards; per-card configurable in configfs)
+- `hdr_reference_peak_nits` (default 0, states none; peak and frame-average
+  luminance in the EDID, per-card configurable in configfs and per session with
+  `SET_OUTPUT`)
+- `writeback` (default off; adds a [writeback connector](writeback.md) to each
+  output; per-card configurable in configfs)
 - `huge_gem` (experimental, default off; huge-page-backed local dumb buffers
   where the target kernel exposes `drm_gem_huge_mnt_create()`; not a validated
   NVIDIA import fix and not an allocator for imported GPU buffers)
 - `scanout_modifiers` (up to 15 extra `IN_FORMATS` layouts; linear is always
-  advertised and every modifier is accepted regardless of this list)
+  advertised. Only configfs cards support optional per-format restrictions)
+- `strict_modifiers` (default off; refuse layouts outside that list, and imports
+  that name none)
 
 Topology, initial mode/state and `non_desktop` are read-only after module load.
 `hotplug_events` remains a runtime diagnostic switch. The root-only
@@ -847,20 +1187,46 @@ UAPI v14 frame-associated HDR10 colour metadata. ABI checks cover native and
 ILP32 layouts when a multilib toolchain is available.
 
 The established end-to-end zero-copy validation is linear XRGB8888 through
-VAAPI. The NVIDIA consumer uses a CPU-copy fallback; the
-[experimental branch](https://github.com/Open-Pantheon/Hermes-KMS/tree/experimental/nvidia-zero-copy)
-adds GPU-origin/import/cache-coherence diagnostics rather than a validated
-production replacement. `huge_gem` remains an experiment.
+VAAPI. The NVIDIA consumer keeps its CPU-copy fallback. The
+[NVIDIA diagnostics](nvidia.md) cover GPU-origin scanout, pixel correctness
+and cache coherence. Live NVENC streaming still needs hardware validation.
+`huge_gem` remains an experiment.
 
 Runtime scripts cover the driver contracts in disposable VMs: configfs,
 independent modesets, concurrent Weston compositors, GNOME cursor capture,
 labwc/wlroots with pixman, HDR metadata, authorization, pacing and export stress.
-A script's presence is not a passing run on every compositor/GPU version; CI
-primarily builds and checks userspace/packaging and target kernel headers.
-Hyprland uses Aquamarine and is not certified by the labwc test.
+CI runs the ones that need no GPU or desktop (`scripts/vm-run-tests.sh`), each
+in a fresh guest of a kernel built with KASAN, UBSAN, lockdep and kmemleak, and
+fails a test whose guest kernel reported a warning, a sanitizer finding or a
+leak. The GPU and GNOME scripts still run by hand, and a script's presence is
+not a passing run on every compositor/GPU version. Hyprland uses Aquamarine and
+is not certified by the labwc test.
+
+### IGT conformance
+
+The same runner runs the DRM core and generic KMS tests of IGT
+(`scripts/vm-igt-test.sh`), which open Hermes-KMS as they would VKMS, and
+compares every subtest's result with
+[`tests/igt-expected.txt`](../tests/igt-expected.txt), recorded with IGT v2.6.
+One failure is expected: `kms_addfb_basic size-max` creates an `RGB565`
+framebuffer on every driver, and the primary plane does not offer `RGB565`
+(see [Scanout formats](#scanout-formats)). The skipped subtests need what a
+virtual display does not have: tiled buffers from i915, overlay planes, a
+writable zpos, a pipe CRC, more than one CRTC for clone modes, colour
+pipelines, NV12 scanout, or control of CPU idle states.
+
+Left out: `kms_flip`, and `kms_vblank`'s accuracy, query and wait subtests,
+measure against the vblank clock and are flaky on a loaded runner; the suspend
+subtests suspend the guest, which virtio-fs cannot resume. The fence subtests
+make their fences with sw_sync, so on a kernel built without `CONFIG_SW_SYNC`
+IGT skips them and the script leaves them out of the comparison; the CI kernel
+has it. IGT found two bugs
+when it was added: a framebuffer could claim `DRM_FORMAT_MOD_INVALID` as its
+modifier, and a commit that turned the CRTC off under its primary plane failed.
+Do not record a new failure in the baseline to make the test pass.
 
 Remaining work includes real concurrent streams/input isolation, broader GPU
 format/modifier import and HDR client/display validation, NV12/P010 scanout,
-encoder use of damage, a real writeback connector and compositor recovery beyond
+encoder use of damage and compositor recovery beyond
 owner-fd disconnect/hotplug. See [roadmap.md](roadmap.md),
 [hdr-capture.md](hdr-capture.md) and [references.md](references.md).

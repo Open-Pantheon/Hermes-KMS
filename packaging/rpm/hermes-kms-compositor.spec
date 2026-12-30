@@ -28,10 +28,10 @@ bash scripts/check-release-version.sh v%{version}
 
 %build
 # The Makefile takes CFLAGS and LDFLAGS from the environment %%build exports.
-%make_build gpu-pair
+%make_build gpu-pair aquamarine-preload
 
 %check
-make check-gpu-pair check-kwin-helper
+make check-gpu-pair check-kwin-helper check-hyprland-helper
 
 %install
 make DESTDIR=%{buildroot} install-compositor
@@ -41,6 +41,9 @@ make DESTDIR=%{buildroot} install-compositor
 %doc docs/compositors.md
 /usr/lib/hermes-kms/libhermes-kms-gpu-pair.so
 /usr/lib/hermes-kms/hermes-kms-kwin
+/usr/lib/hermes-kms/libhermes-kms-aquamarine.so
+/usr/lib/hermes-kms/hermes-kms-hyprland
+/usr/share/wayland-sessions/hyprland-hermes-kms.desktop
 %dir /usr/lib/systemd/user/plasma-kwin_wayland.service.d
 /usr/lib/systemd/user/plasma-kwin_wayland.service.d/hermes-kms.conf
 

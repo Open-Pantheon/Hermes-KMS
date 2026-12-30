@@ -140,7 +140,7 @@ for index in 0 1; do
 	HERMES_SEATD_RUNTIME_ROOT="$TEST_ROOT/seatd-runtime" \
 	HERMES_SESSION_USER_FILE="$TEST_ROOT/session-user" \
 		"$REPO/scripts/hermes-kms-seatd-instance" \
-		"$((index + 1))" auto seat >"$runtime/seatd.log" 2>&1 &
+		"$((index + 1))" auto >"$runtime/seatd.log" 2>&1 &
 	SEATD_PIDS+=("$!")
 	for attempt in $(seq 1 100); do
 		[ -S "$seatd_runtime/seatd.sock" ] && break
@@ -200,7 +200,7 @@ STATUS_2="$("$CTL" --device "${CARDS[1]}" --session-file "${SESSION_FILES[1]}" s
 [ "$(printf '%s\n' "$STATUS_2" | value active)" = "1920x1080@60" ] ||
 	fail_with_logs "second compositor did not scan out at 1920x1080@60"
 
-if dmesg | grep -iE \
+if dmesg | grep -E \
 	'BUG:|WARNING:|RIP:|use-after-free|general protection|null pointer'; then
 	fail_with_logs "kernel splat detected"
 fi

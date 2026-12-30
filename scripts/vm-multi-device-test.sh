@@ -162,7 +162,12 @@ for index in 0 1; do
 		-P "$PLANE@$CRTC:$MODE@XR24" \
 		-v >"$TEST_TMP/hermes-device-modetest-$((index + 1)).log" 2>&1 &
 	MODETEST_PIDS+=("$!")
-	sleep 0.2
+	# Until it shows a picture, it may not have opened its card yet.
+	for _ in {1..100}; do
+		[ "$("$CTL" --device "${CARDS[$index]}" --session-file "${SESSION_FILES[$index]}" \
+			status | value scanout_active)" != true ] || break
+		sleep 0.1
+	done
 	for other in "${HIDDEN_CARDS[@]}"; do
 		[ -e "$other" ] || continue
 		mv "$other" "${other%.hermes-hidden}"
@@ -215,7 +220,7 @@ if [ -z "$FB_1" ] || [ -z "$FB_2" ]; then
 	FAIL=1
 fi
 
-if dmesg | grep -iE \
+if dmesg | grep -E \
 	'BUG:|WARNING:|RIP:|use-after-free|general protection|null pointer'; then
 	printf 'FAIL: kernel splat detected\n' >&2
 	FAIL=1

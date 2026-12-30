@@ -27,7 +27,9 @@ static void usage(const char *argv0)
 		"          [--min-height N] [--width N] [--height N]\n"
 		"          [--refresh N] [--preferred-width N] [--preferred-height N]\n"
 		"          [--preferred-refresh N] [--physical-width-mm N]\n"
-		"          [--physical-height-mm N] [--hdr-reference-peak-nits N]\n"
+		"          [--physical-height-mm N] [--hdr-max-luminance N]\n"
+		"          [--hdr-max-frame-average-luminance N]\n"
+		"          [--hdr-min-luminance N, in 0.0001 cd/m2]\n"
 		"\n"
 		"Writes the generated EDID to stdout as raw bytes.\n"
 		"Defaults match the module's own defaults with hdr_enable=0.\n",
@@ -59,7 +61,7 @@ int main(int argc, char **argv)
 		.color_depth = 8,
 	};
 	bool hdr = false;
-	u32 reference_peak_nits = 0;
+	struct hermes_kms_hdr_luminance luminance = { 0 };
 	u32 serial = 1;
 	int i;
 
@@ -90,8 +92,12 @@ int main(int argc, char **argv)
 
 		if (!strcmp(arg, "--color-depth"))
 			config.color_depth = parse_u32(arg, value);
-		else if (!strcmp(arg, "--hdr-reference-peak-nits"))
-			reference_peak_nits = parse_u32(arg, value);
+		else if (!strcmp(arg, "--hdr-max-luminance"))
+			luminance.max = parse_u32(arg, value);
+		else if (!strcmp(arg, "--hdr-max-frame-average-luminance"))
+			luminance.max_frame_average = parse_u32(arg, value);
+		else if (!strcmp(arg, "--hdr-min-luminance"))
+			luminance.min = parse_u32(arg, value);
 		else if (!strcmp(arg, "--min-width"))
 			config.min_width = parse_u32(arg, value);
 		else if (!strcmp(arg, "--min-height"))
@@ -119,6 +125,10 @@ int main(int argc, char **argv)
 		}
 	}
 
+	if (!hermes_kms_hdr_luminance_valid(&luminance)) {
+		fprintf(stderr, "the driver refuses this luminance\n");
+		return EXIT_FAILURE;
+	}
 	hermes_kms_build_edid(edid, serial, &config);
 
 	/*
@@ -126,7 +136,7 @@ int main(int argc, char **argv)
 	 * half-built EDID if the append rejects the base, rather than writing
 	 * bytes a parser would then be judged against.
 	 */
-	if (hdr && !hermes_kms_append_hdr_extension(edid, reference_peak_nits)) {
+	if (hdr && !hermes_kms_append_hdr_extension(edid, &luminance)) {
 		fprintf(stderr, "refused to append the HDR extension to an invalid base\n");
 		return EXIT_FAILURE;
 	}

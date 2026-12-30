@@ -4,7 +4,8 @@
 #define HERMES_KMS_USERSPACE_SESSION_H
 
 /*
- * Small, header-only helper for the generic UAPI v11 session capability.
+ * Small, header-only helper for the generic UAPI v11 session capability, and
+ * for the per-consumer tokens of UAPI v16.
  *
  * This is deliberately application-neutral.  An output owner may transfer the
  * opaque credential over any trusted IPC channel.  The file helpers below are
@@ -226,8 +227,10 @@ out:
  * alive, so a token that may have been exposed stops granting new binds without
  * interrupting a running consumer. With @revoke_bindings set, every bound
  * descriptor also loses access at once: its next protected ioctl fails with
- * EACCES and a blocked wait is woken to the same error. Ownership, the session
- * ID and the scanout survive either way.
+ * EACCES and a blocked wait is woken to the same error, and every consumer
+ * token from hermes_session_issue_token() is retired. Rotating alone leaves
+ * consumer tokens as they are. Ownership, the session ID and the scanout
+ * survive either way.
  *
  * The caller's own blocked WAIT_FRAME, if it has one on another thread, also
  * fails with EACCES across a revocation and should be reissued.
@@ -322,6 +325,180 @@ hermes_session_bind(int fd,
 		errno = EPROTO;
 		goto out;
 	}
+	ret = 0;
+
+out:
+	saved_errno = errno;
+	hermes_session_memzero(&request, sizeof(request));
+	if (ret)
+		errno = saved_errno;
+	return ret;
+}
+
+/* Require per-consumer tokens (UAPI v16): ISSUE, QUERY and REVOKE_TOKEN. */
+static inline int hermes_session_require_consumer_tokens(int fd)
+{
+	struct drm_hermes_kms_version version = HERMES_SESSION_ZERO_INIT;
+	struct drm_hermes_kms_caps caps = HERMES_SESSION_ZERO_INIT;
+	int saved_errno;
+	int ret = -1;
+
+	if (hermes_session_require_token_uapi(fd) < 0)
+		goto out;
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_VERSION, &version) < 0 ||
+	    ioctl(fd, DRM_IOCTL_HERMES_KMS_GET_CAPS, &caps) < 0)
+		goto out;
+	if (version.uapi_version < 16 ||
+	    !(caps.flags & HERMES_KMS_CAP_CONSUMER_TOKENS)) {
+		errno = EOPNOTSUPP;
+		goto out;
+	}
+	ret = 0;
+
+out:
+	saved_errno = errno;
+	hermes_session_memzero(&version, sizeof(version));
+	hermes_session_memzero(&caps, sizeof(caps));
+	if (ret)
+		errno = saved_errno;
+	return ret;
+}
+
+/*
+ * Issue a token of its own for one consumer, so that consumer can later be
+ * revoked alone with hermes_session_revoke_token(). The credentials bind
+ * exactly like the session token's; @token_id names the token to the owner
+ * and is never 0. At most HERMES_KMS_MAX_CONSUMER_TOKENS can be live at once:
+ * past that this fails with ENOSPC until one is revoked.
+ */
+static inline int
+hermes_session_issue_token(int fd,
+			   struct hermes_session_credentials *credentials,
+			   uint64_t *token_id)
+{
+	struct drm_hermes_kms_session_access request = HERMES_SESSION_ZERO_INIT;
+	int saved_errno;
+	int ret = -1;
+
+	if (!credentials || !token_id) {
+		errno = EINVAL;
+		return -1;
+	}
+	hermes_session_forget(credentials);
+	*token_id = 0;
+	if (hermes_session_require_consumer_tokens(fd) < 0)
+		return -1;
+	request.operation = HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN;
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_SESSION_ACCESS, &request) < 0)
+		goto out;
+	if (!(request.result_flags &
+	      HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID) ||
+	    !request.session_id || !request.token_id ||
+	    (!request.token[0] && !request.token[1]) ||
+	    request.output_index == UINT32_MAX) {
+		errno = EPROTO;
+		goto out;
+	}
+
+	credentials->token[0] = request.token[0];
+	credentials->token[1] = request.token[1];
+	credentials->session_id = request.session_id;
+	credentials->output_index = request.output_index;
+	*token_id = request.token_id;
+	ret = 0;
+
+out:
+	saved_errno = errno;
+	hermes_session_memzero(&request, sizeof(request));
+	if (ret)
+		errno = saved_errno;
+	return ret;
+}
+
+/*
+ * How many descriptors are bound with @token_id; 0 names the session token.
+ * More bindings than consumers the token was given to means it was passed on.
+ * Fails with ENOENT for a token that was revoked or never issued.
+ */
+static inline int hermes_session_query_token(int fd, uint64_t token_id,
+					     uint64_t *bound_count)
+{
+	struct drm_hermes_kms_session_access request = HERMES_SESSION_ZERO_INIT;
+
+	if (!bound_count) {
+		errno = EINVAL;
+		return -1;
+	}
+	*bound_count = 0;
+	if (hermes_session_require_consumer_tokens(fd) < 0)
+		return -1;
+	request.operation = HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN;
+	request.token_id = token_id;
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_SESSION_ACCESS, &request) < 0)
+		return -1;
+	if (request.token_id != token_id) {
+		errno = EPROTO;
+		return -1;
+	}
+	*bound_count = request.bound_count;
+	return 0;
+}
+
+/*
+ * Cut off the consumers bound with @token_id and nobody else: their protected
+ * ioctls fail with EACCES from now on and their blocked waits end with it,
+ * while every other binding, the session and the scanout carry on. A consumer
+ * token is retired; @dropped, if given, says how many bindings went with it.
+ *
+ * token_id 0 is the session token, which is replaced instead: pass
+ * @session_credentials to receive the new one (required for token_id 0,
+ * ignored otherwise), and republish it only to consumers that should keep
+ * access. As with hermes_session_refresh_owner_token(), a DMA-BUF fd a
+ * consumer already received stays usable until it closes it.
+ */
+static inline int
+hermes_session_revoke_token(int fd, uint64_t token_id, uint64_t *dropped,
+			    struct hermes_session_credentials *session_credentials)
+{
+	struct drm_hermes_kms_session_access request = HERMES_SESSION_ZERO_INIT;
+	int saved_errno;
+	int ret = -1;
+
+	if (dropped)
+		*dropped = 0;
+	if (!token_id && !session_credentials) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (!token_id)
+		hermes_session_forget(session_credentials);
+	if (hermes_session_require_consumer_tokens(fd) < 0)
+		return -1;
+	request.operation = HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN;
+	request.token_id = token_id;
+	if (ioctl(fd, DRM_IOCTL_HERMES_KMS_SESSION_ACCESS, &request) < 0)
+		goto out;
+	if (!(request.result_flags &
+	      HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED) ||
+	    request.token_id != token_id) {
+		errno = EPROTO;
+		goto out;
+	}
+	if (!token_id) {
+		if (!(request.result_flags &
+		      HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID) ||
+		    !request.session_id ||
+		    (!request.token[0] && !request.token[1])) {
+			errno = EPROTO;
+			goto out;
+		}
+		session_credentials->token[0] = request.token[0];
+		session_credentials->token[1] = request.token[1];
+		session_credentials->session_id = request.session_id;
+		session_credentials->output_index = request.output_index;
+	}
+	if (dropped)
+		*dropped = request.bound_count;
 	ret = 0;
 
 out:

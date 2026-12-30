@@ -28,7 +28,7 @@
 	_Static_assert((unsigned long)(name) == (value), \
 		       "unexpected encoded ioctl value: " #name)
 
-_Static_assert(HERMES_KMS_UAPI_VERSION == 15,
+_Static_assert(HERMES_KMS_UAPI_VERSION == 20,
 	       "update the ABI test when intentionally changing the UAPI");
 
 /*
@@ -78,10 +78,38 @@ _Static_assert(HERMES_KMS_SESSION_ACCESS_BIND == 2,
 	       "BIND operation moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_UNBIND == 3,
 	       "UNBIND operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_ROTATE_TOKEN == 4,
+	       "ROTATE_TOKEN operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS == 5,
+	       "REVOKE_BINDINGS operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN == 6,
+	       "ISSUE_TOKEN operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_QUERY_TOKEN == 7,
+	       "QUERY_TOKEN operation moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN == 8,
+	       "REVOKE_TOKEN operation moved");
+_Static_assert(HERMES_KMS_MAX_CONSUMER_TOKENS == 16,
+	       "consumer token limit changed");
+_Static_assert(HERMES_KMS_CAP_SESSION_LIFECYCLE == (1ULL << 17),
+	       "session-lifecycle capability bit moved");
+_Static_assert(HERMES_KMS_CAP_CONSUMER_TOKENS == (1ULL << 20),
+	       "consumer-tokens capability bit moved");
+_Static_assert(HERMES_KMS_CAP_REFRESH_MILLIHZ == (1ULL << 21),
+	       "millihertz capability bit moved");
+_Static_assert(HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ == (1U << 1),
+	       "millihertz request bit moved");
+_Static_assert(HERMES_KMS_CAP_HDR_LUMINANCE == (1ULL << 27),
+	       "HDR luminance capability bit moved");
+_Static_assert(HERMES_KMS_SET_OUTPUT_HDR_LUMINANCE == (1U << 2),
+	       "HDR luminance request bit moved");
+_Static_assert(HERMES_KMS_SET_OUTPUT_RESULT_HDR_LUMINANCE == (1U << 3),
+	       "HDR luminance result bit moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_BOUND == (1U << 0),
 	       "BOUND result bit moved");
 _Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_TOKEN_VALID == (1U << 1),
 	       "TOKEN_VALID result bit moved");
+_Static_assert(HERMES_KMS_SESSION_ACCESS_RESULT_REVOKED == (1U << 2),
+	       "REVOKED result bit moved");
 
 ASSERT_SIZE(struct drm_hermes_kms_version, 48);
 ASSERT_OFFSET(struct drm_hermes_kms_version, driver_name, 16);
@@ -99,7 +127,10 @@ ASSERT_OFFSET(struct drm_hermes_kms_status, framebuffer_modifier, 136);
 ASSERT_OFFSET(struct drm_hermes_kms_status, session_id, 144);
 ASSERT_OFFSET(struct drm_hermes_kms_status, owner_pid, 152);
 ASSERT_OFFSET(struct drm_hermes_kms_status, bound_fd_count, 160);
-ASSERT_OFFSET(struct drm_hermes_kms_status, reserved, 168);
+ASSERT_OFFSET(struct drm_hermes_kms_status, requested_refresh_millihz, 168);
+ASSERT_OFFSET(struct drm_hermes_kms_status, active_refresh_millihz, 172);
+ASSERT_OFFSET(struct drm_hermes_kms_status, framebuffer_exporter, 176);
+ASSERT_OFFSET(struct drm_hermes_kms_status, reserved, 192);
 
 ASSERT_SIZE(struct drm_hermes_kms_identity, 144);
 ASSERT_OFFSET(struct drm_hermes_kms_identity, connector_id, 96);
@@ -112,8 +143,12 @@ ASSERT_SIZE(struct drm_hermes_kms_select_output, 80);
 ASSERT_OFFSET(struct drm_hermes_kms_select_output, output_name, 16);
 ASSERT_OFFSET(struct drm_hermes_kms_select_output, reserved, 48);
 
-ASSERT_SIZE(struct drm_hermes_kms_set_output, 32);
+ASSERT_SIZE(struct drm_hermes_kms_set_output, 48);
 ASSERT_OFFSET(struct drm_hermes_kms_set_output, session_id, 24);
+ASSERT_OFFSET(struct drm_hermes_kms_set_output, hdr_max_luminance, 32);
+ASSERT_OFFSET(struct drm_hermes_kms_set_output, hdr_max_frame_average_luminance, 36);
+ASSERT_OFFSET(struct drm_hermes_kms_set_output, hdr_min_luminance, 40);
+ASSERT_OFFSET(struct drm_hermes_kms_set_output, reserved, 44);
 
 ASSERT_SIZE(struct drm_hermes_kms_acquire_frame, 176);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, framebuffer_id, 32);
@@ -122,7 +157,15 @@ ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, offset, 68);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, dma_buf_fd, 84);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, sync_file_fd, 100);
 ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, damage_x1, 108);
-ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, reserved, 128);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, hold_id, 128);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, exporter, 136);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, crop_x, 152);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, crop_height, 164);
+ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame, reserved, 168);
+_Static_assert(HERMES_KMS_CAP_FRAME_ORIGIN == (1ULL << 25) &&
+	       HERMES_KMS_FRAME_IMPORTED == (1ULL << 9) &&
+	       HERMES_KMS_STATUS_FRAMEBUFFER_IMPORTED == (1ULL << 7) &&
+	       HERMES_KMS_EXPORTER_NAME_LEN == 16, "frame origin ABI");
 
 ASSERT_SIZE(struct drm_hermes_kms_wait_frame, 96);
 ASSERT_OFFSET(struct drm_hermes_kms_wait_frame, timeout_ms, 40);
@@ -160,14 +203,23 @@ ASSERT_OFFSET(struct drm_hermes_kms_metrics, unbind_count, 216);
 ASSERT_OFFSET(struct drm_hermes_kms_metrics, binding_revoke_count, 224);
 ASSERT_OFFSET(struct drm_hermes_kms_metrics,
 	      cross_session_buffer_export_count, 232);
-ASSERT_OFFSET(struct drm_hermes_kms_metrics, reserved, 240);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, consumer_token_issue_count, 240);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, consumer_token_revoke_count, 248);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, active_frame_holds, 256);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, deferred_flip_count, 264);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, expired_hold_count, 272);
+ASSERT_OFFSET(struct drm_hermes_kms_metrics, reserved, 280);
 
 ASSERT_SIZE(struct drm_hermes_kms_session_access, 72);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, token, 0);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, session_id, 16);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, operation, 24);
 ASSERT_OFFSET(struct drm_hermes_kms_session_access, output_index, 28);
-ASSERT_OFFSET(struct drm_hermes_kms_session_access, reserved, 40);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, flags, 32);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, result_flags, 36);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, token_id, 40);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, bound_count, 48);
+ASSERT_OFFSET(struct drm_hermes_kms_session_access, reserved, 56);
 
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_GET_VERSION,
 	     DRM_HERMES_KMS_GET_VERSION, _IOC_READ, 48, 0x80306440UL);
@@ -176,8 +228,8 @@ ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_GET_CAPS,
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_GET_STATUS,
 	     DRM_HERMES_KMS_GET_STATUS, _IOC_READ, 208, 0x80d06442UL);
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_SET_OUTPUT,
-	     DRM_HERMES_KMS_SET_OUTPUT, _IOC_READ | _IOC_WRITE, 32,
-	     0xc0206443UL);
+	     DRM_HERMES_KMS_SET_OUTPUT, _IOC_READ | _IOC_WRITE, 48,
+	     0xc0306443UL);
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME,
 	     DRM_HERMES_KMS_ACQUIRE_FRAME, _IOC_READ | _IOC_WRITE, 176,
 	     0xc0b06444UL);
@@ -209,6 +261,63 @@ ASSERT_OFFSET(struct drm_hermes_kms_acquire_frame2, color, 176);
 ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_ACQUIRE_FRAME2,
              DRM_HERMES_KMS_ACQUIRE_FRAME2, _IOC_READ | _IOC_WRITE, 224,
              0xc0e0644cUL);
+
+_Static_assert(HERMES_KMS_CAP_RELEASE_FRAME == (1ULL << 22), "release capability moved");
+_Static_assert(HERMES_KMS_FRAME_REQUEST_HOLD == (1ULL << 7), "hold request moved");
+_Static_assert(HERMES_KMS_FRAME_HELD == (1ULL << 8), "held flag moved");
+_Static_assert(HERMES_KMS_RELEASE_FRAME_EXPIRED == 1, "expiry flag moved");
+ASSERT_SIZE(struct drm_hermes_kms_release_frame, 32);
+ASSERT_OFFSET(struct drm_hermes_kms_release_frame, hold_id, 8);
+ASSERT_OFFSET(struct drm_hermes_kms_release_frame, result_flags, 20);
+ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_RELEASE_FRAME,
+	     DRM_HERMES_KMS_RELEASE_FRAME, _IOC_READ | _IOC_WRITE, 32,
+	     0xc020644dUL);
+
+_Static_assert(HERMES_KMS_CAP_EVENTS == (1ULL << 23), "events capability moved");
+_Static_assert(HERMES_KMS_EVENTS_SUBSCRIBE == 1 && HERMES_KMS_EVENTS_FETCH == 2 &&
+	       HERMES_KMS_EVENTS_UNSUBSCRIBE == 3, "events operations moved");
+_Static_assert(HERMES_KMS_EVENTS_PUBLIC == 1, "public subscription flag moved");
+_Static_assert(HERMES_KMS_EVENT_FRAME_READY == (1ULL << 0) &&
+	       HERMES_KMS_EVENT_CURSOR_UPDATED == (1ULL << 1) &&
+	       HERMES_KMS_EVENT_OUTPUT_CONNECTED == (1ULL << 2) &&
+	       HERMES_KMS_EVENT_OUTPUT_DISCONNECTED == (1ULL << 3) &&
+	       HERMES_KMS_EVENT_MODE_CHANGED == (1ULL << 4) &&
+	       HERMES_KMS_EVENT_COLOR_CHANGED == (1ULL << 5) &&
+	       HERMES_KMS_EVENT_SESSION_REVOKED == (1ULL << 6) &&
+	       HERMES_KMS_EVENT_DEVICE_REMOVED == (1ULL << 7) &&
+	       HERMES_KMS_EVENT_ALL == 0xff, "event bits moved");
+ASSERT_SIZE(struct drm_hermes_kms_events, 112);
+ASSERT_OFFSET(struct drm_hermes_kms_events, flags, 4);
+ASSERT_OFFSET(struct drm_hermes_kms_events, mask, 8);
+ASSERT_OFFSET(struct drm_hermes_kms_events, events, 16);
+ASSERT_OFFSET(struct drm_hermes_kms_events, after_frame_sequence, 24);
+ASSERT_OFFSET(struct drm_hermes_kms_events, after_cursor_sequence, 32);
+ASSERT_OFFSET(struct drm_hermes_kms_events, frame_sequence, 40);
+ASSERT_OFFSET(struct drm_hermes_kms_events, cursor_sequence, 48);
+ASSERT_OFFSET(struct drm_hermes_kms_events, session_id, 56);
+ASSERT_OFFSET(struct drm_hermes_kms_events, status_flags, 64);
+ASSERT_OFFSET(struct drm_hermes_kms_events, output_index, 72);
+ASSERT_OFFSET(struct drm_hermes_kms_events, reserved0, 76);
+ASSERT_OFFSET(struct drm_hermes_kms_events, reserved, 80);
+ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_EVENTS,
+	     DRM_HERMES_KMS_EVENTS, _IOC_READ | _IOC_WRITE, 112,
+	     0xc070644eUL);
+
+_Static_assert(HERMES_KMS_CAP_DAMAGE_REGIONS == (1ULL << 24),
+	       "damage-regions capability moved");
+_Static_assert(HERMES_KMS_MAX_DAMAGE_RECTS == 16 && HERMES_KMS_DAMAGE_FRAMES == 16,
+	       "damage limits changed");
+_Static_assert(HERMES_KMS_DAMAGE_VALID == 1, "damage-valid flag moved");
+ASSERT_SIZE(struct drm_hermes_kms_damage_rect, 16);
+ASSERT_SIZE(struct drm_hermes_kms_get_damage, 312);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, sequence, 8);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, flags, 16);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, rect_count, 20);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, rects, 24);
+ASSERT_OFFSET(struct drm_hermes_kms_get_damage, reserved, 280);
+ASSERT_IOCTL(DRM_IOCTL_HERMES_KMS_GET_DAMAGE,
+	     DRM_HERMES_KMS_GET_DAMAGE, _IOC_READ | _IOC_WRITE, 312,
+	     0xc138644fUL);
 
 int main(void)
 {

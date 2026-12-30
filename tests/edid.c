@@ -360,7 +360,7 @@ static void check_base_with_extension(const struct hermes_kms_edid_config *confi
 	      "%s: single-block base must have extension count 0", what);
 	pre_append_checksum = edid[HERMES_KMS_EDID_CHECKSUM_OFFSET];
 
-	appended = hermes_kms_append_hdr_extension(edid, 0);
+	appended = hermes_kms_append_hdr_extension(edid, NULL);
 	CHECK(appended, "%s: appending the extension to a valid base must succeed",
 	      what);
 
@@ -462,7 +462,7 @@ static void check_invalid_base_refused(const struct hermes_kms_edid_config *conf
 	CHECK((checksum & 0xff) != 0,
 	      "%s: corrupted base must not sum to zero", what);
 
-	appended = hermes_kms_append_hdr_extension(edid, 0);
+	appended = hermes_kms_append_hdr_extension(edid, NULL);
 	CHECK(!appended,
 	      "%s: appending to an invalid base must fail", what);
 
@@ -646,7 +646,7 @@ static void check_profile_preferred_timing(void)
 	height = dtd[5] | ((u32)(dtd[7] & 0xf0) << 4);
 	CHECK(width == 1280 && height == 720,
 	      "configured DTD is %ux%u, expected 1280x720", width, height);
-	CHECK(hermes_kms_append_hdr_extension(edid, 0),
+	CHECK(hermes_kms_append_hdr_extension(edid, NULL),
 	      "configured 720p EDID must accept the HDR extension");
 	CHECK(edid[HERMES_KMS_EDID_SIZE + 4] == 0x41 &&
 	      edid[HERMES_KMS_EDID_SIZE + 5] == 0x01 &&
@@ -665,39 +665,114 @@ static void check_profile_preferred_timing(void)
 	      "fallback DTD %ux%u exceeds a 1280x720 profile", width, height);
 }
 
-static void check_hdr_reference_peak(void)
+/* The codes against the formulas in CTA-861.3, over all that the driver takes. */
+static void check_luminance_codes(void)
+{
+	const double step = 1.0218971486541166; /* 2^(1/32) */
+	const double noise = 1e-6;
+	double stated[246];
+	unsigned int i;
+	u32 nits, min;
+
+	stated[0] = 50;
+	for (i = 1; i < 246; i++)
+		stated[i] = stated[i - 1] * step;
+
+	for (nits = HERMES_KMS_HDR_MIN_AVERAGE; nits <= HERMES_KMS_HDR_MAX_PEAK; nits++) {
+		u64 q24;
+		u8 code = hermes_kms_edid_luminance_code(nits, &q24);
+
+		if (code < 1 || code > 244 || stated[code] > nits * (1 + noise) ||
+		    stated[code + 1] < nits * (1 - noise) ||
+		    q24 / 16777216.0 > stated[code] * (1 + noise) ||
+		    q24 / 16777216.0 < stated[code] * (1 - noise)) {
+			CHECK(false, "%u cd/m2 became code %u", nits, code);
+			break;
+		}
+	}
+	for (nits = HERMES_KMS_HDR_MIN_PEAK; nits <= HERMES_KMS_HDR_MAX_PEAK; nits += 99)
+		for (min = 1; min <= nits * 100; min += 1 + min / 8) {
+			u64 q24;
+			u8 code;
+			double wanted = min / 10000.0;
+			double least;
+
+			hermes_kms_edid_luminance_code(nits, &q24);
+			code = hermes_kms_edid_min_luminance_code(min, q24);
+			least = q24 / 16777216.0 / 100 / 255 / 255;
+			if (!code || (code < 255 && least * code * code < wanted * (1 - noise)) ||
+			    (code > 1 &&
+			     least * (code - 1) * (code - 1) >= wanted * (1 + noise))) {
+				CHECK(false, "minimum %u with peak %u became code %u", min,
+				      nits, code);
+				return;
+			}
+		}
+}
+
+static void check_hdr_luminance(void)
 {
 	static const struct hermes_kms_edid_config config = {
 		.max_width = 7680,
 		.max_height = 4320,
 		.max_refresh_hz = 120,
 	};
-	u8 edid[2 * HERMES_KMS_EDID_SIZE];
+	static const struct {
+		struct hermes_kms_hdr_luminance luminance;
+		bool valid;
+		unsigned int count;
+		u8 codes[3];
+	} cases[] = {
+		{ { 0, 0, 0 }, true, 0, { 0 } },
+		{ { 1000, 1000, 0 }, true, 2, { 138, 138 } },
+		{ { 1405, 0, 0 }, true, 1, { 153 } },
+		{ { 1406, 0, 0 }, true, 1, { 154 } },
+		{ { 1000, 500, 5 }, true, 3, { 138, 106, 2 } },
+		{ { 1000, 0, 5 }, true, 3, { 138, 0, 2 } },
+		{ { 100, 52, 10000 }, true, 3, { 32, 1, 255 } },
+		{ { 10000, 10000, 1000000 }, true, 3, { 244, 244, 255 } },
+		{ { 99, 0, 0 }, false, 0, { 0 } },
+		{ { 10001, 0, 0 }, false, 0, { 0 } },
+		{ { 1000, 51, 0 }, false, 0, { 0 } },
+		{ { 1000, 1001, 0 }, false, 0, { 0 } },
+		{ { 1000, 0, 100001 }, false, 0, { 0 } },
+		{ { 0, 500, 0 }, false, 0, { 0 } },
+		{ { 0, 0, 5 }, false, 0, { 0 } },
+	};
+	u8 plain[2 * HERMES_KMS_EDID_SIZE], edid[2 * HERMES_KMS_EDID_SIZE];
 	const u8 *cta = edid + HERMES_KMS_EDID_SIZE;
-	unsigned int checksum = 0;
-	unsigned int i;
-
-	CHECK(hermes_kms_edid_hdr_peak_code(99) == 0, "reject peaks below 100 nits");
-	CHECK(hermes_kms_edid_hdr_peak_code(100) == 32, "100 nits uses CTA code 32");
-	CHECK(hermes_kms_edid_hdr_peak_code(400) == 96, "400 nits uses CTA code 96");
-	CHECK(hermes_kms_edid_hdr_peak_code(1405) == 153,
-	      "code 154 is just above 1405 nits");
-	CHECK(hermes_kms_edid_hdr_peak_code(1406) == 154,
-	      "1406 nits can advertise CTA code 154");
-	CHECK(hermes_kms_edid_hdr_peak_code(10000) == 244,
-	      "ceiling must stay within the PQ range");
-	CHECK(hermes_kms_edid_hdr_peak_code(10001) == 0, "reject peaks above 10000 nits");
+	unsigned int i, j;
 
 	hermes_kms_build_edid(edid, 1, &config);
-	CHECK(hermes_kms_append_hdr_extension(edid, 1000), "append HDR EDID");
-	check_structure(edid, "reference peak EDID");
-	CHECK(cta[10] == 0xe5 && cta[11] == 6 && cta[14] == 138 && cta[15] == 138,
-	      "1000 nits must write CTA code 138 for peak and frame-average luminance");
-	CHECK(cta[16] == 0xe3 && cta[17] == 5 && cta[2] == 20,
-	      "luminance fields must shift the Colorimetry block and DTD offset");
-	for (i = 0; i < HERMES_KMS_EDID_SIZE; i++)
-		checksum += cta[i];
-	CHECK((checksum & 0xff) == 0, "HDR luminance extension checksum");
+	CHECK(hermes_kms_append_hdr_extension(edid, NULL), "append HDR EDID");
+	memcpy(plain, edid, sizeof(plain));
+
+	/* All in one buffer: an output's EDID changes while it is connected. */
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		const unsigned int count = cases[i].count;
+		unsigned int checksum = 0;
+
+		CHECK(hermes_kms_hdr_luminance_valid(&cases[i].luminance) == cases[i].valid,
+		      "luminance %u is %svalid", i, cases[i].valid ? "" : "in");
+		if (!cases[i].valid)
+			continue;
+		CHECK(hermes_kms_append_hdr_extension(edid, &cases[i].luminance),
+		      "luminance %u goes into an EDID with an extension", i);
+		check_structure(edid, "HDR luminance EDID");
+		CHECK(!memcmp(edid, plain, HERMES_KMS_EDID_SIZE),
+		      "luminance %u leaves the base block alone", i);
+		CHECK(cta[10] == (0xe0 | (3 + count)) && cta[11] == 6 &&
+		      !memcmp(&cta[14], cases[i].codes, count),
+		      "luminance %u has the wrong codes", i);
+		CHECK(cta[14 + count] == 0xe3 && cta[15 + count] == 5 && cta[2] == 18 + count,
+		      "luminance %u must shift the Colorimetry block and DTD offset", i);
+		for (j = 0; j < HERMES_KMS_EDID_SIZE; j++)
+			checksum += cta[j];
+		CHECK((checksum & 0xff) == 0, "luminance %u extension checksum", i);
+	}
+
+	hermes_kms_append_hdr_extension(edid, NULL);
+	CHECK(!memcmp(edid, plain, sizeof(edid)), "the luminance can be taken out again");
 }
 
 int main(void)
@@ -727,7 +802,8 @@ int main(void)
 	check_physical_size();
 	check_profile_preferred_timing();
 	check_color_depth();
-	check_hdr_reference_peak();
+	check_luminance_codes();
+	check_hdr_luminance();
 	check_project_identity();
 
 	{

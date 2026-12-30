@@ -8,3 +8,10 @@
 # A session card's primary node remains root-only and is reached through its
 # private seat broker. An unknown UID remains denied by the ACL helper.
 ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", DEVPATH=="*/platform/hermes-kms*/drm/renderD*", ATTRS{hermes_kms_access_uid}=="?*", OWNER="root", GROUP="root", MODE="0600", TAG-="uaccess"
+
+# In systemd 255 (Ubuntu 24.04), a udev worker's first event can still match a
+# tag that an earlier rule took back. 73-seat-late.rules then runs the uaccess
+# builtin on private nodes as well, after the 72- rule's helper: the consumer
+# lost its grant, and the user at seat0 got a read-write one. Start the list
+# over with the helper alone. 95- adds the builtin again for host cards.
+ACTION=="add|change", SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", DEVPATH=="*/platform/hermes-kms*/drm/renderD*", RUN="/usr/lib/hermes-kms/hermes-kms-render-acl %p"

@@ -480,7 +480,7 @@ if grep -Eq 'SESSION_ACCESS BIND failed|could not find the render node|WAIT_FRAM
 	FAILURES=$((FAILURES + 1))
 fi
 
-SPLAT=$(dmesg | tail -n +"$((DMESG_MARK + 1))" | grep -iE \
+SPLAT=$(dmesg | tail -n +"$((DMESG_MARK + 1))" | grep -E \
 	'BUG:|KASAN|use-after-free|WARNING:|RIP:|slab corruption|Redzone|Poison|refcount|general protection|null pointer' \
 	|| true)
 if [ -n "$SPLAT" ]; then

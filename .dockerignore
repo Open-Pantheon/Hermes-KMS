@@ -1,26 +1,28 @@
-# Keep Docker's build context identical to the Podman/Buildah allow-list.
+# Bazzite build inputs. Keep .containerignore and .dockerignore identical.
 **
 !Makefile
-!include/
-!include/**
-!kernel/
-!kernel/**
-!packaging/
-!packaging/modprobe.d/
+!include/uapi/drm/hermes_kms_drm.h
+!kernel/hermes-kms/Makefile
+!kernel/hermes-kms/*.c
+!kernel/hermes-kms/*.h
+kernel/hermes-kms/*.mod.c
 !packaging/modprobe.d/hermes-kms.conf
-!packaging/modules-load.d/
 !packaging/modules-load.d/hermes-kms.conf
-!packaging/polkit/
 !packaging/polkit/io.github.mroz59.hermes-kms.policy
-!packaging/systemd/
+!packaging/systemd/hermes-kms-displays.service
 !packaging/systemd/hermes-kms-seatd@.service
-!udev/
-!udev/72-hermes-kms-session-seats.rules
-!udev/92-hermes-kms-access.rules
-!scripts/
+!scripts/hermes-kms-display
+!scripts/hermes-kms-rebind
+!scripts/hermes-kms-render-acl
 !scripts/hermes-kms-seatd-instance
 !scripts/hermes-kms-setup
+!scripts/hermes-kms-unload
+!udev/72-hermes-kms-render-access.rules
+!udev/72-hermes-kms-session-seats.rules
+!udev/92-hermes-kms-access.rules
+!udev/95-hermes-kms-host-access.rules
 
+# Keep signing material outside the build context.
 **/*.key
 **/*.pem
 **/*.priv

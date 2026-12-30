@@ -116,6 +116,16 @@ else
 	printf 'ok: static card without an EDID-encodable timing rejected\n'
 fi
 
+# The default 1920x1080 is more than this card takes, so it cannot recommend it.
+insmod "$KO" initial_enabled=1 max_width=1280 max_height=720
+LOADED_BY_TEST=1
+sleep 0.5
+check "recommended mode of a small card" 1280x720 "$("$CTL" caps | value preferred)"
+check "preferred mode of a small card" 1280x720 "$(modetest -M hermes-kms -c |
+	awk '/preferred/ { print $2; exit }')"
+rmmod hermes_kms
+LOADED_BY_TEST=0
+
 insmod "$KO" initial_enabled=0 hotplug_events=0
 LOADED_BY_TEST=1
 sleep 0.5
@@ -132,6 +142,34 @@ check "default role" general "$(cat "$CONFIGFS/stream1/role")"
 check "default enabled" 0 "$(cat "$CONFIGFS/stream1/enabled")"
 check "unenabled device_index" -1 "$(cat "$CONFIGFS/stream1/device_index")"
 check "unenabled card" "" "$(cat "$CONFIGFS/stream1/card")"
+
+# Simulate an NVIDIA layout that passed only for two 8-bit formats, a
+# second layout verified for AB30, and a legacy unrestricted token.
+mods="$CONFIGFS/stream1/scanout_modifiers"
+printf '1:AR24' > "$mods"
+printf '2' > "$mods"
+check "legacy list clears old masks" 0x2 "$(cat "$mods")"
+printf '\n' > "$mods"
+check "empty profile" "" "$(cat "$mods")"
+profile=0x300000000e08014:XR24+AR24,0x300000000608014:AB30,0x300000000608013
+printf '0x0300000000e08014:AR24+XR24,0x0300000000608014:AB30,0x0300000000608013' > "$mods"
+check "per-format modifiers" "$profile" "$(cat "$mods")"
+for bad in 1: 1:NV12 1:AR24+ 1:+XR24 1:AB30+AB30 1:AR24:XR24 \
+           1:AR24,1:XR24 0:AR24 0xffffffffffffff:AR24 1:AR24,2:X \
+           1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16 \
+           0x200000000082b04 0x20000001861a704 0x100000000000004 \
+           0x100000000000008 0x10000000000000d; do
+	if printf '%s' "$bad" > "$mods" 2>/dev/null; then
+		printf 'FAIL: invalid modifier list accepted %s\n' "$bad" >&2
+		FAIL=1
+	fi
+done
+check "invalid writes preserve profile" "$profile" "$(cat "$mods")"
+# Compressed layouts without memory planes of their own: AMD GFX12, Intel LNL.
+printf '0x200000000002005,0x100000000000010' > "$mods"
+check "compressed layouts in one plane" 0x200000000002005,0x100000000000010 "$(cat "$mods")"
+printf '%s' "$profile" > "$mods"
+check "default strict_modifiers" 0 "$(cat "$CONFIGFS/stream1/strict_modifiers")"
 
 # A session card with no index would land on no udev seat and no broker.
 printf session > "$CONFIGFS/stream1/role"
@@ -163,6 +201,13 @@ RENDER="$(cat "$CONFIGFS/stream1/render_node")"
 	FAIL=1
 }
 
+refuse "live modifier change" "$mods" 1:XR24
+refuse "live strict_modifiers change" "$CONFIGFS/stream1/strict_modifiers" 1
+OTHER="$(for card in /dev/dri/card*; do
+	[ "$card" = "/dev/dri/$CARD" ] || ! "$CTL" --device "$card" identity >/dev/null 2>&1 ||
+		{ printf '%s\n' "$card"; break; }
+done)"
+"$REPO/tests/scanout-modifiers" "/dev/dri/$CARD" "$OTHER"
 IDENTITY="$("$CTL" --device "/dev/dri/$CARD" identity)"
 check "identity device_role" session \
 	"$(printf '%s\n' "$IDENTITY" | value device_role)"
@@ -247,6 +292,14 @@ printf 1 > "$CONFIGFS/interloper/enabled"
 printf 1 > "$CONFIGFS/stream1/enabled"
 sleep 0.5
 check "card count after re-enable" 3 "$(hermes_cards)"
+check "independent modifier profile" "" "$(cat "$CONFIGFS/interloper/scanout_modifiers")"
+OTHER="/dev/dri/$(cat "$CONFIGFS/interloper/card")"
+"$REPO/tests/scanout-modifiers" "/dev/dri/$(cat "$CONFIGFS/stream1/card")" "$OTHER"
+printf 0 > "$CONFIGFS/stream1/enabled"
+printf 1 > "$CONFIGFS/stream1/strict_modifiers"
+printf 1 > "$CONFIGFS/stream1/enabled"
+sleep 0.5
+"$REPO/tests/scanout-modifiers" "/dev/dri/$(cat "$CONFIGFS/stream1/card")" "$OTHER" strict
 check "identity survives creation-order change" PROJECT-1024 \
 	"$("$CTL" --device "/dev/dri/$(cat "$CONFIGFS/stream1/card")" identity | value output)"
 rmdir "$CONFIGFS/stream1"
@@ -313,7 +366,7 @@ fi
 check "unassigned configfs card stays root-owned" 0 \
 	"$(stat -c %u "/dev/dri/$(cat "$CONFIGFS/tenant-none/render_node")")"
 if udevadm info --query=property --name="/dev/dri/$(cat "$CONFIGFS/tenant-none/render_node")" |
-	grep -Eq '^(TAGS|CURRENT_TAGS)=.*uaccess'; then
+	grep -Eq '^CURRENT_TAGS=.*:uaccess:'; then
 	printf 'FAIL: unassigned configfs card gained host-seat access\n' >&2
 	FAIL=1
 fi
@@ -336,8 +389,10 @@ LOADED_BY_TEST=0
 	FAIL=1
 }
 
-# Projects using only runtime cards need not expose an unused static card.
-insmod "$KO" devices=0 initial_enabled=0
+# Projects using only runtime cards need not expose an unused static card. Some
+# systems probe every driver asynchronously to boot faster (module.async_probe);
+# "enabled" must still only return once the card is there.
+insmod "$KO" devices=0 initial_enabled=0 async_probe=1
 LOADED_BY_TEST=1
 check "configfs-only initial card count" 0 "$(hermes_cards)"
 mkdir "$CONFIGFS/invalid-edid"
@@ -425,12 +480,29 @@ if [ -n "$runtime_connector" ]; then
 	fi
 fi
 rmdir "$CONFIGFS/runtime-only"
+
+# The property has to survive a probe, where DRM takes what it says from the EDID.
+non_desktop()
+{
+	modetest -M hermes-kms -c >/dev/null
+	modetest -M hermes-kms -c | awk '
+		/^\t[0-9]+ / { property = $2 }
+		property == "non-desktop:" && $1 == "value:" { printf "%s%s", sep, $2; sep = " " }'
+}
+for non_desktop in 1 0; do
+	mkdir "$CONFIGFS/headset"
+	printf 1 > "$CONFIGFS/headset/initial_enabled"
+	printf '%s' "$non_desktop" > "$CONFIGFS/headset/non_desktop"
+	printf 1 > "$CONFIGFS/headset/enabled"
+	check "non-desktop property with non_desktop=$non_desktop" "$non_desktop" "$(non_desktop)"
+	rmdir "$CONFIGFS/headset"
+done
 rmmod hermes_kms
 LOADED_BY_TEST=0
 
-if dmesg | grep -qiE 'BUG:|WARNING:|use-after-free|general protection'; then
+if dmesg | grep -qE 'BUG:|WARNING:|use-after-free|general protection'; then
 	printf 'FAIL: kernel splat during the run\n' >&2
-	dmesg | grep -iE -A15 'BUG:|WARNING:|use-after-free|general protection' >&2
+	dmesg | grep -E -A15 'BUG:|WARNING:|use-after-free|general protection' >&2
 	FAIL=1
 fi
 

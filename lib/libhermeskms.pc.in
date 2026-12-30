@@ -1,0 +1,9 @@
+prefix=@PREFIX@
+libdir=@LIBDIR@
+includedir=@INCLUDEDIR@
+
+Name: libhermeskms
+Description: Frame capture from Hermes-KMS virtual outputs
+Version: @VERSION@
+Libs: -L${libdir} -lhermeskms
+Cflags: -I${includedir}

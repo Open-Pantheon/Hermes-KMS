@@ -8,7 +8,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ## Versioning
 
 The canonical version lives in the driver source as three defines in
-[`kernel/hermes-kms/hermes_kms.c`](kernel/hermes-kms/hermes_kms.c):
+[`kernel/hermes-kms/hermes_kms_drv.h`](kernel/hermes-kms/hermes_kms_drv.h):
 
 ```c
 #define HERMES_KMS_DRIVER_MAJOR 0
@@ -27,8 +27,302 @@ subject to change between minor releases.
 
 ## [Unreleased]
 
+### Added
+- Cards and their render nodes offer DRM timeline syncobjs, for
+  [explicit sync](docs/driver-design.md#explicit-sync). wlroots compositors offer
+  it to clients only if every card they drive has them, so one Hermes-KMS card
+  took it from the whole session, other monitors included. Seen with labwc
+  0.20.3 in a VM. Hyprland's Aquamarine asks for them before it uses fences for
+  its own commits.
+- `ACQUIRE_FRAME` and `ACQUIRE_FRAME2` say which part of the framebuffer is on
+  screen (`HERMES_KMS_CAP_FRAME_CROP`). A compositor may draw several outputs into
+  one framebuffer, and a client could not tell which part was its own. The OBS
+  source and `hermes-kmsctl` use it. The fields were reserved before, so the ABI
+  and the UAPI version stay the same.
+- A client can say how bright the screen is that the picture ends up on, for each
+  session: `SET_OUTPUT` takes the peak, frame-average and minimum luminance for the
+  monitor's EDID (`HERMES_KMS_CAP_HDR_LUMINANCE`), also while the output is
+  connected. Until now there was one peak for all cards, set when the module
+  loads. configfs cards have `hdr_max_luminance`,
+  `hdr_max_frame_average_luminance` and `hdr_min_luminance`, and `hermes-kmsctl`
+  has `--hdr-luminance`. Older clients keep working, and `hdr_reference_peak_nits`
+  stays as the default.
+- `scripts/vm-fuzz-test.sh` uses the whole driver at random for a minute:
+  compositors commit, clients capture and cards come and go, some of it wrong on
+  purpose, on a kernel that checks memory, locking and leaks. It found three of
+  the bugs below. `HERMES_FUZZ_SECONDS` and `HERMES_FUZZ_SEED` change the run.
+- Stock Hyprland shows its desktop on Hermes-KMS displays without a CPU copy. The
+  compositor package adds a "Hyprland (Hermes-KMS)" login session, which starts
+  it through [`hermes-kms-hyprland`](docs/compositors.md#hermes-kms-hyprland)
+  and a preload for its Aquamarine library. The preload also says when frames
+  are copied after all, and why. Tested in VMs only.
+- The [compositor VM test](docs/compositor-vms.md#nine-more-compositors) also covers
+  KWin, GNOME, Cinnamon, Weston, labwc, Cage, Wayfire and SwayFX. It checks the
+  picture in the buffer that the driver returns, and not only in a stream.
+- [`strict_modifiers`](docs/configfs.md#strict-layouts), per card and as a module
+  parameter, refuses buffers whose layout the card doesn't list or that name
+  none. A compositor whose GPU can't draw into a linear buffer then copies,
+  instead of sending a layout the capture consumer can't import. Off by default.
+- [Variable refresh rate](docs/driver-design.md#variable-refresh-rate) on
+  virtual outputs. The compositor can switch each CRTC between fixed and
+  adaptive pacing with `VRR_ENABLED`. Fixed refresh remains the default.
+- [Per-format scanout modifiers](docs/configfs.md#per-format-scanout-modifiers)
+  on configfs cards. The paired KWin probe can generate a candidate list
+  from verified GBM, EGL, PRIME and pixel results.
+- UAPI v20 reports PRIME imports and their exporter with each frame and in
+  status. An implicitly laid out import now reports `DRM_FORMAT_MOD_INVALID`.
+  The existing frame and status ioctl sizes are unchanged.
+- [NVIDIA scanout diagnostics](docs/nvidia.md) check GBM allocations, the
+  original DMA-BUF, complete EGL/CUDA images and cached imports across
+  processes. The KWin pairing preload retries explicit NVIDIA allocations
+  without physical scanout and the launcher preserves KWin's SHM workaround.
+- An OBS Studio source, "Hermes-KMS Display" (`make obs-plugin`), which connects
+  a virtual display of its own or joins an existing session, and imports frames
+  on the GPU with the cursor and HDR10. [docs/obs.md](docs/obs.md) also lists
+  the steps for other hosts.
+- An optional DRM writeback connector per output (`writeback=1`, or the configfs
+  attribute; `HERMES_KMS_CAP_WRITEBACK_CONNECTOR`). A commit can have the
+  composed picture, cursor included, copied by the CPU into a linear
+  framebuffer in `XRGB8888`, `XRGB2101010` or `XBGR2101010`, with a completion
+  fence. It passes IGT's `kms_writeback`. Off by default, and capture is
+  unchanged. See [docs/writeback.md](docs/writeback.md).
+- `scripts/vm-flip-events-test.sh` checks that each flip gets one event across
+  changes of refresh rate and size and with the output going off and on.
+- `hermes-kms-display` creates, saves and restores configfs displays, and
+  `hermes-kms-displays.service` restores the saved ones at boot. A restored
+  display has the same EDID and settings, whatever the module's parameters are
+  by then. See [docs/display-profiles.md](docs/display-profiles.md).
+- `scripts/vm-color-pipeline-test.sh` compares captured SDR and HDR10 pixels with
+  what was drawn, encodes them as HEVC from the colour state the driver reports,
+  and checks the bitstream's colour description and the decoded colours.
+  [docs/hdr-capture.md](docs/hdr-capture.md#from-frame-colour-to-bitstream) has
+  the mapping from a frame's colour to H.273 code points and HEVC metadata.
+- Tracepoints in the `hermes_kms` group for frame commits, acquires, DMA-BUF
+  exports, hold releases, sessions, revocations, late vblanks and hotplugs, to
+  see a frame next to the compositor's and the GPU's events. They never carry a
+  session token. See [docs/driver-design.md](docs/driver-design.md#tracepoints).
+- KUnit tests for exact modes, what the kernel's EDID parser makes of a card,
+  damage clips, session tokens and the DMA-BUF export cache. They are built
+  into the module only with `HERMES_KMS_KUNIT=1`; `scripts/vm-kunit-test.sh`
+  runs them in a guest.
+- `GET_DAMAGE` (`HERMES_KMS_CAP_DAMAGE_REGIONS`) returns what changed between
+  two frames up to 16 apart, as up to 16 rectangles. A consumer that skipped
+  frames had to process the whole screen; it now gets the regions of every
+  frame in between. `hermeskms_frame_damage()` wraps it and falls back to the
+  frame's own rectangle on older drivers. The history ends with the session.
+  With Weston, a reader taking every fourth frame processes 2 to 23 % of the
+  screen instead of all of it. See [docs/damage.md](docs/damage.md).
+- UAPI v19 adds event notifications for event loops (`HERMES_KMS_CAP_EVENTS`,
+  `DRM_IOCTL_HERMES_KMS_EVENTS`). A descriptor that subscribes reports
+  `EPOLLPRI` while something changed on its output, so one epoll loop can
+  serve every output. `FETCH` reports frames, cursor updates, connection,
+  mode and colour changes, revocation and card removal. Each kind is reported
+  once since the last fetch, so nothing queues or overflows, and revocation
+  and removal are never lost. `EVENTS_PUBLIC` lets a descriptor without a
+  session watch an output connect. The `events` guest test covers it. See
+  [docs/events.md](docs/events.md).
+- libhermeskms, a C library for capture consumers (`make lib`,
+  `make install-lib`, `pkg-config libhermeskms`). It identifies the device,
+  binds to a session and runs the wait, acquire and release cycle. A frame
+  closes all its descriptors when it is released, and the release result says
+  whether the read can be used. `HERMESKMS_ACQUIRE_HOLD` uses `RELEASE_FRAME`
+  where the driver has it and gives an ordinary frame where it does not, so
+  one code path serves UAPI v17 and v18 drivers. `make check-lib` and the
+  `libhermeskms` guest test, which also runs against the last driver without
+  `RELEASE_FRAME`, cover it. On UAPI v19 drivers `hermeskms_subscribe()` and
+  `hermeskms_fetch_events()` drive an event loop over several outputs, and
+  report a removed card as `HERMES_KMS_EVENT_DEVICE_REMOVED`. See
+  [docs/libhermeskms.md](docs/libhermeskms.md).
+- UAPI v18 adds optional primary-buffer retention. A DMA-BUF acquire with
+  `HERMES_KMS_FRAME_REQUEST_HOLD` returns a receipt for `RELEASE_FRAME`.
+  The replacing flip may wait one extra vblank. Consumers must discard
+  expired reads. Ordinary acquires and existing ioctl sizes stay unchanged.
+  The VM benchmark compares both paths with `--release-matrix`.
+- UAPI v17 adds fractional refresh through `HERMES_KMS_CAP_REFRESH_MILLIHZ`.
+  `SET_OUTPUT` accepts millihertz when `HERMES_KMS_SET_OUTPUT_REFRESH_MILLIHZ`
+  is set. `GET_STATUS` reports the requested and active rates in millihertz
+  while preserving the original whole-Hz fields and ioctl sizes.
+  `hermes-kmsctl hold` and `enable` accept decimals and ratios such as
+  `1920x1080@59.940` and `1920x1080@60000/1001`.
+- `scripts/vm-run-tests.sh` runs the GPU-less validation scripts, each in its
+  own virtme-ng guest, and fails a test when the guest kernel printed a
+  warning, a lockdep report or a sanitizer report during it. CI runs it on a
+  kernel built with KASAN, UBSAN, lockdep and kmemleak
+  (`scripts/vm-build-kernel.sh`), so the module is now loaded and exercised on
+  every pull request.
+- The guest tests include IGT's DRM core and generic KMS tests
+  (`scripts/vm-igt-test.sh`), compared subtest by subtest with
+  `tests/igt-expected.txt`. CI builds the IGT release the results were recorded
+  with (`scripts/vm-build-igt.sh`).
+- `tests/capture-bench` measures what capture costs on the driver's side, with
+  no GPU: it flips between one to eight buffers, driver-allocated or imported,
+  and gives percentiles for the commit, the consumer's wakeup, `ACQUIRE_FRAME`,
+  the fence and closing the descriptors, plus whether each buffer kept its
+  DMA-BUF. `scripts/vm-capture-bench.sh` runs the standard configurations and
+  can record them as JSON; the guest tests run it as `capture-bench`.
+- `docs/buffer-lifetime.md` sets out what a consumer may assume about captured
+  buffers. It measures how long a consumer can read a frame before the
+  compositor draws into its buffer again (about one refresh period per
+  swapchain buffer), and proposes an opt-in, bounded release contract. The
+  UAPI is unchanged.
+- The guest tests include `scripts/vm-session-isolation-test.sh`. It checks
+  that a session reaches neither another output or card nor the session that
+  replaces it. It also checks that forged tokens are refused and counted, that
+  every request refuses reserved words and unknown flags, and that a revoked
+  consumer loses every protected call while the DMA-BUFs it already holds stay
+  readable, as documented. Other checks cover which uid may claim an output,
+  and removing a card through configfs while it is captured.
+  Its stress phase runs binds, acquires, waits, rotations, revocations and
+  session restarts from eight threads at once.
+- Per-consumer tokens (uapi 16, capability `HERMES_KMS_CAP_CONSUMER_TOKENS`),
+  so an owner can revoke one consumer and leave the others running.
+  `SESSION_ACCESS(ISSUE_TOKEN)` gives the owner a further token to hand to one
+  consumer, numbered by a `token_id` that is not reused within the session; up
+  to 16 can be live at once. `BIND` accepts it like the session token and
+  returns the `token_id` it bound with. `QUERY_TOKEN` counts the descriptors
+  bound with one token, and `REVOKE_TOKEN` drops only those: their waits end
+  with `EACCES`, while the other consumers, the owner and the stream carry on.
+  `REVOKE_BINDINGS` now retires every consumer token too. `GET_METRICS` adds
+  `consumer_token_issue_count` and `consumer_token_revoke_count`. The new
+  `token_id` and `bound_count` fields come from reserved words of
+  `struct drm_hermes_kms_session_access`, whose size is unchanged; older
+  drivers reject the new operations and a non-zero `token_id` with `-EINVAL`.
+  `tools/hermes_session.h` wraps the three operations, and
+  `hermes-kmsctl hold --control` accepts `issue PATH`, `query ID` and
+  `revoke-token ID`. The session isolation and lifecycle tests cover them.
+- `docs/kwin-gpu-pairing.md` records why stock KWin renders a Hermes-KMS card
+  in software or copies its frames through the CPU at 8 bits per colour, what
+  KWin 6.8 and master would need to allocate the card's output on the
+  rendering GPU, and that libdrm folds several Hermes-KMS cards into one
+  device. The KWin preload stays the supported path for 10-bit output.
+- `hermes_kms_stats` counts how often the driver could hand out the DMA-BUF it had
+  exported for a buffer before (`export_cache_frame_hit`, `_miss`, and the same for
+  the cursor), and the documentation says what the timeouts of `WAIT_FRAME` and
+  `WAIT_UPDATE` promise. By Hobbler7 (#43).
+
+### Changed
+- `ACQUIRE_FRAME` and `ACQUIRE_CURSOR` update their statistics under the lock that
+  the export holds already, and the sync_file of an idle buffer uses the kernel's
+  shared signalled fence instead of allocating one. The timestamp inside that
+  fence no longer is the frame's; the reply still has it. By Hobbler7 (#43).
+- Mode probes and polling for a first frame no longer write to the kernel log
+  each time. Turn on DRM's debug messages to see them.
+- The kernel module is built from one source file per subsystem, sharing
+  `hermes_kms_drv.h`, instead of one 6,900-line `hermes_kms.c`; the
+  [driver design](docs/driver-design.md#source-layout) lists what each holds.
+  The module name, its parameters and the UAPI are unchanged. The version
+  defines moved to the header with the rest.
+
 ### Fixed
 
+- In libhermeskms, a signal interrupting `hermeskms_frame_wait()` no longer
+  restarts the full timeout. Repeated signals could keep a reader waiting
+  indefinitely even with a finite timeout.
+- An output stays usable when a client reconnects it as SDR-only
+  (`SET_OUTPUT_SDR_ONLY`) while it shows HDR. The driver refused every later
+  commit that carried the old HDR state along, so the compositor could neither
+  flip nor turn the output off, and unloading the module ended in kernel
+  warnings. Only commits that ask for HDR are refused now. A commit that turns an
+  output off also works when it leaves PQ metadata without the BT.2020 colorspace.
+- `EVENTS`, `WAIT_FRAME` and `WAIT_UPDATE` report `SCANOUT_ACTIVE` like
+  `GET_STATUS`, which no longer waits for a commit in progress.
+- `GET_CAPS` and the EDID of a static card no longer recommend a mode that the card
+  refuses, such as the default 1920x1080 with `max_width=1280`. The initial mode
+  is brought into range when the module is loaded.
+- An output that comes back in the mode it had offers its modes again. If anything
+  had probed the connector while it was disconnected, it read connected without a
+  single mode until the next probe.
+- The first frame of a session is no longer lost when the compositor commits it
+  as soon as the connector reads connected. On a desktop where nothing moved, the
+  client then waited for a picture that never came.
+- Removing a card while its compositor closes it no longer prints a kernel
+  warning about a framebuffer that could not be removed.
+- A DRM master could set modes whose timings overflow the kernel's 32-bit
+  arithmetic, and the vblank timer then took up to half a CPU. Modes are checked
+  in 64 bits against `max_refresh_hz`, and interlaced and double-scanned modes and
+  those below 0.5 Hz are refused.
+- `non_desktop=1` still marks the connector after a probe, which used to set the
+  property back to 0.
+- Creating a configfs card works when the module is loaded with `async_probe=1`.
+  It failed with `ENODEV`.
+- Hiding a plane with an `IN_FENCE_FD` no longer waits for that fence, or makes
+  the kernel print a warning.
+- On Ubuntu 24.04 (systemd 255), the user at the desktop could open the private
+  render nodes of session cards and of cards with an `access_uid`, read-write,
+  while the configured user lost access. `hermes-kms-setup` then failed with
+  "missing read-only ACL". The udev rules no longer depend on how systemd treats
+  a tag that was taken back.
+- The seat broker's service starts on Debian and Ubuntu, which install `seatd`
+  in `/usr/sbin`. It was skipped there without an error.
+- A sleeping virtual display keeps its session while dropping the last
+  frame and cursor from capture. Wake restores both and requests a full
+  refresh. The OBS source stops retrying the same missing frame while idle.
+- DRM now reports pre-multiplied cursor alpha and an opaque primary plane
+  through the standard pixel blend mode property.
+- A failed copy of a frame or cursor reply leaves no DMA-BUF or sync_file
+  descriptors open. Frame capture also releases any hold created for the
+  failed request. The driver rechecks session access before installing files.
+- Removing a live configfs card drains connector updates and prevents late
+  requests from restarting its vblank timer, including with VRR enabled.
+- Packed 32-bit clients using UAPI v10 or earlier receive the fourth damage
+  coordinate (`damage_y2`) along with the other three.
+- `GETFB2` no longer calls an imported buffer linear when the compositor named no
+  layout. Screen grabbers that use it could misread such a buffer. Capture now
+  reports a cursor image of unknown layout as `DRM_FORMAT_MOD_INVALID` too, as it
+  does for frames.
+- `scanout_modifiers` no longer takes compressed layouts that need memory planes
+  of their own (AMD DCC before GFX12, most Intel CCS). A card advertised them
+  and then refused every buffer a compositor allocated with them.
+- The GPU-pairing preload allocates only on the GPU it reported to the
+  compositor. It remembers that GPU's PCI address and checks the render node
+  after opening it. Before, a node renumbered in between could lead it to
+  another GPU. If the paired GPU is gone, KWin takes its unmodified path.
+- A configfs card's `hdr_enable` reads as 0 when the inherited HDR default does
+  not fit its mode range. It read as 1 while the card advertised SDR, and
+  writing that 1 back made the card fail to enable.
+- The preferred mode now uses the nearest kHz pixel clock for the requested
+  refresh at every width. Previously only widths rounded down by CVT got
+  this correction, so 1920×1080 at 144 Hz could run at 143.905 Hz.
+
+- `ADDFB2` with `DRM_MODE_FB_MODIFIERS` refuses `DRM_FORMAT_MOD_INVALID` with
+  `EINVAL`. That value names no layout, so the framebuffer could not tell a
+  capture consumer how to read the buffer. IGT's `kms_addfb_basic`
+  `addfb25-bad-modifier` found it.
+- An atomic commit that turns the CRTC off and leaves the primary plane on it
+  is accepted. The plane's check validated the CRTC's mode, which an off CRTC
+  does not have, and failed the commit with `EINVAL`. IGT's `kms_vblank`
+  `ts-continuation-modeset` found it.
+- A compositor that scans out driver-allocated buffers in turn (double or
+  triple buffering) no longer makes every `ACQUIRE_FRAME` export a new DMA-BUF.
+  The export cache kept one buffer per plane, so each flip replaced it, and a
+  consumer that keeps its imports had to import the buffer again on every
+  frame. The cache now keeps the DMA-BUFs of the last eight buffer objects
+  scanned out, and lets go of a buffer once the compositor has freed it.
+  Buffers imported from a GPU already came back as the DMA-BUF they were
+  imported from.
+- `hermes-kmsctl hold` gives up DRM master before it turns the output on and
+  publishes its session file. It used to keep the master it got as the
+  card's first opener until after publishing, so a compositor that started
+  as soon as the session file appeared could be refused master (`EBUSY`)
+  and then saw the output without modes.
+- `SESSION_ACCESS(BIND)` from a session's own owner, with the session's
+  token, no longer counts the owner in `GET_STATUS.bound_fd_count`, which
+  promises to leave the owner out. The bind still succeeds, and still refuses
+  a wrong token, but records nothing: the owner already has access.
+- Failure messages from the guest tests are no longer lost or shown out of
+  place. virtme-ng relays a guest's stderr apart from its stdout, out of order,
+  and can drop the first lines, so `scripts/vm-guest-run.sh` now sends both
+  through one stream.
+- The validation scripts' kernel log checks ignored case, so lines that are
+  not kernel reports failed them: ACPI's "Warning: Processor Platform Limit
+  event" notice, or `debug` in a path on the kernel command line. They now
+  match the kernel's own reports, which are upper case (`WARNING:`, `BUG:`).
+- `vm-access-unload-test.sh` reloads the module through `modprobe`, so on a
+  host with Hermes-KMS installed it tested the installed module instead of
+  the one being built. Guests started by `vm-run-tests.sh` see only the
+  module under test.
+- `vm-systemd-broker-test.sh` waits up to ten seconds for the broker's socket
+  instead of one, which a slow guest needed.
 - Fedora: upgrading the RPM left the previous module installed (#44). DKMS
   refuses to touch a version whose source is gone, so the old one could not be
   removed and the new one was built but never installed, while `dnf` reported
