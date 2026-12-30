@@ -47,28 +47,84 @@ cp -a Makefile dkms.conf include kernel \
 
 %posttrans
 # A packaging operation must never load or force-unload a graphics module.
-# Attempt the current-kernel DKMS build if exact headers are available.
+# Build for the kernels whose exact headers are available.
 if command -v dkms >/dev/null 2>&1; then
-    # Drop every other registered version, as make dkms-install does. On an
-    # upgrade the outgoing package's %%preun leaves its version registered,
-    # and its source is gone by now.
+    # Drop every other registered version, as make dkms-install does. When a
+    # package up to 0.5.0 is replaced, its files are gone by now, and DKMS
+    # refuses to touch a version whose source is missing: it can neither be
+    # removed nor give way to this one. DKMS only reads dkms.conf to learn
+    # which module to delete, and every release names the same one, so lend it
+    # ours for the removal.
     for version in $(dkms status -m hermes-kms 2>/dev/null |
                      awk -F '[/,:]' '$1 == "hermes-kms" && $2 != "" && !seen[$2]++ { print $2 }'); do
         [ "$version" = '%{version}' ] && continue
+        source="/usr/src/hermes-kms-$version"
+        lent=
+        if [ ! -e "$source/dkms.conf" ]; then
+            lent=1
+            mkdir -p "$source" &&
+                sed "s/^PACKAGE_VERSION=.*/PACKAGE_VERSION=\"$version\"/" \
+                    /usr/src/hermes-kms-%{version}/dkms.conf > "$source/dkms.conf" || :
+        fi
         dkms remove -m hermes-kms -v "$version" --all || :
+        if [ -n "$lent" ]; then
+            rm -f "$source/dkms.conf"
+            rmdir "$source" 2>/dev/null || :
+        fi
     done
     if ! dkms status -m hermes-kms -v %{version} 2>/dev/null | grep -q .; then
         dkms add -m hermes-kms -v %{version} || :
     fi
-    if [ -e "/lib/modules/$(uname -r)/build/Makefile" ]; then
-        if ! dkms build -m hermes-kms -v %{version} \
-             -k "$(uname -r)" ||
-           ! dkms install -m hermes-kms -v %{version} \
-             -k "$(uname -r)" --force; then
-            echo 'Hermes-KMS DKMS build incomplete; inspect dkms status and the build log.' >&2
+
+    # Every kernel with headers, not only the running one: the removal above
+    # took the module from all of them, and this transaction may have brought
+    # a new one. --force, because a package of the same version can carry
+    # other sources and DKMS would keep what it built from the old ones.
+    set --
+    for headers in /lib/modules/*/build/Makefile; do
+        [ -e "$headers" ] || continue
+        kernel="${headers%%/build/Makefile}"
+        kernel="${kernel##*/}"
+        if dkms build -m hermes-kms -v %{version} -k "$kernel" --force; then
+            set -- "$@" -k "$kernel"
         fi
-    else
-        echo 'Hermes-KMS: install kernel-devel matching the running kernel, then build with DKMS.' >&2
+    done
+    # One call for all of them: DKMS regenerates every initramfs after each.
+    if [ "$#" -gt 0 ]; then
+        dkms install -m hermes-kms -v %{version} "$@" --force || :
+    fi
+
+    # Ask DKMS what is really in place. dnf reports success either way, and
+    # an older module that stays behind keeps its security problems.
+    installed=
+    missing=
+    for modules in /lib/modules/*/; do
+        kernel="${modules%%/}"
+        kernel="${kernel##*/}"
+        if dkms status -m hermes-kms -v %{version} -k "$kernel" 2>/dev/null |
+           grep -q ': installed'; then
+            installed="$installed $kernel"
+        elif [ -e "$modules/build/Makefile" ] || [ "$kernel" = "$(uname -r)" ]; then
+            missing="$missing $kernel"
+        fi
+    done
+    if [ -n "$installed" ]; then
+        echo "Hermes-KMS %{version} is installed for:$installed"
+    fi
+    if [ -n "$missing" ] || [ -z "$installed" ]; then
+        {
+            echo '**********************************************************************'
+            echo "ERROR: Hermes-KMS %{version} is NOT installed for:${missing:- any kernel}"
+            echo 'Only the package files are in place, not the kernel module.'
+            for kernel in $missing; do
+                [ -e "/lib/modules/$kernel/build/Makefile" ] ||
+                    echo "  sudo dnf install kernel-devel-$kernel"
+                echo "  sudo dkms install -m hermes-kms -v %{version} -k $kernel --force"
+            done
+            echo 'To see what went wrong: dkms status -m hermes-kms'
+            echo '  and /var/lib/dkms/hermes-kms/%{version}/build/make.log'
+            echo '**********************************************************************'
+        } >&2
     fi
 fi
 if command -v udevadm >/dev/null 2>&1; then
@@ -78,11 +134,18 @@ fi
 echo 'If Hermes-KMS was already loaded, reboot before testing the updated module.'
 
 %preun
-# Only on erase. On an upgrade %%posttrans of the incoming package removes the
-# outgoing version. Removing it here would also unregister and delete the
-# module when a package of the same version replaces this one (a rebuild from
-# a newer commit), before that package has built its own.
-if [ "$1" -eq 0 ] && command -v dkms >/dev/null 2>&1; then
+# On erase, and when another version takes over, which is the case if its
+# source is already here: this is the last moment DKMS can still read ours. A
+# downgrade to 0.5.0 or older depends on it, those packages cannot remove a
+# version without its source. Not when a package of the same version replaces
+# this one (a rebuild from a newer commit): that would delete the module
+# before the incoming package has built its own.
+takeover=
+for source in /usr/src/hermes-kms-*/dkms.conf; do
+    [ -e "$source" ] || continue
+    [ "$source" = '/usr/src/hermes-kms-%{version}/dkms.conf' ] || takeover=1
+done
+if { [ "$1" -eq 0 ] || [ -n "$takeover" ]; } && command -v dkms >/dev/null 2>&1; then
     dkms remove -m hermes-kms -v %{version} --all || :
 fi
 
