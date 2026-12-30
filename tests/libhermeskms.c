@@ -480,28 +480,38 @@ static void phase_revoke(void)
 	struct hermeskms_credentials creds;
 	struct hermeskms_device *dev = NULL;
 	struct hermeskms_frame *frame = NULL;
+	uint32_t revoke = HERMES_KMS_SESSION_ACCESS_REVOKE_BINDINGS;
 	int base = count_fds();
 	int ret;
 
-	if (session_access(HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN, 0, &issued)) {
-		CHECK(false, "issue a consumer token: %s", strerror(errno));
-		return;
+	/*
+	 * A squashed history can select the UAPI 15 compatibility driver.
+	 * That driver can revoke all bindings, but not an individual token.
+	 */
+	if (uapi >= 16) {
+		if (session_access(HERMES_KMS_SESSION_ACCESS_ISSUE_TOKEN, 0, &issued)) {
+			CHECK(false, "issue a consumer token: %s", strerror(errno));
+			return;
+		}
+		memset(&creds, 0, sizeof(creds));
+		creds.token[0] = issued.token[0];
+		creds.token[1] = issued.token[1];
+		creds.session_id = issued.session_id;
+		creds.output_index = issued.output_index;
+		revoke = HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN;
+	} else {
+		creds = out.creds;
 	}
-	memset(&creds, 0, sizeof(creds));
-	creds.token[0] = issued.token[0];
-	creds.token[1] = issued.token[1];
-	creds.session_id = issued.session_id;
-	creds.output_index = issued.output_index;
 	ret = hermeskms_open(out.path, &dev);
 	if (!ret)
 		ret = hermeskms_bind(dev, &creds);
-	CHECK(!ret, "bind with a consumer token: %s", strerror(-ret));
+	CHECK(!ret, "bind before revocation: %s", strerror(-ret));
 	if (ret)
 		goto out;
 	EXPECT(hermeskms_acquire(dev, HERMESKMS_ACQUIRE_HOLD | HERMESKMS_ACQUIRE_SYNC_FILE,
 				 &frame), 0, "hold a frame");
-	if (session_access(HERMES_KMS_SESSION_ACCESS_REVOKE_TOKEN, issued.token_id, NULL))
-		CHECK(false, "revoke the token: %s", strerror(errno));
+	if (session_access(revoke, issued.token_id, NULL))
+		CHECK(false, "revoke the binding: %s", strerror(errno));
 	if (frame)
 		EXPECT(hermeskms_frame_release(frame),
 		       can_hold ? -EACCES : HERMESKMS_READ_UNVERIFIED,
@@ -695,18 +705,24 @@ static void phase_churn(void)
 		if (!ret)
 			ret = hermeskms_acquire(dev, flags, &frame);
 		if (!ret) {
+			int released;
+
 			held += hermeskms_frame_held(frame);
 			ret = hermeskms_frame_wait(frame, 1000);
 			/*
 			 * Read for a while. With this producer a hold lasts
 			 * about three refresh periods from publication, so
-			 * the long reads outlast it.
+			 * the long reads outlast it. Make the first held read
+			 * a long one even in a short --churn run.
 			 */
-			if (!ret && i % 25 == 0)
+			if (!ret && i % 25 == 1)
 				sleep_ms(80);
 			else if (!ret && i % 3 == 0)
 				sleep_ms(5);
-			ret = hermeskms_frame_release(frame);
+			/* Always release, even when waiting for the fence failed. */
+			released = hermeskms_frame_release(frame);
+			if (!ret)
+				ret = released;
 			if (ret >= 0 && ret <= HERMESKMS_READ_EXPIRED)
 				results[ret]++;
 		}
@@ -723,9 +739,11 @@ static void phase_churn(void)
 	CHECK(!errors, "every round completed");
 	CHECK(flips > churn_rounds / 4, "the producer kept flipping");
 	CHECK(held == (can_hold ? churn_rounds / 2 : 0), "every requested hold was granted");
-	if (can_hold)
-		CHECK(results[HERMESKMS_READ_EXPIRED] > 0 && results[HERMESKMS_READ_INTACT] > 0,
-		      "long reads expired and short ones did not");
+	if (can_hold) {
+		CHECK(results[HERMESKMS_READ_EXPIRED] > 0, "a long read expired");
+		if (held > 1)
+			CHECK(results[HERMESKMS_READ_INTACT] > 0, "a short read stayed intact");
+	}
 	CHECK(count_fds() == base, "no descriptor left behind");
 	CHECK(!active_holds(&holds) && !holds, "no hold left behind");
 	hermeskms_close(dev);
