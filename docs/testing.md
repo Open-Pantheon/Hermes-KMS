@@ -203,6 +203,8 @@ Logs, including each guest's kernel log, go to `build/vm-tests/`.
 
 CI distributes the tests from `scripts/vm-run-tests.sh --list` across four
 runners. Each boots up to three guests at once with `--microvm --jobs 3`.
+CI also passes `--fail-on-skip` so a missing dependency or a guest that
+exits with status 77 fails the job. Local runs report skips by default.
 The two timing tests run alone on their respective runners. The systemd
 guests boot to `getty.target` so unrelated host services stay out of the test.
 Locally, `--microvm` is optional because some distribution kernels hang
@@ -317,13 +319,14 @@ before running a test manually.
   HDR10 colour states, compares every captured pixel, encodes the captures as
   HEVC from what the driver reports, and checks the bitstream's
   [colour description](hdr-capture.md#from-frame-colour-to-bitstream) and
-  the decoded colours;
+  the decoded colours. Requires FFmpeg with libx265 and zscale, and ffprobe;
 - `scripts/vm-writeback-test.sh` — compares every pixel the optional
   [writeback connector](writeback.md) composes with its own arithmetic,
   checks what it refuses, and removes cards and the module under running jobs;
 - `scripts/vm-obs-source-test.sh` — loads the [OBS Studio source](obs.md)
   into a real libobs and compares its output with what was drawn, in SDR and
-  HDR10, through a revoked session and a removed card;
+  HDR10, through a revoked session and a removed card. Requires Weston,
+  software GL with DMA-BUF import, and development files for libobs and Wayland;
 - `scripts/vm-kunit-test.sh` — runs the module's KUnit tests on a kernel with
   `CONFIG_KUNIT`, such as the one `vm-build-kernel.sh` builds;
 - `scripts/vm-tracepoints-test.sh` — records the driver's

@@ -44,8 +44,7 @@ jobs:
       - name: Run userspace regression checks
         run: make check check-hdr-build check-gpu-pair check-kwin-helper check-hyprland-helper
 
-      # vm-obs-source-test.sh runs it; that needs a software GL that imports
-      # DMA-BUFs, which the VM job's runner is not known to have.
+      # The guest job also exercises the plugin under Weston with software GL.
       - name: Build the OBS Studio source
         run: make obs-plugin tests/obs-source
 
@@ -128,19 +127,21 @@ jobs:
           test -f "$RUNNER_TEMP/stage/usr/include/drm/hermes_kms_drm.h"
           test -f "$RUNNER_TEMP/stage/usr/include/hermes-kms/hermes_session.h"
           test -f "$RUNNER_TEMP/stage/usr/share/licenses/hermes-kms/MIT.txt"
+          drm_cflags=$(pkg-config --cflags libdrm)
+          read -ra drm_args <<< "$drm_cflags"
           printf '%s\n' \
             '#include <hermes-kms/hermes_session.h>' \
             'int main(void) { return 0; }' | \
             cc -std=c11 -Werror -pedantic \
               -I"$RUNNER_TEMP/stage/usr/include" \
-              $(pkg-config --cflags libdrm) \
+              "${drm_args[@]}" \
               -x c -c -o "$RUNNER_TEMP/installed-header.o" -
           printf '%s\n' \
             '#include <hermes-kms/hermes_session.h>' \
             'int main() { return 0; }' | \
             c++ -std=c++17 -Werror -pedantic \
               -I"$RUNNER_TEMP/stage/usr/include" \
-              $(pkg-config --cflags libdrm) \
+              "${drm_args[@]}" \
               -x c++ -c -o "$RUNNER_TEMP/installed-header-cxx.o" -
 
       - name: Check userspace cleanup
@@ -199,8 +200,8 @@ jobs:
         run: |
           # Runtime dependencies are checked in the package metadata below;
           # building a DKMS source package does not install a host module.
-          runuser -u builder -- bash -c \
-            'cd "$1"; makepkg --holdver --nodeps --noconfirm' bash "$PACKAGE_BUILD_DIR"
+          runuser -u builder -- env --chdir="$PACKAGE_BUILD_DIR" \
+            makepkg --holdver --nodeps --noconfirm
           cp "$PACKAGE_BUILD_DIR"/*.pkg.tar.zst release-assets/
 
       - name: Validate package payloads and provenance
@@ -460,7 +461,16 @@ jobs:
           persist-credentials: false
 
       - name: Install the guest and test dependencies
+        env:
+          TESTS: ${{ join(matrix.group.tests, ' ') }}
         run: |
+          extra=()
+          if [[ " $TESTS " == *" obs-source "* ]]; then
+            extra+=(libobs-dev libwayland-dev libegl-mesa0 libgl1-mesa-dri)
+          fi
+          if [[ " $TESTS " == *" color-pipeline "* ]]; then
+            extra+=(ffmpeg)
+          fi
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y \
             build-essential busybox-static cpio libelf-dev libssl-dev \
@@ -468,7 +478,7 @@ jobs:
             edid-decode labwc libdrm-dev libdrm-tests libegl-dev libgbm-dev \
             libgl-dev libva-dev pkg-config python3 seatd udev weston \
             meson ninja-build libcairo2-dev libdw-dev libglib2.0-dev libkmod-dev \
-            libpci-dev libpciaccess-dev libpixman-1-dev libudev-dev
+            libpci-dev libpciaccess-dev libpixman-1-dev libudev-dev "${extra[@]}"
           pipx install virtme-ng==1.42
 
       - name: Let the guests use KVM
@@ -506,7 +516,7 @@ jobs:
           TESTS: ${{ join(matrix.group.tests, ' ') }}
         run: |
           read -ra tests <<< "${TESTS:?empty test group}"
-          scripts/vm-run-tests.sh --kernel "$KERNEL_TREE" --microvm --jobs 3 "${tests[@]}"
+          scripts/vm-run-tests.sh --kernel "$KERNEL_TREE" --microvm --jobs 3 --fail-on-skip "${tests[@]}"
 
       - name: Keep the guest logs
         if: always()

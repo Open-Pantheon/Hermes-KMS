@@ -11,6 +11,7 @@
 #   scripts/vm-run-tests.sh configfs hdr       # only these tests
 #   scripts/vm-run-tests.sh --jobs 3           # three guests at a time, 2 GiB each
 #   scripts/vm-run-tests.sh --microvm          # allow virtme-ng's faster x86 machine
+#   scripts/vm-run-tests.sh --fail-on-skip     # require every selected test to run
 #   scripts/vm-run-tests.sh --list
 #
 # The module and the test tools are built here, against the kernel the
@@ -79,6 +80,7 @@ usage()
 
 kernel=
 microvm=0
+fail_on_skip=0
 log_dir="$REPO/build/vm-tests"
 selected=()
 jobs=1
@@ -87,6 +89,7 @@ alone=' pacing capture-bench '
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--microvm) microvm=1 ;;
+	--fail-on-skip) fail_on_skip=1 ;;
 	--kernel) kernel=$(cd "$2" && pwd); shift ;;
 	--logs) log_dir=$2; shift ;;
 	--jobs)
@@ -258,3 +261,7 @@ done
 printf '\n%s on %s: %d passed, %d failed, %d skipped\n' \
 	"$(basename "$0")" "$kernel_release" "${#passed[@]}" "${#failed[@]}" "${#skipped[@]}"
 [ "${#failed[@]}" -eq 0 ] || { printf 'failed: %s\n' "${failed[*]}"; exit 1; }
+if [ "$fail_on_skip" -eq 1 ] && [ "${#skipped[@]}" -gt 0 ]; then
+	printf 'required tests skipped: %s\n' "${skipped[*]}" >&2
+	exit 1
+fi

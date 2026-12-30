@@ -9,7 +9,7 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KO="$REPO/build/kunit/kernel/hermes-kms/hermes_kms.ko"
-SUITES="hermes_kms_mode hermes_kms_damage hermes_kms_session hermes_kms_export"
+SUITES="hermes_kms_mode hermes_kms_damage hermes_kms_session hermes_kms_export hermes_kms_layout"
 
 [ "$(id -u)" -eq 0 ] || { printf 'run as root inside the guest\n' >&2; exit 1; }
 modprobe kunit 2>/dev/null || true

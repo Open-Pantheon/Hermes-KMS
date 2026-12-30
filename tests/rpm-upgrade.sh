@@ -74,7 +74,7 @@ install_rpm() {
 # only VERSION KERNEL...: DKMS knows this version alone, it is installed for
 # exactly these kernels, and the files on disk are what it built.
 only() {
-    local version=$1 kernel expected= file count
+    local version=$1 kernel expected='' file count
     shift
     for kernel in "$@"; do
         expected+="hermes-kms/$version, $kernel, $arch: installed"$'\n'
