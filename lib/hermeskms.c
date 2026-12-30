@@ -12,6 +12,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <linux/sync_file.h>
@@ -435,6 +436,8 @@ int hermeskms_frame_wait(const struct hermeskms_frame *frame, int timeout_ms)
 {
 	struct sync_file_info info = { 0 };
 	struct pollfd pfd = { .events = POLLIN };
+	struct timespec start = { 0 }, now;
+	int remaining_ms = timeout_ms;
 	int ret;
 
 	if (!frame || timeout_ms < -1)
@@ -442,9 +445,26 @@ int hermeskms_frame_wait(const struct hermeskms_frame *frame, int timeout_ms)
 	if (!(frame->data.frame.flags & HERMES_KMS_FRAME_SYNC_FILE_VALID))
 		return 0;
 	pfd.fd = frame->data.frame.sync_file_fd;
-	do {
-		ret = poll(&pfd, 1, timeout_ms);
-	} while (ret < 0 && errno == EINTR);
+	if (timeout_ms > 0 && clock_gettime(CLOCK_MONOTONIC, &start))
+		return -errno;
+	for (;;) {
+		int64_t elapsed_ns;
+
+		ret = poll(&pfd, 1, remaining_ms);
+		if (ret >= 0 || errno != EINTR)
+			break;
+		if (timeout_ms <= 0)
+			continue;
+
+		/* An interrupted poll must not start a fresh timeout. */
+		if (clock_gettime(CLOCK_MONOTONIC, &now))
+			return -errno;
+		elapsed_ns = (int64_t)(now.tv_sec - start.tv_sec) * 1000000000 +
+			     now.tv_nsec - start.tv_nsec;
+		if (elapsed_ns / 1000000 >= timeout_ms)
+			return -ETIMEDOUT;
+		remaining_ms = timeout_ms - (int)(elapsed_ns / 1000000);
+	}
 	if (ret < 0)
 		return -errno;
 	if (!ret)

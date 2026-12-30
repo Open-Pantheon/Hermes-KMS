@@ -34,6 +34,9 @@ build()
 		-o "$dir/host-test" "$REPO/tests/libhermeskms-host.c" \
 		-L"$dir" -lhermeskms -Wl,-rpath,"$dir"
 	"$dir/host-test"
+	"$CC" "${cflags[@]}" "$@" -std=c11 -Werror -pedantic \
+		-I"$REPO/include/uapi" -o "$dir/wait-test" "$REPO/tests/libhermeskms-wait.c"
+	"$dir/wait-test"
 }
 
 build "$tmp/native"

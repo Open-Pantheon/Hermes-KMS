@@ -215,6 +215,9 @@ subject to change between minor releases.
 
 ### Fixed
 
+- In libhermeskms, a signal interrupting `hermeskms_frame_wait()` no longer
+  restarts the full timeout. Repeated signals could keep a reader waiting
+  indefinitely even with a finite timeout.
 - An output stays usable when a client reconnects it as SDR-only
   (`SET_OUTPUT_SDR_ONLY`) while it shows HDR. The driver refused every later
   commit that carried the old HDR state along, so the compositor could neither

@@ -7,8 +7,8 @@ owns every descriptor the driver returned for it, and releasing the frame
 closes them on every path. The release result says whether the read can be
 used.
 
-This is the first part of the library. Output control, tokens, the cursor
-stream and asynchronous notifications still go through the
+The library also wraps damage queries and event subscriptions. Output
+control, token issuance and cursor capture still go through the
 [UAPI](../include/uapi/drm/hermes_kms_drm.h) directly. The library is
 MIT-licensed, like the session helper.
 
@@ -155,6 +155,8 @@ again without the flag.
   reaches another driver. A refused descriptor stays with the caller.
 - An acquire that races a flip (`ESTALE` from the driver) is retried up to eight
   times. The newest frame is what the caller wants anyway.
+- If a signal interrupts `hermeskms_frame_wait()`, the retry uses the time
+  left on the original timeout. Zero polls once and -1 waits indefinitely.
 - `ACQUIRE_FRAME2` is used when the driver has `HERMES_KMS_CAP_FRAME_COLOR`, so
   `hermeskms_frame_color()` describes the same frame. It returns NULL otherwise.
 - A request the driver cannot serve fails with `-EOPNOTSUPP`, without an
@@ -172,7 +174,8 @@ again without the flag.
 ## Tests
 
 - `make check-lib` builds the library with warnings as errors and checks what
-  it refuses without a driver. It also checks that the exports match the
+  it refuses without a driver. A simulated clock tests interrupted fence
+  waits. The target also checks that the exports match the
   header and the version script, that the header compiles as C++, and that a
   32-bit build passes when a multilib compiler is available.
 - `scripts/vm-run-tests.sh libhermeskms` runs [tests/libhermeskms.c](../tests/libhermeskms.c)
